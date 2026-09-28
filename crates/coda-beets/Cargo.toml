@@ -1,0 +1,22 @@
+[package]
+name = "coda-beets"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only access to the beets library, the sole authority on what is owned"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unicode-normalization.workspace = true
+caseless.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# Integration tests cannot reach the crate's own dependencies, and the real
+# library test self-fixtures via raw SQL so its assertions exercise a different
+# code path from the API under test.
+sqlx.workspace = true

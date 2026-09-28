@@ -1,0 +1,76 @@
+# Salvaged from FlyinPancake/yoink @ 576068a (Apache-2.0)
+# src: crates/yoink-server/src/providers/soulseek/matching.rs
+# Use as NEGATIVE SIGNALS for score-card component 5 - not the algorithm.
+# See docs/adr/0001-yoink.md
+
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn is_unknown_artist(value: &str) -> bool {
+    matches!(normalize(value).as_str(), "unknown" | "unknown artist")
+}
+
+const TITLE_NOISE_TOKENS: &[&str] = &[
+    "album",
+    "cd",
+    "clean",
+    "edit",
+    "explicit",
+    "feat",
+    "featuring",
+    "flac",
+    "ft",
+    "lossless",
+    "master",
+    "mix",
+    "original",
+    "remaster",
+    "remastered",
+    "stereo",
+    "track",
+    "version",
+];
+
+/// Tokens that mark a different recording of the requested song. Their
+/// presence in leftover filename tokens rejects the candidate outright unless
+/// the requested title or album contains the token itself.
+const WRONG_VERSION_TOKENS: &[&str] = &[
+    "8d",
+    "acapella",
+    "acoustic",
+    "bootleg",
+    "cover",
+    "demo",
+    "instrumental",
+    "karaoke",
+    "live",
+    "mashup",
+    "medley",
+    "megamix",
+    "nightcore",
+    "remix",
+    "reverb",
+    "slowed",
+    "sped",
+    "tribute",
+    "unplugged",
+];
+
+fn file_extension(file: &SearchFile) -> String {
+    detect_audio_extension(file.extension.as_deref(), &file.filename).unwrap_or_default()
+}
+
+fn extension_quality_score(ext: &str, quality: &Quality) -> i32 {
+    match quality {
+        Quality::HiRes | Quality::Lossless => match ext {
+            "flac" => 30,
+            "m4a" | "alac" => 6,
+            "wav" => 0,
+            _ => -12,
+        },
+        Quality::High | Quality::Low => match ext {
+            "mp3" | "ogg" | "aac" => 6,
+            _ => -12,
+        },
+    }

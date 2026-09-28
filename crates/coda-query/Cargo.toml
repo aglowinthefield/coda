@@ -1,0 +1,18 @@
+[package]
+name = "coda-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Ask the local MusicBrainz replica what a watch would want, and what is already owned"
+
+[dependencies]
+coda-mb = { path = "../coda-mb" }
+coda-beets = { path = "../coda-beets" }
+coda-core = { path = "../coda-core" }
+anyhow.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+clap.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

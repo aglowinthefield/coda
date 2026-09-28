@@ -1,0 +1,81 @@
+# coda
+
+A self-hosted music **acquisition manager**. It decides what to want, finds it on
+Soulseek, grabs it, and hands the finished folder to beets. That is all it does.
+
+## What coda is not
+
+**coda does not import, tag, rename, or move audio files.** betanin/beets owns the
+library tree at `/media/sakura` and is the sole authority on what is in it.
+
+This is written down because it will be tempting to violate. The first time beets
+mis-imports something coda grabbed perfectly, the obvious fix will look like "just
+fix the tags before hand-off". That is how this becomes a second, worse beets.
+coda's job ends when it POSTs the directory to betanin.
+
+Corollaries that fall out of the same boundary:
+
+- coda has **no `owned` column**. Ownership is a query against beets' `library.db`
+  at the moment a decision is made, never a cached copy. A cache is a stale window,
+  and a stale window is the bug that produced 243 GiB of duplicate downloads under
+  the Lidarr/soularr setup this replaces.
+- coda stores no artist, album, title or track-length data. Those live in the local
+  MusicBrainz replica and are read at render time.
+
+## Why it exists
+
+Lidarr was being used purely as a wishlist, and was bad at it:
+
+- **Duplicate downloads.** soularr re-derived intent every 30 min from a list Lidarr
+  refreshed daily — a 1440× schedule mismatch. coda records grabs instead of
+  re-deriving them, so the same album cannot be requested twice.
+- **Silent rejections.** A fixed 80% match threshold stranded 5,132 files with no
+  explanation. In coda the only hard filters are "folder contains no audio" and
+  "peer offline"; everything else is scored, kept, and shown with its reasons.
+- **Hostage metadata.** `api.lidarr.audio` broke for weeks in 2025 and self-hosting
+  it was closed Won't Fix. coda runs its own MusicBrainz subset and needs no
+  third-party metadata service.
+
+## Architecture
+
+```
+MusicBrainz replica (Postgres)          beets library.db (read-only)
+        │                                        │
+   discovery: label/series/artist            "do I own this?"
+        │                                        │
+        └──────────> wanted list <───────────────┘
+                          │
+                    search + score (slskd)
+                          │
+                    grab (batch = album)
+                          │
+                    betanin ──> beets ──> /media/sakura
+```
+
+Backend Rust (axum + sqlx/SQLite), single binary with the UI embedded. Soulseek via
+slskd's HTTP API — coda speaks to slskd, never to the Soulseek protocol directly.
+
+## Setup
+
+```sh
+cp .env.example .env          # then set CODA_DBPASS
+docker compose up -d coda-mb  # MusicBrainz replica, 127.0.0.1:5433
+./scripts/import-mb.sh        # ~7.5GB download, 2-4h unattended, resumable
+```
+
+`import-mb.sh` loads only the 39 tables coda queries (~19 GB) rather than the
+~350 GB full musicbrainz-docker stack. It is idempotent: re-run it any time, and
+`--force-stage <stage>` redoes one stage and everything after it.
+
+Refreshing is a re-import into a new versioned schema followed by one statement:
+
+```sql
+ALTER ROLE coda SET search_path = mb_20260912, public;
+```
+
+The app never names a schema, so that is the only switch — and rollback is the same
+statement with the previous schema name.
+
+## Status
+
+Early. See `docs/adr/` for decisions already made and why.

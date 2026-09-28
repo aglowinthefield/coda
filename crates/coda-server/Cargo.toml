@@ -1,0 +1,39 @@
+[package]
+name = "coda-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "coda's HTTP API and embedded UI"
+
+[dependencies]
+coda-core = { path = "../coda-core" }
+coda-mb = { path = "../coda-mb" }
+coda-beets = { path = "../coda-beets" }
+
+anyhow.workspace = true
+thiserror.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+clap.workspace = true
+
+axum = { version = "0.8", features = ["json", "macros"] }
+tower-http = { version = "0.7", features = ["trace", "normalize-path"] }
+# Single-user auth. argon2 rather than a fast hash: this password guards API
+# keys for slskd and betanin, so it is worth the work factor.
+#
+# No separate `rand`: argon2's traits are written against rand_core 0.6, while
+# rand 0.9 ships rand_core 0.9, so the two OsRng types are unrelated and do not
+# satisfy each other's bounds.
+argon2 = "0.5"
+# Not unused, despite nothing importing it by name. argon2's `rand` feature
+# enables `password-hash/rand_core`, which makes the module exist -- but OsRng
+# itself is gated behind `rand_core/getrandom`, surfaced as password-hash's
+# `getrandom` feature, and argon2 does not forward it. Declaring it here turns
+# it on for argon2's copy through feature unification. Remove this and
+# `argon2::password_hash::rand_core::OsRng` goes back to "configured out".
+password-hash = { version = "0.5", features = ["getrandom"] }

@@ -1,0 +1,19 @@
+[package]
+name = "coda-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "coda's own state: watches, wanted items, attempts, grabs and hand-offs"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

@@ -1,0 +1,19 @@
+[package]
+name = "coda-mb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Discovery queries over the local MusicBrainz subset"
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+# Integration tests cannot reach the crate's own dependencies.
+uuid.workspace = true

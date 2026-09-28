@@ -1,0 +1,55 @@
+# coda watch seeds, extracted from the Lidarr fork's ImportLists table
+# (lidarr.db schema 81) on 2026-09-15. These replace the fork-only
+# MusicBrainzLabel/MusicBrainzSeries import lists -- see plan Stage 6.
+#
+# primary_types / excluded_secondary_types are the FORK's own enum integers,
+# defined in MusicBrainzLabelSettings.cs on the `mochi` branch. They match
+# neither MusicBrainz's type ids nor upstream Lidarr's SecondaryAlbumType
+# (which has 0=Studio and a different order). Verified by reading the source.
+#
+#   primary:   0=Album 1=EP 2=Single 3=Broadcast 4=Other
+#   secondary: 0=Compilation 1=Live 2=Remix 3=Soundtrack 4=DJ-mix
+#              5=Mixtape/Street 6=Demo 7=Interview 8=Spokenword 9=Audiobook
+#              10=Audio drama 11=Field recording
+#
+# So the common [0,1] / [0,1,2,4] pairing below is "Albums and EPs, excluding
+# Compilation, Live, Remix and DJ-mix" -- the fork's defaults.
+#
+# Map to MusicBrainz BY NAME, never by id: the fork does this itself via
+# MusicBrainzTypeNames, and MB's own ids are ordered differently again
+# (MB primary 1=Album 2=Single 3=EP 11=Other 12=Broadcast).
+#
+# kind	mbid	name	primary_types	excluded_secondary_types
+label	ecc8fe9d-6181-4dee-9f29-04de760bf5d1	12th Isle	0,1	0,1,2,4
+label	74a634d2-6de7-4809-8ee2-459b7c61e23f	Constellation Tatsu	0,1	0,1,2,4
+label	bbcff2ba-71c6-4bc1-ad33-147b136ea90b	Cosmic Winnetou	0,1	0,1,2,4
+label	58414935-877d-474d-918b-c1a9f4560746	Distant Bloom	0,1,2	2,4
+label	bf9a593a-a182-4109-a7cc-6bdecf8265e7	EM Records	0,1	0,1,2,4
+label	e1de8423-e6af-4227-bda0-286b34ea8647	FLAU	0,1	0,1,2,4
+label	a71bd364-459b-4912-94eb-800b127a9b67	FOA Records	0,1	0,1,2,4
+label	31f0d25f-4775-4440-a101-721918b2a1bb	Faraway Press	0,1	0,1,2,4
+label	931ae832-b0d1-47b2-afd2-6802fbfb0afe	Gift Tapes	0,1	0,1,2,4
+label	13da9d05-0b37-40fa-bccf-d52a8477e2e2	Healing Sound Propagandist	0,1	0,1,2,4
+label	2b2475be-238e-4124-88b5-d824f2f6a54f	Janushoved	0,1	0,1,2,4
+label	d6bd75ff-bc88-4f5d-8ef8-bf97baa64afc	Kitchen Label	0,1	0,1,2,4
+label	415dfd7d-22a6-4750-927a-60546266826f	La Scie Dorée	0,1	0,1,2,4
+label	b55dad50-d148-4b16-a8d2-a2dcd2d02307	Le Mont Analogue	0,1	0,1,2,4
+label	eeee0dea-b0ee-41f1-9653-d594d65121f2	Mad Habitat	0,1	0,1,2,4
+label	e9419f2e-0db9-4ca2-a253-c3e6905d696e	Melody as Truth	0,1	0,1,2,4
+label	3c48fdd2-b0f4-43d9-9c5d-85f229d8e84c	Mizuha	0,1	0,1,2,4
+label	4c2c47d8-08a0-43fe-b2fc-2db1b413b68c	Mule Musiq	0,1	0,1,2,4
+label	ad86a666-43d7-41b8-8328-8b2b3497a781	Music From Memory	0,1	1,4
+label	57ea4474-d982-46ab-95a8-1a3ff4493955	Métron Records	0,1	0,1,2,4
+label	f6c14f30-a9a4-4bb1-8e57-5200ca081436	Northern Electronics	0,1	0,1,2,4
+label	363bb584-238a-4011-8898-73cea8115c5c	Posh Isolation	0,1	0,1,2,4
+label	fe00ed0e-4f69-48ab-aa33-cbedc6a39939	QEONE	0,1	0,1,2,4
+label	0c4c47e5-63ff-47e1-b51f-64f8b3400dab	Recital	0,1	0,1,2,4
+label	eddd17d5-b624-44f1-8412-d06d9cc7d37f	Sacred Phrases	0,1	0,1,2,4
+label	356b0753-e3f0-48c0-bf95-a1a8eee7d440	Siren Records	0,1	0,1,2,4
+label	92ce6141-7c26-4c61-abd1-d5966b37ce8e	Skire	0,1	0,1,2,4
+label	d0509252-8d0e-4147-be31-c6d11360241b	Space Slave Editions	0,1	0,1,2,4
+label	297b5a72-0e27-4f87-a354-f15906c349c1	Students of Decay	0,1	0,1,2,4
+label	c4a1f8f0-9567-4fe4-b911-5bafbb3ef3c9	Three Poplars	0,1	0,1,2,4
+label	c4126b4a-ac23-429c-ba19-148fd287def8	Western Vinyl	0,1	0,1,2,4
+label	4e72ce78-f7f6-4327-93a9-ce7b788ce4be	White Paddy Mountain	0,1	0,1,2,4
+series	028dc7a9-a73f-478a-a409-9d50d4e7c6dd	Muji BGM	-	-
