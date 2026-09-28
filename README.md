@@ -78,4 +78,6 @@ statement with the previous schema name.
 
 ## Status
 
-Early. See `docs/adr/` for decisions already made and why.
+M1 (MusicBrainz replica + CLI) done; M2 (server + UI) in progress. The staged plan is
+`docs/plan.md`, work is tracked as GitHub issues by milestone, and `docs/adr/` records
+decisions already made and why.
