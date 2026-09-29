@@ -5,7 +5,9 @@
 //! is re-imported from a newer dump -- that is expected, and a small drift is
 //! the signal to re-verify rather than to widen the assertion.
 //!
-//! Skips rather than fails when the replica is unreachable.
+//! Fails when the replica is unreachable. A skip reports success, and a suite
+//! that passes without touching the data is how ADR 0002's wrong turns
+//! looked green. Set CODA_SKIP_LIVE=1 to skip deliberately.
 
 use coda_mb::{MbReplica, TypeFilter};
 use uuid::Uuid;
@@ -19,6 +21,7 @@ const MUSIC_FROM_MEMORY: &str = "ad86a666-43d7-41b8-8328-8b2b3497a781";
 const MUJI_BGM_SERIES: &str = "028dc7a9-a73f-478a-a409-9d50d4e7c6dd";
 
 fn url() -> String {
+    dotenvy::dotenv().ok();
     std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
         let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
         format!("postgres://coda:{pass}@localhost:5433/coda_mb")
@@ -29,12 +32,21 @@ macro_rules! replica {
     () => {
         match MbReplica::connect(&url()).await {
             Ok(r) => r,
-            Err(e) => {
-                eprintln!("skipping: MusicBrainz replica unreachable: {e}");
+            Err(e) if skip_live() => {
+                eprintln!("skipping (CODA_SKIP_LIVE): MusicBrainz replica unreachable: {e}");
                 return;
             }
+            Err(e) => panic!(
+                "MusicBrainz replica unreachable: {e}\n\
+                 Is coda-mb running, and is CODA_DBPASS in .env? \
+                 Set CODA_SKIP_LIVE=1 to skip."
+            ),
         }
     };
+}
+
+fn skip_live() -> bool {
+    std::env::var("CODA_SKIP_LIVE").is_ok_and(|v| v == "1")
 }
 
 fn id(s: &str) -> Uuid {

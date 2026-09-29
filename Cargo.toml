@@ -27,6 +27,10 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 clap = { version = "4", features = ["derive", "env"] }
+# Loads the repo's .env, searching upward from the working directory. Hermes
+# worktrees live at .worktrees/<task>/ inside the checkout, so they find the
+# main checkout's .env without a copy of the secret.
+dotenvy = "0.15"
 
 # Comparison-key normalisation. NOT deunicode -- see coda-beets::norm_key.
 unicode-normalization = "0.1"

@@ -14,6 +14,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+dotenvy.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # Integration tests cannot reach the crate's own dependencies.
 uuid.workspace = true

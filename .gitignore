@@ -2,6 +2,9 @@
 # scripts/import-mb.sh -- never commit, never back up.
 /data/mb/
 
+# Hermes kanban worktrees (<repo>/.worktrees/<task-id>)
+/.worktrees/
+
 # Secrets
 .env
 

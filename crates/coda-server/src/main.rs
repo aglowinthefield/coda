@@ -390,6 +390,8 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    // Before parsing: clap reads CODA_* from the environment.
+    dotenvy::dotenv().ok();
     let args = Args::parse();
 
     let store = Store::open(&args.db).await.context("opening coda.db")?;

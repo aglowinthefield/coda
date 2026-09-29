@@ -159,6 +159,8 @@ async fn main() -> Result<()> {
         )
         .init();
 
+    // Before parsing: clap reads CODA_* from the environment.
+    dotenvy::dotenv().ok();
     let cli = Cli::parse();
     let mb = MbReplica::connect(&cli.mb_url.clone().unwrap_or_else(default_mb_url))
         .await

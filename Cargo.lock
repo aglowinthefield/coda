@@ -344,6 +344,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "caseless",
+ "dotenvy",
  "sqlx",
  "thiserror",
  "tokio",
@@ -370,6 +371,7 @@ name = "coda-mb"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dotenvy",
  "sqlx",
  "thiserror",
  "tokio",
@@ -386,6 +388,7 @@ dependencies = [
  "coda-beets",
  "coda-core",
  "coda-mb",
+ "dotenvy",
  "serde_json",
  "tokio",
  "tracing",
@@ -404,6 +407,7 @@ dependencies = [
  "coda-beets",
  "coda-core",
  "coda-mb",
+ "dotenvy",
  "password-hash",
  "serde",
  "serde_json",

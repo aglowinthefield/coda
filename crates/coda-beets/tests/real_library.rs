@@ -6,12 +6,14 @@
 //! pasted here -- the negatives are confirmed absent from beets, not merely
 //! assumed absent because Lidarr wanted them.
 //!
-//! Skips rather than fails when the library is missing, so the suite still runs
-//! on a machine that is not this one.
+//! Fails when the library cannot be opened: a skip reports success, so an
+//! agent without the path would see a green suite that checked nothing. On a
+//! machine that is not this one, set CODA_SKIP_LIVE=1.
 
 use coda_beets::{BeetsLibrary, OwnedBy};
 
 fn library_path() -> std::path::PathBuf {
+    dotenvy::dotenv().ok();
     std::env::var("CODA_BEETS_DB")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|_| {
@@ -20,19 +22,24 @@ fn library_path() -> std::path::PathBuf {
         })
 }
 
+fn skip_live() -> bool {
+    std::env::var("CODA_SKIP_LIVE").is_ok_and(|v| v == "1")
+}
+
 macro_rules! require_library {
     () => {{
         let path = library_path();
-        if !path.exists() {
-            eprintln!("skipping: no beets library at {}", path.display());
-            return;
-        }
         match BeetsLibrary::open(&path).await {
             Ok(lib) => lib,
-            Err(e) => {
-                eprintln!("skipping: cannot open {}: {e}", path.display());
+            Err(e) if skip_live() => {
+                eprintln!("skipping (CODA_SKIP_LIVE): cannot open {}: {e}", path.display());
                 return;
             }
+            Err(e) => panic!(
+                "cannot open beets library at {}: {e}\n\
+                 Set CODA_BEETS_DB in .env, or CODA_SKIP_LIVE=1 to skip.",
+                path.display()
+            ),
         }
     }};
 }
