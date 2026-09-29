@@ -1,0 +1,51 @@
+# coda
+
+A music acquisition manager: it decides what to want, finds it on Soulseek, grabs it,
+and hands the finished folder to betanin. Read `README.md` for the boundary and
+`docs/plan.md` for the milestone your task belongs to before writing code.
+
+## The boundary
+
+coda's job ends when it POSTs a directory to betanin. beets owns the library, so coda
+reads audio metadata and ownership from the MusicBrainz replica and beets' `library.db`,
+at the moment of each decision, every time.
+
+- **Derived state lives at its source.** Any fact derivable from MB, beets or slskd is
+  queried, never stored: `coda.db` holds MBIDs and coda's own decisions only. A cached
+  copy is a stale window, and a stale window caused 243 GiB of duplicate downloads.
+  Rules like "no `owned` column" follow from this; a new column that mirrors an outside
+  fact is the same bug.
+- **Metadata reaches the API through batched hydration**: one MB query and one beets
+  query per page, keyed by MBID arrays.
+- **Every rejection carries a reason.** Candidates are scored and stored with their
+  verdict and reasons, accepted ones included. The only hard filters are "folder
+  contains no audio" and "peer offline".
+- **slskd is read-only until M4.** Searches, responses and directory browsing are
+  fine; enqueue, cancel and delete calls belong to M4 cards only.
+- **beets' `library.db` is opened read-only.** Anything that writes to it, including
+  pragmas, is the user's call.
+
+## Verification
+
+The live tests (`crates/*/tests/real_*.rs`) run against the real replica and the real
+beets library, and fail when either is unreachable. `.env` in the main checkout
+supplies the connection; worktrees find it by upward search. A live-test failure is a
+signal to fix the connection, and the only sanctioned skip is `CODA_SKIP_LIVE=1`
+set by the user.
+
+Assert on **values**, not counts. ADR 0002 records a join onto an empty table that
+passed every count-based test while returning NULL for every row. When you change a
+query, re-run `EXPLAIN ANALYZE` on it after the change and keep new query shapes
+under 100 ms against the replica.
+
+Done means `cargo fmt`, `cargo clippy --workspace --all-targets` with zero warnings,
+and `cargo test --workspace` green, with the acceptance proof from the card or
+`docs/plan.md` §Verification shown in your hand-off.
+
+## Records
+
+- Decisions with a lasting "why" become an ADR in `docs/adr/`, numbered in sequence.
+- Kanban cards on the Hermes `coda` board mirror GitHub issues on
+  `aglowinthefield/coda`; each card body links its issue. PRs say `Closes #<n>`.
+- Comments explain *why*, at the density of the surrounding code: the gotcha, the
+  measurement, the rejected alternative.
