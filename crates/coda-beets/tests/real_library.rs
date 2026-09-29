@@ -32,7 +32,10 @@ macro_rules! require_library {
         match BeetsLibrary::open(&path).await {
             Ok(lib) => lib,
             Err(e) if skip_live() => {
-                eprintln!("skipping (CODA_SKIP_LIVE): cannot open {}: {e}", path.display());
+                eprintln!(
+                    "skipping (CODA_SKIP_LIVE): cannot open {}: {e}",
+                    path.display()
+                );
                 return;
             }
             Err(e) => panic!(
@@ -47,26 +50,83 @@ macro_rules! require_library {
 /// Release groups beets holds. Verified present via
 /// `SELECT count(*) FROM albums WHERE mb_releasegroupid = ?` -> 1.
 const OWNED: &[(&str, &str)] = &[
-    ("17a32a41-081a-4765-a09f-0b6ac16b86f9", "Ted Lucas - Ted Lucas"),
-    ("878978b4-2a78-4c12-b217-bce760771af1", "Loris S. Sarid - Music for Tomato Plants"),
-    ("c51b977d-65f2-4cc6-b997-736939059244", "Robert Curgenven - SIRENE"),
-    ("6b620afe-09ed-4723-a511-4c3b18a55b21", "ROSALIA - Los angeles"),
-    ("939f3449-6792-350c-98a6-86f286a424ff", "Simeon ten Holt - Meandres"),
-    ("cfd605fe-e3e8-4806-afc2-99ffba320291", "Takashi Kokubo - FOREST"),
-    ("e0243657-01ef-3516-b9aa-03d417d6e944", "Boards of Canada - Twoism"),
-    ("e5aa4ec3-603a-41e8-a515-41a2b6d321ad", "deathbrain - Trauma Collider"),
-    ("0cd00faa-6162-45ec-8c76-7739aec851bc", "Rhucle - Wonderland"),
-    ("e2993de7-ec4c-4e99-878f-c9d7f0f1777e", "Saphileaum - Exploring Together"),
-    ("d8bc35db-3862-37d6-baad-31ab6617317f", "Ryuichi Sakamoto - Bricolages"),
-    ("d289b3e2-96fe-49e0-8887-e0e7d7378d4a", "Akira Ito - Hopi Prophecies"),
-    ("7d921c83-fd48-4599-8411-d90c5509a549", "Peter Michael Hamel - Hamel"),
-    ("0c192e53-6b2c-4ece-bea5-624a44f40274", "Money - Suicide Songs"),
+    (
+        "17a32a41-081a-4765-a09f-0b6ac16b86f9",
+        "Ted Lucas - Ted Lucas",
+    ),
+    (
+        "878978b4-2a78-4c12-b217-bce760771af1",
+        "Loris S. Sarid - Music for Tomato Plants",
+    ),
+    (
+        "c51b977d-65f2-4cc6-b997-736939059244",
+        "Robert Curgenven - SIRENE",
+    ),
+    (
+        "6b620afe-09ed-4723-a511-4c3b18a55b21",
+        "ROSALIA - Los angeles",
+    ),
+    (
+        "939f3449-6792-350c-98a6-86f286a424ff",
+        "Simeon ten Holt - Meandres",
+    ),
+    (
+        "cfd605fe-e3e8-4806-afc2-99ffba320291",
+        "Takashi Kokubo - FOREST",
+    ),
+    (
+        "e0243657-01ef-3516-b9aa-03d417d6e944",
+        "Boards of Canada - Twoism",
+    ),
+    (
+        "e5aa4ec3-603a-41e8-a515-41a2b6d321ad",
+        "deathbrain - Trauma Collider",
+    ),
+    (
+        "0cd00faa-6162-45ec-8c76-7739aec851bc",
+        "Rhucle - Wonderland",
+    ),
+    (
+        "e2993de7-ec4c-4e99-878f-c9d7f0f1777e",
+        "Saphileaum - Exploring Together",
+    ),
+    (
+        "d8bc35db-3862-37d6-baad-31ab6617317f",
+        "Ryuichi Sakamoto - Bricolages",
+    ),
+    (
+        "d289b3e2-96fe-49e0-8887-e0e7d7378d4a",
+        "Akira Ito - Hopi Prophecies",
+    ),
+    (
+        "7d921c83-fd48-4599-8411-d90c5509a549",
+        "Peter Michael Hamel - Hamel",
+    ),
+    (
+        "0c192e53-6b2c-4ece-bea5-624a44f40274",
+        "Money - Suicide Songs",
+    ),
     ("729b0710-6f23-4893-87a5-b47c06f9c8f3", "MO - I'm alive"),
-    ("68b6d354-6ec3-497f-a781-b93e01f071d1", "Todd Barton & Ursula K. Le Guin - Kesh"),
-    ("c2030bca-b125-43e1-a406-a0fe67c784d8", "Lana Del Rey - Ocean Blvd"),
-    ("2b9fe133-f4e3-450c-bee1-8572e1e31da0", "Croatian Amor & Varg - Body of Carbon"),
-    ("38df4e8b-450a-3ad7-b58e-5045c57348a0", "Terre Thaemlitz - Soil"),
-    ("bd2bb727-4f77-315a-863e-3aa19b4ce3fe", "Magnum - Fully Loaded"),
+    (
+        "68b6d354-6ec3-497f-a781-b93e01f071d1",
+        "Todd Barton & Ursula K. Le Guin - Kesh",
+    ),
+    (
+        "c2030bca-b125-43e1-a406-a0fe67c784d8",
+        "Lana Del Rey - Ocean Blvd",
+    ),
+    (
+        "2b9fe133-f4e3-450c-bee1-8572e1e31da0",
+        "Croatian Amor & Varg - Body of Carbon",
+    ),
+    (
+        "38df4e8b-450a-3ad7-b58e-5045c57348a0",
+        "Terre Thaemlitz - Soil",
+    ),
+    (
+        "bd2bb727-4f77-315a-863e-3aa19b4ce3fe",
+        "Magnum - Fully Loaded",
+    ),
 ];
 
 /// Release groups Lidarr wants and beets does NOT hold. Each verified absent
@@ -110,7 +170,11 @@ async fn reports_owned_release_groups() {
     let lib = require_library!();
     for (mbid, label) in OWNED {
         let got = lib.owns_release_group(mbid, &[]).await.expect("query");
-        assert_eq!(got, Some(OwnedBy::ReleaseGroup), "should own {label} ({mbid})");
+        assert_eq!(
+            got,
+            Some(OwnedBy::ReleaseGroup),
+            "should own {label} ({mbid})"
+        );
     }
 }
 
@@ -139,14 +203,20 @@ async fn batched_ownership_agrees_with_single_lookup() {
     let set = lib.owned_release_groups(&all).await.expect("batched query");
 
     for mbid in &owned {
-        assert!(set.contains(mbid), "batched check must report {mbid} as owned");
+        assert!(
+            set.contains(mbid),
+            "batched check must report {mbid} as owned"
+        );
         assert!(
             lib.owns_release_group(mbid, &[]).await.unwrap().is_some(),
             "and the single check must agree"
         );
     }
     for mbid in &wanted {
-        assert!(!set.contains(mbid), "batched check must not report {mbid} as owned");
+        assert!(
+            !set.contains(mbid),
+            "batched check must not report {mbid} as owned"
+        );
         assert!(lib.owns_release_group(mbid, &[]).await.unwrap().is_none());
     }
     assert_eq!(set.len(), owned.len());
@@ -215,5 +285,7 @@ async fn raw_pool() -> sqlx::SqlitePool {
     let opts = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(library_path())
         .read_only(true);
-    sqlx::SqlitePool::connect_with(opts).await.expect("open library")
+    sqlx::SqlitePool::connect_with(opts)
+        .await
+        .expect("open library")
 }

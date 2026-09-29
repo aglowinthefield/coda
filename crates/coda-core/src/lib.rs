@@ -232,10 +232,14 @@ impl Store {
     }
 
     pub async fn count_wanted_by_state(&self) -> Result<Vec<(String, i64)>, Error> {
-        let rows = sqlx::query("SELECT state, count(*) AS n FROM wanted GROUP BY state ORDER BY n DESC")
-            .fetch_all(&self.pool)
-            .await?;
-        Ok(rows.into_iter().map(|r| (r.get("state"), r.get("n"))).collect())
+        let rows =
+            sqlx::query("SELECT state, count(*) AS n FROM wanted GROUP BY state ORDER BY n DESC")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.get("state"), r.get("n")))
+            .collect())
     }
 
     /// Move a wanted item to a new state, stamping when it changed.
@@ -295,14 +299,20 @@ mod tests {
     #[tokio::test]
     async fn adding_a_wanted_item_twice_does_not_reset_it() {
         let s = store().await;
-        assert!(s.add_wanted("rg-1", WantedSource::Watch, None).await.unwrap());
+        assert!(
+            s.add_wanted("rg-1", WantedSource::Watch, None)
+                .await
+                .unwrap()
+        );
 
         let id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
         s.set_wanted_state(id, "grabbing").await.unwrap();
 
         // Discovery runs again and sees the same release group.
         assert!(
-            !s.add_wanted("rg-1", WantedSource::Watch, None).await.unwrap(),
+            !s.add_wanted("rg-1", WantedSource::Watch, None)
+                .await
+                .unwrap(),
             "second add must be a no-op"
         );
 
@@ -313,10 +323,16 @@ mod tests {
     #[tokio::test]
     async fn rejects_unknown_states_and_kinds() {
         let s = store().await;
-        s.add_wanted("rg-2", WantedSource::Seed, None).await.unwrap();
+        s.add_wanted("rg-2", WantedSource::Seed, None)
+            .await
+            .unwrap();
         let id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
         // The CHECK constraint is the guard; a typo'd state must not silently
         // land in the table.
-        assert!(s.set_wanted_state(id, "definitely-not-a-state").await.is_err());
+        assert!(
+            s.set_wanted_state(id, "definitely-not-a-state")
+                .await
+                .is_err()
+        );
     }
 }

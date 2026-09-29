@@ -17,11 +17,11 @@ use anyhow::{Context, Result};
 // OsRng via argon2's own re-export, not the `rand` crate: argon2 0.5 bounds on
 // rand_core 0.6 while rand 0.9 ships rand_core 0.9, so the two OsRng types are
 // unrelated and do not satisfy each other's traits.
+use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use argon2::Argon2;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -132,7 +132,7 @@ async fn require_session(
     .bind(&token)
     .fetch_one(state.store.pool())
     .await
-    .map_err(|e| ApiError::from(e))?;
+    .map_err(ApiError::from)?;
 
     if valid == 0 {
         return Err(ApiError(StatusCode::UNAUTHORIZED, "session expired".into()));
@@ -145,12 +145,14 @@ struct LoginBody {
     password: String,
 }
 
-async fn login(State(state): State<Shared>, Json(body): Json<LoginBody>) -> ApiResult<impl IntoResponse> {
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
-            .bind(PASSWORD_HASH_KEY)
-            .fetch_optional(state.store.pool())
-            .await?;
+async fn login(
+    State(state): State<Shared>,
+    Json(body): Json<LoginBody>,
+) -> ApiResult<impl IntoResponse> {
+    let stored: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+        .bind(PASSWORD_HASH_KEY)
+        .fetch_optional(state.store.pool())
+        .await?;
 
     let Some(stored) = stored else {
         return Err(ApiError(
@@ -168,7 +170,10 @@ async fn login(State(state): State<Shared>, Json(body): Json<LoginBody>) -> ApiR
     {
         // Same shape and timing class as any other failure; no hint about
         // whether a password is configured.
-        return Err(ApiError(StatusCode::UNAUTHORIZED, "invalid password".into()));
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid password".into(),
+        ));
     }
 
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
@@ -189,7 +194,10 @@ async fn login(State(state): State<Shared>, Json(body): Json<LoginBody>) -> ApiR
         "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
         SESSION_TTL_DAYS * 86_400
     );
-    Ok(([(header::SET_COOKIE, cookie)], Json(serde_json::json!({"ok": true}))))
+    Ok((
+        [(header::SET_COOKIE, cookie)],
+        Json(serde_json::json!({"ok": true})),
+    ))
 }
 
 // -------------------------------------------------------------------- routes
@@ -333,9 +341,16 @@ async fn add_wanted(
         ));
     }
 
-    let added = state.store.add_wanted(&mbid, WantedSource::Api, None).await?;
+    let added = state
+        .store
+        .add_wanted(&mbid, WantedSource::Api, None)
+        .await?;
     Ok((
-        if added { StatusCode::CREATED } else { StatusCode::OK },
+        if added {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
         Json(serde_json::json!({
             "added": added,
             "reason": if added { "queued" } else { "already tracked" },
@@ -361,10 +376,12 @@ async fn ensure_password(store: &Store, supplied: Option<&str>) -> Result<()> {
         return Ok(());
     }
 
-    let password = supplied.context(
-        "no password configured. Start once with CODA_PASSWORD set to choose one.",
-    )?;
-    anyhow::ensure!(password.len() >= 12, "password must be at least 12 characters");
+    let password = supplied
+        .context("no password configured. Start once with CODA_PASSWORD set to choose one.")?;
+    anyhow::ensure!(
+        password.len() >= 12,
+        "password must be at least 12 characters"
+    );
 
     let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()

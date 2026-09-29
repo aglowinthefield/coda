@@ -177,10 +177,7 @@ impl MbReplica {
     /// Release groups in a series, whether attached at group or release level.
     /// Replaces `MusicBrainzSeries`, which had no type filtering at all -- its
     /// settings carry only a series id -- so none is applied here.
-    pub async fn series_release_groups(
-        &self,
-        series: Uuid,
-    ) -> Result<Vec<ReleaseGroupRef>, Error> {
+    pub async fn series_release_groups(&self, series: Uuid) -> Result<Vec<ReleaseGroupRef>, Error> {
         let mut groups: Vec<ReleaseGroupRef> = sqlx::query_as(SERIES_SQL)
             .bind(series)
             .fetch_all(&self.pool)
@@ -357,7 +354,10 @@ mod tests {
         // The pairing 32 of the 33 seeded watches use.
         let f = TypeFilter::from_fork_enums(&[0, 1], &[0, 1, 2, 4]);
         assert_eq!(f.primary, ["Album", "EP"]);
-        assert_eq!(f.excluded_secondary, ["Compilation", "Live", "Remix", "DJ-mix"]);
+        assert_eq!(
+            f.excluded_secondary,
+            ["Compilation", "Live", "Remix", "DJ-mix"]
+        );
     }
 
     #[test]

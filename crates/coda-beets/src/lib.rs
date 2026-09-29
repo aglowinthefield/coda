@@ -109,7 +109,8 @@ impl BeetsLibrary {
             .map(|i| format!("?{i}"))
             .collect::<Vec<_>>()
             .join(",");
-        let sql = format!("SELECT mb_albumid FROM albums WHERE mb_albumid IN ({placeholders}) LIMIT 1");
+        let sql =
+            format!("SELECT mb_albumid FROM albums WHERE mb_albumid IN ({placeholders}) LIMIT 1");
 
         let row = retry_busy(|| async {
             // Audited for injection, as sqlx 0.9's SqlSafeStr requires: the only
@@ -154,7 +155,10 @@ impl BeetsLibrary {
             let a: String = row.get(0);
             let b: String = row.get(1);
             if (norm_key(&a), norm_key(&b)) == want {
-                return Ok(Some(OwnedBy::Name { albumartist: a, album: b }));
+                return Ok(Some(OwnedBy::Name {
+                    albumartist: a,
+                    album: b,
+                }));
             }
         }
         Ok(None)

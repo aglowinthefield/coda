@@ -154,8 +154,7 @@ fn default_beets_db() -> PathBuf {
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "warn".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
         )
         .init();
 
@@ -171,7 +170,9 @@ async fn main() -> Result<()> {
 
     match &cli.command {
         Command::Label { mbid, not_owned } => {
-            let groups = mb.label_release_groups(*mbid, &TypeFilter::default()).await?;
+            let groups = mb
+                .label_release_groups(*mbid, &TypeFilter::default())
+                .await?;
             report(&beets, &mb, &groups, *not_owned).await?;
         }
         Command::Series { mbid, not_owned } => {

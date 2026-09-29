@@ -95,7 +95,10 @@ async fn filter_actually_filters() {
 
     assert_eq!(default_count, 53, "MFM under the default filter");
     assert_eq!(own_count, 68, "MFM under its own filter");
-    assert!(own_count > default_count, "allowing compilations must widen the list");
+    assert!(
+        own_count > default_count,
+        "allowing compilations must widen the list"
+    );
 }
 
 #[tokio::test]
@@ -118,7 +121,10 @@ async fn series_membership_spans_group_and_release_links() {
 #[tokio::test]
 async fn series_keeps_various_artists() {
     let mb = replica!();
-    let got = mb.series_release_groups(id(MUJI_BGM_SERIES)).await.expect("query");
+    let got = mb
+        .series_release_groups(id(MUJI_BGM_SERIES))
+        .await
+        .expect("query");
     assert!(
         got.iter().any(|g| g.artist.contains("Various")),
         "expected Various Artists entries in the Muji BGM series"
@@ -197,7 +203,10 @@ async fn batched_hydration_agrees_and_preserves_order() {
     );
 
     for h in &hydrated {
-        let original = groups.iter().find(|g| g.mbid == h.mbid).expect("same group");
+        let original = groups
+            .iter()
+            .find(|g| g.mbid == h.mbid)
+            .expect("same group");
         assert_eq!(h.title, original.title);
         assert_eq!(h.artist, original.artist);
         assert_eq!(
@@ -208,7 +217,12 @@ async fn batched_hydration_agrees_and_preserves_order() {
 
     // An unknown MBID is simply absent, not an error.
     let unknown = Uuid::parse_str("00000000-0000-0000-0000-000000000000").unwrap();
-    assert!(mb.release_groups_by_mbids(&[unknown]).await.unwrap().is_empty());
+    assert!(
+        mb.release_groups_by_mbids(&[unknown])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert!(mb.release_groups_by_mbids(&[]).await.unwrap().is_empty());
 }
 
