@@ -12,6 +12,8 @@ use std::path::Path;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
+pub mod job;
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -94,6 +96,7 @@ pub struct WantedItem {
     pub added_at: String,
 }
 
+#[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
 }
