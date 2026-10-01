@@ -1,0 +1,13 @@
+# Coda is AGPL-3.0-or-later. Keep the dependency graph limited to licences
+# compatible with that distribution model; additions require an explicit review.
+[licenses]
+allow = [
+    "AGPL-3.0-or-later",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.8
