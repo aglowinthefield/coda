@@ -22,7 +22,7 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
@@ -31,6 +31,10 @@ use coda_core::{Store, WantedSource};
 use coda_mb::MbReplica;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "../../ui/dist/"]
+struct UiAssets;
 
 const SESSION_COOKIE: &str = "coda_session";
 const PASSWORD_HASH_KEY: &str = "auth.password_hash";
@@ -215,10 +219,12 @@ struct WatchOut {
     enabled: bool,
     filters: serde_json::Value,
     last_run_at: Option<String>,
+    wanted_count: i64,
 }
 
 async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOut>>> {
     let watches = state.store.list_watches().await?;
+    let wanted_counts = state.store.count_wanted_by_watch().await?;
     Ok(Json(
         watches
             .into_iter()
@@ -230,6 +236,7 @@ async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOu
                 enabled: w.enabled,
                 filters: serde_json::from_str(&w.filters).unwrap_or(serde_json::Value::Null),
                 last_run_at: w.last_run_at,
+                wanted_count: wanted_counts.get(&w.id).copied().unwrap_or(0),
             })
             .collect(),
     ))
@@ -359,6 +366,22 @@ async fn add_wanted(
     ))
 }
 
+/// Return a built SPA asset, falling back to the entry point for client-side
+/// routes. API routes are registered before this fallback.
+async fn serve_ui(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let asset = UiAssets::get(if path.is_empty() { "index.html" } else { path })
+        .or_else(|| UiAssets::get("index.html"));
+    let Some(asset) = asset else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = mime_guess::from_path(path)
+        .first_or_octet_stream()
+        .as_ref()
+        .to_owned();
+    ([(header::CONTENT_TYPE, mime)], asset.data.into_owned()).into_response()
+}
+
 // ----------------------------------------------------------------------- run
 
 /// Store a password hash on first run. Refuses to invent a default: a
@@ -436,6 +459,7 @@ async fn main() -> Result<()> {
         .route("/api/health", get(health))
         .route("/api/login", post(login))
         .merge(protected)
+        .fallback(serve_ui)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state);
 
