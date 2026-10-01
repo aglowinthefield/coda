@@ -371,12 +371,17 @@ async fn add_wanted(
 /// routes. API routes are registered before this fallback.
 async fn serve_ui(uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    let asset = UiAssets::get(if path.is_empty() { "index.html" } else { path })
-        .or_else(|| UiAssets::get("index.html"));
-    let Some(asset) = asset else {
-        return StatusCode::NOT_FOUND.into_response();
+    let requested_path = if path.is_empty() { "index.html" } else { path };
+    let (asset_path, asset) = match UiAssets::get(requested_path) {
+        Some(asset) => (requested_path, asset),
+        None => {
+            let Some(index) = UiAssets::get("index.html") else {
+                return StatusCode::NOT_FOUND.into_response();
+            };
+            ("index.html", index)
+        }
     };
-    let mime = mime_guess::from_path(path)
+    let mime = mime_guess::from_path(asset_path)
         .first_or_octet_stream()
         .as_ref()
         .to_owned();
@@ -488,4 +493,19 @@ async fn main() -> Result<()> {
     runner_task.await.context("joining job runner")?;
     server_result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn root_ui_response_is_html() {
+        let response = serve_ui("/".parse().unwrap()).await;
+
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "text/html"
+        );
+    }
 }
