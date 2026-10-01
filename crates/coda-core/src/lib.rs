@@ -171,6 +171,27 @@ impl Store {
             .collect())
     }
 
+    /// Number of currently tracked wanted items for each watch.
+    ///
+    /// This is coda state rather than MusicBrainz metadata, so it can be
+    /// collected for the entire watches page in one SQLite query.
+    pub async fn count_wanted_by_watch(
+        &self,
+    ) -> Result<std::collections::HashMap<i64, i64>, Error> {
+        let rows = sqlx::query(
+            "SELECT source_watch_id, count(*) AS n
+             FROM wanted
+             WHERE source_watch_id IS NOT NULL
+             GROUP BY source_watch_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.get("source_watch_id"), r.get("n")))
+            .collect())
+    }
+
     pub async fn mark_watch_run(&self, watch_id: i64) -> Result<(), Error> {
         sqlx::query(
             "UPDATE watch SET last_run_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
@@ -295,6 +316,26 @@ mod tests {
         let all = s.list_watches().await.unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].name, "12th Isle (renamed)");
+    }
+
+    #[tokio::test]
+    async fn counts_wanted_items_for_each_watch_in_one_result() {
+        let s = store().await;
+        let watch = s
+            .upsert_watch(WatchKind::Label, "watch-1", "12th Isle", "{}")
+            .await
+            .unwrap();
+        s.add_wanted("rg-from-watch", WantedSource::Watch, Some(watch))
+            .await
+            .unwrap();
+        s.add_wanted("rg-manual", WantedSource::Manual, None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            s.count_wanted_by_watch().await.unwrap().get(&watch),
+            Some(&1)
+        );
     }
 
     /// Re-running discovery must not disturb items already in flight -- this is
