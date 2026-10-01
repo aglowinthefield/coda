@@ -27,6 +27,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
+use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
 use coda_core::{Store, WantedSource};
 use coda_mb::MbReplica;
 use serde::{Deserialize, Serialize};
@@ -414,6 +415,17 @@ async fn main() -> Result<()> {
     let store = Store::open(&args.db).await.context("opening coda.db")?;
     ensure_password(&store, args.password.as_deref()).await?;
 
+    let jobs = JobQueue::new(store.clone());
+    let runner = JobRunner::new(
+        jobs,
+        |job: coda_core::job::Job| async move {
+            anyhow::bail!("no handler registered for job kind {:?}", job.kind)
+        },
+        JobRunnerConfig::default(),
+    );
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let runner_task = tokio::spawn(runner.run(shutdown_rx));
+
     let mb = MbReplica::connect(&args.mb_url)
         .await
         .context("connecting to the MusicBrainz replica")?;
@@ -441,10 +453,15 @@ async fn main() -> Result<()> {
 
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!("listening on http://{}", args.bind);
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
+    let signal_tx = shutdown_tx.clone();
+    let server_result = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
             let _ = tokio::signal::ctrl_c().await;
+            let _ = signal_tx.send(true);
         })
-        .await?;
+        .await;
+    let _ = shutdown_tx.send(true);
+    runner_task.await.context("joining job runner")?;
+    server_result?;
     Ok(())
 }
