@@ -71,6 +71,9 @@ where
 ///
 /// The notification is never the correctness path: runners also poll, so jobs
 /// inserted by another connection and jobs left behind by a crash are found.
+///
+/// Clone is cheap: `Store` wraps a reference-counted pool, and `Arc<Notify>`
+/// is an `Arc`.
 #[derive(Clone)]
 pub struct JobQueue {
     store: Store,

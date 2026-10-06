@@ -10,6 +10,8 @@
 //! ownership asked of beets. Both use batched lookups so a page costs two
 //! queries rather than two per row.
 
+mod discovery;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -27,7 +29,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
-use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
+use coda_core::job::{HandlerFuture, Job, JobHandler, JobQueue, JobRunner, JobRunnerConfig};
 use coda_core::{Store, WantedSource};
 use coda_mb::MbReplica;
 use serde::{Deserialize, Serialize};
@@ -390,6 +392,25 @@ async fn serve_ui(uri: axum::http::Uri) -> Response {
 
 // ----------------------------------------------------------------------- run
 
+/// Job handler that routes `discover_watch` jobs to the discovery module.
+///
+/// Clone is cheap: all three inner types are reference-counted.
+#[derive(Clone)]
+struct CodaJobHandler {
+    queue: JobQueue,
+    mb: MbReplica,
+    beets: BeetsLibrary,
+}
+
+impl JobHandler for CodaJobHandler {
+    fn handle(&self, job: Job) -> HandlerFuture {
+        let queue = self.queue.clone();
+        let mb = self.mb.clone();
+        let beets = self.beets.clone();
+        Box::pin(async move { discovery::handle_job(&queue, &mb, &beets, job).await })
+    }
+}
+
 /// Store a password hash on first run. Refuses to invent a default: a
 /// self-hosted tool with a known default password is a published tool.
 async fn ensure_password(store: &Store, supplied: Option<&str>) -> Result<()> {
@@ -443,23 +464,29 @@ async fn main() -> Result<()> {
     let store = Store::open(&args.db).await.context("opening coda.db")?;
     ensure_password(&store, args.password.as_deref()).await?;
 
-    let jobs = JobQueue::new(store.clone());
-    let runner = JobRunner::new(
-        jobs,
-        |job: coda_core::job::Job| async move {
-            anyhow::bail!("no handler registered for job kind {:?}", job.kind)
-        },
-        JobRunnerConfig::default(),
-    );
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let runner_task = tokio::spawn(runner.run(shutdown_rx));
-
     let mb = MbReplica::connect(&args.mb_url)
         .await
         .context("connecting to the MusicBrainz replica")?;
     let beets = BeetsLibrary::open(&args.beets_db)
         .await
         .context("opening the beets library")?;
+
+    let jobs = JobQueue::new(store.clone());
+
+    // Before starting the runner: ensure every enabled watch has a pending job
+    // so a server restart never silently drops scheduled work.
+    discovery::seed_discovery_jobs(&jobs)
+        .await
+        .context("seeding discovery jobs")?;
+
+    let handler = CodaJobHandler {
+        queue: jobs.clone(),
+        mb: mb.clone(),
+        beets: beets.clone(),
+    };
+    let runner = JobRunner::new(jobs, handler, JobRunnerConfig::default());
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let runner_task = tokio::spawn(runner.run(shutdown_rx));
 
     let state: Shared = Arc::new(AppState { store, mb, beets });
 
