@@ -1,0 +1,20 @@
+[package]
+name = "coda-slskd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "slskd HTTP client, split into read-only and gated-write surfaces"
+
+[dependencies]
+thiserror.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]
+coda-core = { path = "../coda-core" }
+uuid.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

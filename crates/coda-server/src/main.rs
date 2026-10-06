@@ -367,6 +367,36 @@ async fn add_wanted(
     ))
 }
 
+// ---------------------------------------------------------- acquisition routes
+
+/// Report whether acquisition is currently paused.
+///
+/// `GET /api/acquisition` → `{"paused": bool}`
+async fn get_acquisition(State(state): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
+    let paused = state.store.is_acquisition_paused().await?;
+    Ok(Json(serde_json::json!({ "paused": paused })))
+}
+
+/// Pause all acquisition: no write calls to slskd until resumed.
+///
+/// `POST /api/acquisition/pause` → `{"paused": true}`
+///
+/// This sets the `acquisition.paused` kill switch that `WriteGate::try_acquire`
+/// checks on every enqueue attempt, and that search sweeps check via
+/// `WriteGate::is_paused` before submitting jobs.
+async fn pause_acquisition(State(state): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
+    state.store.set_acquisition_paused(true).await?;
+    Ok(Json(serde_json::json!({ "paused": true })))
+}
+
+/// Resume acquisition after a pause.
+///
+/// `DELETE /api/acquisition/pause` → `{"paused": false}`
+async fn resume_acquisition(State(state): State<Shared>) -> ApiResult<Json<serde_json::Value>> {
+    state.store.set_acquisition_paused(false).await?;
+    Ok(Json(serde_json::json!({ "paused": false })))
+}
+
 /// Return a built SPA asset, falling back to the entry point for client-side
 /// routes. API routes are registered before this fallback.
 async fn serve_ui(uri: axum::http::Uri) -> Response {
@@ -467,6 +497,11 @@ async fn main() -> Result<()> {
     let protected = Router::new()
         .route("/api/watches", get(list_watches))
         .route("/api/wanted", get(list_wanted).post(add_wanted))
+        .route("/api/acquisition", get(get_acquisition))
+        .route(
+            "/api/acquisition/pause",
+            post(pause_acquisition).delete(resume_acquisition),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_session,
