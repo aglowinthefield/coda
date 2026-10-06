@@ -411,8 +411,21 @@ mod tests {
 
         // The wanted item survives; source_watch_id goes NULL via ON DELETE SET NULL.
         let items = s.list_wanted("wanted", 10).await.unwrap();
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 1, "wanted item must survive watch deletion");
         assert_eq!(items[0].rg_mbid, "rg-from-watch");
+
+        // Directly assert that source_watch_id was set NULL, not left stale.
+        let source_watch_id: Option<i64> = sqlx::query_scalar(
+            "SELECT source_watch_id FROM wanted WHERE rg_mbid = 'rg-from-watch'",
+        )
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        assert!(
+            source_watch_id.is_none(),
+            "source_watch_id must be NULL after watch deleted, got {:?}",
+            source_watch_id
+        );
     }
 
     #[tokio::test]
