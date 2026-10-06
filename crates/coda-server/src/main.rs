@@ -207,8 +207,76 @@ async fn login(
 
 // -------------------------------------------------------------------- routes
 
-async fn health() -> impl IntoResponse {
-    Json(serde_json::json!({ "status": "ok" }))
+// ------------------------------------------------------------------- health
+
+/// Per-dependency health status. Serialises as "ok", "down", "not_configured".
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DepStatus {
+    Ok,
+    Down,
+    NotConfigured,
+}
+
+#[derive(Serialize)]
+struct DepHealth {
+    status: DepStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct HealthOut {
+    mb: DepHealth,
+    beets: DepHealth,
+    /// slskd connectivity -- reported once the URL is configured (M4).
+    slskd: DepHealth,
+    /// betanin connectivity -- reported once the URL is configured (M4).
+    betanin: DepHealth,
+}
+
+fn dep_health<E: std::fmt::Display>(result: Result<std::time::Duration, E>) -> DepHealth {
+    match result {
+        Ok(latency) => DepHealth {
+            status: DepStatus::Ok,
+            latency_ms: Some(latency.as_millis() as u64),
+            error: None,
+        },
+        Err(e) => DepHealth {
+            status: DepStatus::Down,
+            latency_ms: None,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+/// Report the health of each dependency independently.
+///
+/// Unauthenticated so monitoring tools can check it. slskd and betanin are
+/// not yet wired in (M4) and always return `not_configured`.
+///
+/// Invariant: the status here is what job handlers must check before acting.
+/// A dependency being `down` is a signal to back off and retry, never to
+/// record `no_results` or move a wanted item to `unavailable`.
+async fn health(State(state): State<Shared>) -> impl IntoResponse {
+    let (mb_result, beets_result) = tokio::join!(state.mb.ping(), state.beets.ping());
+    let not_configured = DepHealth {
+        status: DepStatus::NotConfigured,
+        latency_ms: None,
+        error: None,
+    };
+    Json(HealthOut {
+        mb: dep_health(mb_result),
+        beets: dep_health(beets_result),
+        slskd: not_configured,
+        betanin: DepHealth {
+            status: DepStatus::NotConfigured,
+            latency_ms: None,
+            error: None,
+        },
+    })
 }
 
 #[derive(Serialize)]
@@ -286,12 +354,32 @@ async fn list_wanted(
         .iter()
         .filter_map(|i| Uuid::parse_str(&i.rg_mbid).ok())
         .collect();
-    let meta = state.mb.release_groups_by_mbids(&mbids).await?;
+
+    // Degrade gracefully when the MB replica is unavailable: return items
+    // with null metadata rather than failing the whole request.  The UI
+    // banner (driven by /api/health) tells the user why names are missing.
+    let meta = match state.mb.release_groups_by_mbids(&mbids).await {
+        Ok(groups) => groups,
+        Err(e) => {
+            tracing::warn!(error = %e, "MB replica unavailable; wanted list returned without metadata");
+            vec![]
+        }
+    };
     let by_mbid: std::collections::HashMap<String, &coda_mb::ReleaseGroupRef> =
         meta.iter().map(|g| (g.mbid.to_string(), g)).collect();
 
     let ids: Vec<String> = items.iter().map(|i| i.rg_mbid.clone()).collect();
-    let owned = state.beets.owned_release_groups(&ids).await?;
+
+    // Degrade gracefully when beets is unavailable: report no item as
+    // owned rather than failing.  A false "not owned" on the list view is
+    // acceptable; the thorough check at decision time will catch it.
+    let owned = match state.beets.owned_release_groups(&ids).await {
+        Ok(set) => set,
+        Err(e) => {
+            tracing::warn!(error = %e, "beets library unavailable; ownership check skipped");
+            std::collections::HashSet::new()
+        }
+    };
 
     Ok(Json(
         items
@@ -339,7 +427,16 @@ async fn add_wanted(
         ));
     };
 
-    if state.beets.owns_release_group(&mbid, &[]).await?.is_some() {
+    // If beets is down, skip the ownership check and add the item. A false
+    // "not owned" is safer than refusing to queue music the user wants.
+    let is_owned = match state.beets.owns_release_group(&mbid, &[]).await {
+        Ok(result) => result.is_some(),
+        Err(e) => {
+            tracing::warn!(error = %e, "beets library unavailable; ownership check skipped for add_wanted");
+            false
+        }
+    };
+    if is_owned {
         return Ok((
             StatusCode::OK,
             Json(serde_json::json!({

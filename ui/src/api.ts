@@ -35,6 +35,21 @@ export type WantedState =
   | 'unavailable'
   | 'paused'
 
+export type DepStatus = 'ok' | 'down' | 'not_configured'
+
+export interface DepHealth {
+  status: DepStatus
+  latency_ms?: number
+  error?: string
+}
+
+export interface HealthResponse {
+  mb: DepHealth
+  beets: DepHealth
+  slskd: DepHealth
+  betanin: DepHealth
+}
+
 // Throws on non-2xx with a readable message.
 async function req<T>(
   path: string,
@@ -55,6 +70,8 @@ async function req<T>(
 }
 
 export const api = {
+  health: () => req<HealthResponse>('/api/health'),
+
   login: (password: string) =>
     req<{ ok: boolean }>('/api/login', {
       method: 'POST',
