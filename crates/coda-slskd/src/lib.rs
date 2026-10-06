@@ -20,8 +20,7 @@
 
 use sqlx::SqlitePool;
 
-/// The `setting` table key for the global acquisition kill switch.
-pub const ACQUISITION_PAUSED_KEY: &str = "acquisition.paused";
+pub use coda_core::ACQUISITION_PAUSED_KEY;
 
 // ------------------------------------------------------------------- errors
 

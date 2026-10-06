@@ -9,7 +9,6 @@ description = "coda's HTTP API and embedded UI"
 coda-core = { path = "../coda-core" }
 coda-mb = { path = "../coda-mb" }
 coda-beets = { path = "../coda-beets" }
-coda-slskd = { path = "../coda-slskd" }
 
 anyhow.workspace = true
 thiserror.workspace = true
