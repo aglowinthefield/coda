@@ -31,6 +31,7 @@ use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
 use coda_core::{Store, WantedSource};
 use coda_mb::MbReplica;
 use serde::{Deserialize, Serialize};
+use utoipa::OpenApi;
 use uuid::Uuid;
 
 #[derive(rust_embed::RustEmbed)]
@@ -52,14 +53,19 @@ struct Args {
     db: std::path::PathBuf,
 
     #[arg(long, env = "CODA_MB_URL")]
-    mb_url: String,
+    mb_url: Option<String>,
 
     #[arg(long, env = "CODA_BEETS_DB")]
-    beets_db: std::path::PathBuf,
+    beets_db: Option<std::path::PathBuf>,
 
     /// Sets the password on first run. Ignored once one is stored.
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
+
+    /// Print the OpenAPI spec to stdout as JSON and exit. No database or
+    /// network connections are made; all other flags are ignored.
+    #[arg(long)]
+    dump_openapi: bool,
 }
 
 struct AppState {
@@ -145,11 +151,116 @@ async fn require_session(
     Ok(next.run(request).await)
 }
 
-#[derive(Deserialize)]
+// -------------------------------------------------------------------- schemas
+
+/// POST body for login.
+#[derive(Deserialize, utoipa::ToSchema)]
 struct LoginBody {
     password: String,
 }
 
+/// Successful login response.
+#[derive(Serialize, utoipa::ToSchema)]
+struct LoginOk {
+    ok: bool,
+}
+
+/// A watch entry — one label, artist, or series being monitored.
+#[derive(Serialize, utoipa::ToSchema)]
+struct WatchOut {
+    id: i64,
+    kind: String,
+    mbid: String,
+    name: String,
+    enabled: bool,
+    filters: serde_json::Value,
+    last_run_at: Option<String>,
+    wanted_count: i64,
+}
+
+/// Query parameters for the wanted list.
+#[derive(Deserialize, utoipa::IntoParams)]
+struct WantedQuery {
+    #[serde(default = "default_state")]
+    state: String,
+    #[serde(default = "default_limit")]
+    limit: i64,
+}
+
+fn default_state() -> String {
+    "wanted".into()
+}
+fn default_limit() -> i64 {
+    50
+}
+
+/// A wanted release group with MusicBrainz metadata hydrated at request time.
+#[derive(Serialize, utoipa::ToSchema)]
+struct WantedOut {
+    id: i64,
+    rg_mbid: String,
+    state: String,
+    source: String,
+    added_at: String,
+    // Hydrated from MusicBrainz, never stored here.
+    artist: Option<String>,
+    title: Option<String>,
+    first_year: Option<i32>,
+    primary_type: Option<String>,
+    /// Asked of beets at request time. Not a column anywhere.
+    owned: bool,
+}
+
+/// POST body for adding a release group to the wanted list.
+#[derive(Deserialize, utoipa::ToSchema)]
+struct AddWantedBody {
+    rg_mbid: Uuid,
+}
+
+/// Response from adding a wanted item.
+#[derive(Serialize, utoipa::ToSchema)]
+struct AddWantedOut {
+    added: bool,
+    reason: String,
+    artist: String,
+    title: String,
+}
+
+/// Health check response.
+#[derive(Serialize, utoipa::ToSchema)]
+struct HealthOut {
+    status: String,
+}
+
+// --------------------------------------------------------------------- handlers
+
+/// Health check. Always returns 200.
+#[utoipa::path(
+    get,
+    path = "/api/health",
+    responses(
+        (status = 200, description = "Service is up", body = HealthOut)
+    ),
+    tag = "health"
+)]
+async fn health() -> impl IntoResponse {
+    Json(HealthOut {
+        status: "ok".into(),
+    })
+}
+
+/// Sign in and receive a session cookie.
+#[utoipa::path(
+    post,
+    path = "/api/login",
+    request_body = LoginBody,
+    responses(
+        (status = 200, description = "Signed in", body = LoginOk),
+        (status = 401, description = "Wrong password"),
+        (status = 503, description = "No password configured")
+    ),
+    tag = "auth"
+)]
 async fn login(
     State(state): State<Shared>,
     Json(body): Json<LoginBody>,
@@ -199,30 +310,20 @@ async fn login(
         "{SESSION_COOKIE}={token}; HttpOnly; SameSite=Lax; Path=/; Max-Age={}",
         SESSION_TTL_DAYS * 86_400
     );
-    Ok((
-        [(header::SET_COOKIE, cookie)],
-        Json(serde_json::json!({"ok": true})),
-    ))
+    Ok(([(header::SET_COOKIE, cookie)], Json(LoginOk { ok: true })))
 }
 
-// -------------------------------------------------------------------- routes
-
-async fn health() -> impl IntoResponse {
-    Json(serde_json::json!({ "status": "ok" }))
-}
-
-#[derive(Serialize)]
-struct WatchOut {
-    id: i64,
-    kind: String,
-    mbid: String,
-    name: String,
-    enabled: bool,
-    filters: serde_json::Value,
-    last_run_at: Option<String>,
-    wanted_count: i64,
-}
-
+/// List all watches.
+#[utoipa::path(
+    get,
+    path = "/api/watches",
+    responses(
+        (status = 200, description = "Watch list", body = Vec<WatchOut>),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "watches"
+)]
 async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOut>>> {
     let watches = state.store.list_watches().await?;
     let wanted_counts = state.store.count_wanted_by_watch().await?;
@@ -243,37 +344,18 @@ async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOu
     ))
 }
 
-#[derive(Deserialize)]
-struct WantedQuery {
-    #[serde(default = "default_state")]
-    state: String,
-    #[serde(default = "default_limit")]
-    limit: i64,
-}
-
-fn default_state() -> String {
-    "wanted".into()
-}
-fn default_limit() -> i64 {
-    50
-}
-
-#[derive(Serialize)]
-struct WantedOut {
-    id: i64,
-    rg_mbid: String,
-    state: String,
-    source: String,
-    added_at: String,
-    // Hydrated from MusicBrainz, never stored here.
-    artist: Option<String>,
-    title: Option<String>,
-    first_year: Option<i32>,
-    primary_type: Option<String>,
-    /// Asked of beets at request time. Not a column anywhere.
-    owned: bool,
-}
-
+/// List wanted release groups, filtered by state.
+#[utoipa::path(
+    get,
+    path = "/api/wanted",
+    params(WantedQuery),
+    responses(
+        (status = 200, description = "Wanted list", body = Vec<WantedOut>),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "wanted"
+)]
 async fn list_wanted(
     State(state): State<Shared>,
     Query(q): Query<WantedQuery>,
@@ -315,16 +397,24 @@ async fn list_wanted(
     ))
 }
 
-#[derive(Deserialize)]
-struct AddWantedBody {
-    rg_mbid: Uuid,
-}
-
 /// Add a release group to the wanted list.
 ///
 /// This is what keeps requestrr working after Lidarr is retired. Ownership is
 /// checked here rather than trusted from the caller, so a request for something
 /// already held is reported rather than queued.
+#[utoipa::path(
+    post,
+    path = "/api/wanted",
+    request_body = AddWantedBody,
+    responses(
+        (status = 201, description = "Added to wanted list", body = AddWantedOut),
+        (status = 200, description = "Already tracked or already owned", body = AddWantedOut),
+        (status = 401, description = "Not signed in"),
+        (status = 404, description = "MBID not in replica")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "wanted"
+)]
 async fn add_wanted(
     State(state): State<Shared>,
     Json(body): Json<AddWantedBody>,
@@ -342,10 +432,12 @@ async fn add_wanted(
     if state.beets.owns_release_group(&mbid, &[]).await?.is_some() {
         return Ok((
             StatusCode::OK,
-            Json(serde_json::json!({
-                "added": false, "reason": "already owned",
-                "artist": group.artist, "title": group.title
-            })),
+            Json(AddWantedOut {
+                added: false,
+                reason: "already owned".into(),
+                artist: group.artist,
+                title: group.title,
+            }),
         ));
     }
 
@@ -359,13 +451,67 @@ async fn add_wanted(
         } else {
             StatusCode::OK
         },
-        Json(serde_json::json!({
-            "added": added,
-            "reason": if added { "queued" } else { "already tracked" },
-            "artist": group.artist, "title": group.title
-        })),
+        Json(AddWantedOut {
+            added,
+            reason: if added {
+                "queued".into()
+            } else {
+                "already tracked".into()
+            },
+            artist: group.artist,
+            title: group.title,
+        }),
     ))
 }
+
+// ---------------------------------------------------------------- OpenAPI spec
+
+/// Adds the cookieAuth security scheme to the generated spec. utoipa 5 does
+/// not expose security-scheme registration in the `#[openapi]` attribute
+/// directly; the `Modify` trait is the supported extension point.
+struct SecurityAddon;
+
+impl utoipa::Modify for SecurityAddon {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
+        if let Some(components) = openapi.components.as_mut() {
+            components.add_security_scheme(
+                "cookieAuth",
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(SESSION_COOKIE))),
+            );
+        }
+    }
+}
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(health, login, list_watches, list_wanted, add_wanted),
+    components(schemas(
+        HealthOut,
+        LoginBody,
+        LoginOk,
+        WatchOut,
+        WantedOut,
+        AddWantedBody,
+        AddWantedOut,
+    )),
+    modifiers(&SecurityAddon),
+    info(
+        title = "coda",
+        version = "0.1.0",
+        description = "Music acquisition manager API"
+    )
+)]
+struct ApiDoc;
+
+/// Serve the OpenAPI spec as JSON. Public endpoint — no auth required: the
+/// spec describes the API shape, not any data.
+async fn openapi_spec() -> impl IntoResponse {
+    let spec = ApiDoc::openapi();
+    Json(spec)
+}
+
+// --------------------------------------------------------------------- UI
 
 /// Return a built SPA asset, falling back to the entry point for client-side
 /// routes. API routes are registered before this fallback.
@@ -440,6 +586,21 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     let args = Args::parse();
 
+    // --dump-openapi: print spec and exit without touching the database or
+    // any network connections. Useful for build-time TS type generation.
+    if args.dump_openapi {
+        let spec = ApiDoc::openapi();
+        println!("{}", serde_json::to_string_pretty(&spec)?);
+        return Ok(());
+    }
+
+    let mb_url = args
+        .mb_url
+        .context("CODA_MB_URL is required (use --dump-openapi to skip)")?;
+    let beets_db = args
+        .beets_db
+        .context("CODA_BEETS_DB is required (use --dump-openapi to skip)")?;
+
     let store = Store::open(&args.db).await.context("opening coda.db")?;
     ensure_password(&store, args.password.as_deref()).await?;
 
@@ -454,16 +615,16 @@ async fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
 
-    let mb = MbReplica::connect(&args.mb_url)
+    let mb = MbReplica::connect(&mb_url)
         .await
         .context("connecting to the MusicBrainz replica")?;
-    let beets = BeetsLibrary::open(&args.beets_db)
+    let beets = BeetsLibrary::open(&beets_db)
         .await
         .context("opening the beets library")?;
 
     let state: Shared = Arc::new(AppState { store, mb, beets });
 
-    // Everything except health and login sits behind the session layer.
+    // Everything except health, login, and the spec sits behind the session layer.
     let protected = Router::new()
         .route("/api/watches", get(list_watches))
         .route("/api/wanted", get(list_wanted).post(add_wanted))
@@ -475,6 +636,7 @@ async fn main() -> Result<()> {
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/login", post(login))
+        .route("/api/openapi.json", get(openapi_spec))
         .merge(protected)
         .fallback(serve_ui)
         .layer(tower_http::trace::TraceLayer::new_for_http())
@@ -507,5 +669,15 @@ mod tests {
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/html"
         );
+    }
+
+    #[test]
+    fn openapi_spec_is_valid_json() {
+        let spec = ApiDoc::openapi();
+        let json = serde_json::to_string(&spec).expect("spec serialises");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&json).expect("serialised spec parses back");
+        assert_eq!(parsed["info"]["title"], "coda");
+        assert!(parsed["paths"].is_object());
     }
 }
