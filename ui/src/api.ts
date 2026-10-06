@@ -25,6 +25,13 @@ export interface WantedItem {
   owned: boolean
 }
 
+export interface ReplicaInfo {
+  schema_name: string
+  snapshot_date: string
+  age_days: number
+  stale: boolean
+}
+
 export type WantedState =
   | 'wanted'
   | 'searching'
@@ -76,4 +83,6 @@ export const api = {
         body: JSON.stringify({ rg_mbid }),
       },
     ),
+
+  replica: () => req<ReplicaInfo>('/api/replica'),
 }

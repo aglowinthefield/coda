@@ -212,6 +212,29 @@ async fn health() -> impl IntoResponse {
 }
 
 #[derive(Serialize)]
+struct ReplicaOut {
+    schema_name: String,
+    snapshot_date: String,
+    age_days: i64,
+    stale: bool,
+}
+
+/// Return the MusicBrainz replica's snapshot date and freshness.
+///
+/// `stale` is true when the snapshot is older than 45 days (monthly import
+/// plus two weeks of buffer). The UI shows a warning when this is true.
+async fn get_replica(State(state): State<Shared>) -> ApiResult<Json<ReplicaOut>> {
+    let info = state.mb.snapshot_info().await?;
+    const STALE_THRESHOLD_DAYS: i64 = 45;
+    Ok(Json(ReplicaOut {
+        schema_name: info.schema_name.clone(),
+        snapshot_date: info.snapshot_date.to_string(),
+        age_days: info.age_days,
+        stale: info.age_days > STALE_THRESHOLD_DAYS,
+    }))
+}
+
+#[derive(Serialize)]
 struct WatchOut {
     id: i64,
     kind: String,
@@ -467,6 +490,7 @@ async fn main() -> Result<()> {
     let protected = Router::new()
         .route("/api/watches", get(list_watches))
         .route("/api/wanted", get(list_wanted).post(add_wanted))
+        .route("/api/replica", get(get_replica))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_session,

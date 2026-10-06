@@ -9,6 +9,7 @@
 //! that passes without touching the data is how ADR 0002's wrong turns
 //! looked green. Set CODA_SKIP_LIVE=1 to skip deliberately.
 
+use chrono::Datelike;
 use coda_mb::{MbReplica, TypeFilter};
 use uuid::Uuid;
 
@@ -174,6 +175,29 @@ async fn first_year_is_populated() {
             .all(|g| matches!(g.first_year, Some(y) if (1950..=2030).contains(&y))),
         "years must be plausible, not zero or garbage: {:?}",
         got.iter().map(|g| g.first_year).collect::<Vec<_>>()
+    );
+}
+
+/// The replica must report its own snapshot date so the UI can show freshness.
+#[tokio::test]
+async fn snapshot_info_is_present_and_plausible() {
+    let mb = replica!();
+    let info = mb.snapshot_info().await.expect("snapshot_info");
+
+    assert!(
+        info.schema_name.starts_with("mb_"),
+        "schema name must start with mb_: {}",
+        info.schema_name
+    );
+    assert!(
+        info.age_days >= 0,
+        "age_days must be non-negative, got {}",
+        info.age_days
+    );
+    assert!(
+        info.snapshot_date.year() >= 2024 && info.snapshot_date.year() <= 2030,
+        "snapshot year must be plausible: {:?}",
+        info.snapshot_date
     );
 }
 
