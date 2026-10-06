@@ -9,6 +9,12 @@
 //! release-group MBIDs, hydrated per page from the MusicBrainz replica, with
 //! ownership asked of beets. Both use batched lookups so a page costs two
 //! queries rather than two per row.
+//!
+//! `MbHydrator` is the only path from handlers to external metadata. Handlers
+//! do not hold references to `MbReplica` or `BeetsLibrary` directly, so N+1
+//! patterns cannot appear without going through the hydrator's batch API.
+
+mod hydrator;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -30,6 +36,7 @@ use coda_beets::BeetsLibrary;
 use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
 use coda_core::{Store, WantedSource};
 use coda_mb::MbReplica;
+use hydrator::MbHydrator;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -64,8 +71,10 @@ struct Args {
 
 struct AppState {
     store: Store,
-    mb: MbReplica,
-    beets: BeetsLibrary,
+    /// The only path from handlers to external metadata. Holding `mb` and
+    /// `beets` here rather than as named fields would let handlers bypass the
+    /// batch pattern; the hydrator prevents that.
+    hydrator: MbHydrator,
 }
 
 type Shared = Arc<AppState>;
@@ -102,6 +111,7 @@ internal_error_from!(
     coda_core::Error,
     coda_mb::Error,
     coda_beets::Error,
+    hydrator::Error,
 );
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -286,24 +296,21 @@ async fn list_wanted(
         .iter()
         .filter_map(|i| Uuid::parse_str(&i.rg_mbid).ok())
         .collect();
-    let meta = state.mb.release_groups_by_mbids(&mbids).await?;
-    let by_mbid: std::collections::HashMap<String, &coda_mb::ReleaseGroupRef> =
-        meta.iter().map(|g| (g.mbid.to_string(), g)).collect();
-
-    let ids: Vec<String> = items.iter().map(|i| i.rg_mbid.clone()).collect();
-    let owned = state.beets.owned_release_groups(&ids).await?;
+    let hydrated = state.hydrator.hydrate_page(&mbids).await?;
 
     Ok(Json(
         items
             .into_iter()
             .map(|i| {
-                let m = by_mbid.get(&i.rg_mbid);
+                let uuid = Uuid::parse_str(&i.rg_mbid).ok();
+                let h = uuid.and_then(|u| hydrated.get(&u));
                 WantedOut {
-                    owned: owned.contains(&i.rg_mbid),
-                    artist: m.map(|g| g.artist.clone()),
-                    title: m.map(|g| g.title.clone()),
-                    first_year: m.and_then(|g| g.first_year),
-                    primary_type: m.and_then(|g| g.primary_type.clone()),
+                    owned: h.map(|h| h.owned).unwrap_or(false),
+                    artist: h.and_then(|h| h.meta.as_ref().map(|g| g.artist.clone())),
+                    title: h.and_then(|h| h.meta.as_ref().map(|g| g.title.clone())),
+                    first_year: h.and_then(|h| h.meta.as_ref().and_then(|g| g.first_year)),
+                    primary_type: h
+                        .and_then(|h| h.meta.as_ref().and_then(|g| g.primary_type.clone())),
                     id: i.id,
                     rg_mbid: i.rg_mbid,
                     state: i.state,
@@ -331,15 +338,14 @@ async fn add_wanted(
 ) -> ApiResult<impl IntoResponse> {
     let mbid = body.rg_mbid.to_string();
 
-    let known = state.mb.release_groups_by_mbids(&[body.rg_mbid]).await?;
-    let Some(group) = known.into_iter().next() else {
+    let Some(group) = state.hydrator.lookup_release_group(body.rg_mbid).await? else {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
             "no such release group in the MusicBrainz replica".into(),
         ));
     };
 
-    if state.beets.owns_release_group(&mbid, &[]).await?.is_some() {
+    if state.hydrator.owns(&mbid, &[]).await?.is_some() {
         return Ok((
             StatusCode::OK,
             Json(serde_json::json!({
@@ -460,8 +466,9 @@ async fn main() -> Result<()> {
     let beets = BeetsLibrary::open(&args.beets_db)
         .await
         .context("opening the beets library")?;
+    let hydrator = MbHydrator::new(mb, beets);
 
-    let state: Shared = Arc::new(AppState { store, mb, beets });
+    let state: Shared = Arc::new(AppState { store, hydrator });
 
     // Everything except health and login sits behind the session layer.
     let protected = Router::new()
