@@ -37,7 +37,7 @@ jobs:
         run: |
           cargo build -p coda-server
           ./target/debug/coda-server --dump-openapi > ui/openapi.json
-          cd ui && npm run generate
+          npm --prefix ui run generate
           git diff --exit-code ui/openapi.json ui/src/api-schema.d.ts
 
   cargo-deny:
