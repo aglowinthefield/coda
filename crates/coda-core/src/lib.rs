@@ -13,6 +13,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
 pub mod job;
+pub mod path;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

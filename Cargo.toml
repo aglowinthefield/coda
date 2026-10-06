@@ -35,3 +35,6 @@ dotenvy = "0.15"
 # Comparison-key normalisation. NOT deunicode -- see coda-beets::norm_key.
 unicode-normalization = "0.1"
 caseless = "0.2"
+
+# Property-based testing. Dev only -- never in production binaries.
+proptest = "1"
