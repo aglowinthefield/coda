@@ -266,6 +266,20 @@ impl Store {
             .collect())
     }
 
+    /// Count search attempts started in the last hour.
+    ///
+    /// Used by `GET /api/status` to show the search budget burn rate. Derived
+    /// from the `attempt` table at request time — no counter to go stale.
+    pub async fn searches_last_hour(&self) -> Result<i64, Error> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM attempt
+             WHERE started_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour')",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
     /// Move a wanted item to a new state, stamping when it changed.
     pub async fn set_wanted_state(&self, id: i64, state: &str) -> Result<(), Error> {
         sqlx::query(
@@ -377,6 +391,57 @@ mod tests {
             s.set_wanted_state(id, "definitely-not-a-state")
                 .await
                 .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn searches_last_hour_counts_recent_attempts() {
+        let s = store().await;
+
+        // No attempts yet.
+        assert_eq!(s.searches_last_hour().await.unwrap(), 0);
+
+        // Insert one attempt started now.
+        sqlx::query(
+            "INSERT INTO wanted (rg_mbid, source, added_at, state_changed_at)
+             VALUES ('rg-count-test', 'manual', strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+                     strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+        )
+        .execute(s.pool())
+        .await
+        .unwrap();
+
+        let wanted_id: i64 =
+            sqlx::query_scalar("SELECT id FROM wanted WHERE rg_mbid = 'rg-count-test'")
+                .fetch_one(s.pool())
+                .await
+                .unwrap();
+
+        sqlx::query(
+            "INSERT INTO attempt (wanted_id, started_at, queries, slskd_search_ids)
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now'), '[]', '[]')",
+        )
+        .bind(wanted_id)
+        .execute(s.pool())
+        .await
+        .unwrap();
+
+        assert_eq!(s.searches_last_hour().await.unwrap(), 1);
+
+        // An attempt from two hours ago is outside the window.
+        sqlx::query(
+            "INSERT INTO attempt (wanted_id, started_at, queries, slskd_search_ids)
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours'), '[]', '[]')",
+        )
+        .bind(wanted_id)
+        .execute(s.pool())
+        .await
+        .unwrap();
+
+        assert_eq!(
+            s.searches_last_hour().await.unwrap(),
+            1,
+            "old attempt must not be counted"
         );
     }
 }

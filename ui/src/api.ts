@@ -35,6 +35,13 @@ export type WantedState =
   | 'unavailable'
   | 'paused'
 
+export interface StatusMetrics {
+  searches_last_hour: number
+  kill_switch_active: boolean
+  /** Null until the rate-limiter is wired in M4. */
+  governor_tokens_available: number | null
+}
+
 // Throws on non-2xx with a readable message.
 async function req<T>(
   path: string,
@@ -76,4 +83,6 @@ export const api = {
         body: JSON.stringify({ rg_mbid }),
       },
     ),
+
+  status: () => req<StatusMetrics>('/api/status'),
 }
