@@ -21,6 +21,7 @@ serde_json.workspace = true
 uuid.workspace = true
 clap.workspace = true
 dotenvy.workspace = true
+chrono = "0.4"
 
 axum = { version = "0.8", features = ["json", "macros"] }
 tower-http = { version = "0.7", features = ["trace", "normalize-path"] }

@@ -60,6 +60,18 @@ struct Args {
     /// Sets the password on first run. Ignored once one is stored.
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
+
+    /// Directory for nightly `VACUUM INTO` snapshots.
+    #[arg(long, env = "CODA_BACKUP_DIR")]
+    backup_dir: Option<std::path::PathBuf>,
+
+    /// How many days of snapshots to keep. Default 7.
+    #[arg(long, env = "CODA_BACKUP_RETENTION_DAYS", default_value = "7")]
+    backup_retention_days: u32,
+
+    /// Optional healthchecks.io URL to ping after a successful backup.
+    #[arg(long, env = "CODA_HEALTHCHECK_URL")]
+    healthcheck_url: Option<String>,
 }
 
 struct AppState {
@@ -444,13 +456,65 @@ async fn main() -> Result<()> {
     ensure_password(&store, args.password.as_deref()).await?;
 
     let jobs = JobQueue::new(store.clone());
+    let backup_config = args.backup_dir.map(|dir| coda_core::backup::BackupConfig {
+        dir,
+        retention_days: args.backup_retention_days,
+        healthcheck_url: args.healthcheck_url,
+    });
+
+    let jobs_for_runner = jobs.clone();
+    let store_for_runner = store.clone();
+    let backup_cfg = backup_config.clone();
     let runner = JobRunner::new(
-        jobs,
-        |job: coda_core::job::Job| async move {
-            anyhow::bail!("no handler registered for job kind {:?}", job.kind)
+        jobs.clone(),
+        move |job: coda_core::job::Job| {
+            let jobs = jobs_for_runner.clone();
+            let store = store_for_runner.clone();
+            let cfg = backup_cfg.clone();
+            async move {
+                match job.kind.as_str() {
+                    "backup" => {
+                        let Some(config) = cfg else {
+                            anyhow::bail!("backup job scheduled but CODA_BACKUP_DIR not set");
+                        };
+                        coda_core::backup::run_backup(store.pool(), &config).await?;
+                        let next = chrono::Utc::now() + chrono::Duration::try_hours(24).unwrap();
+                        let next_str = next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                        jobs.enqueue_at("backup", "{}", &next_str).await?;
+                        Ok(())
+                    }
+                    _ => anyhow::bail!("no handler registered for job kind {:?}", job.kind),
+                }
+            }
         },
         JobRunnerConfig::default(),
     );
+
+    // If backups are configured and no backup job exists yet, seed the first
+    // one for the next occurrence of 02:00 UTC.
+    if let Some(config) = backup_config {
+        let has_pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM job WHERE kind = 'backup' AND status IN ('pending','running')",
+        )
+        .fetch_one(store.pool())
+        .await?;
+        if has_pending == 0 {
+            let now = chrono::Utc::now();
+            let mut next = now
+                .date_naive()
+                .and_hms_opt(2, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Utc)
+                .unwrap();
+            if next <= now {
+                next += chrono::Duration::try_days(1).unwrap();
+            }
+            let next_str = next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            jobs.enqueue_at("backup", "{}", &next_str).await?;
+            tracing::info!(dir = %config.dir.display(), next = %next_str, "scheduled nightly backup");
+        }
+    }
+
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
 

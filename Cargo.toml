@@ -31,6 +31,7 @@ clap = { version = "4", features = ["derive", "env"] }
 # worktrees live at .worktrees/<task>/ inside the checkout, so they find the
 # main checkout's .env without a copy of the secret.
 dotenvy = "0.15"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
 
 # Comparison-key normalisation. NOT deunicode -- see coda-beets::norm_key.
 unicode-normalization = "0.1"

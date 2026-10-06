@@ -12,6 +12,7 @@ use std::path::Path;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
+pub mod backup;
 pub mod job;
 
 #[derive(Debug, thiserror::Error)]
