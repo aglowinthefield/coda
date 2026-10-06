@@ -130,11 +130,13 @@ async fn require_session(
         })
         .ok_or(ApiError(StatusCode::UNAUTHORIZED, "not signed in".into()))?;
 
+    let now = coda_core::clock::to_iso(std::time::SystemTime::now());
     let valid = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM session
-          WHERE token = ?1 AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+          WHERE token = ?1 AND expires_at > ?2",
     )
     .bind(&token)
+    .bind(&now)
     .fetch_one(state.store.pool())
     .await
     .map_err(ApiError::from)?;
@@ -182,13 +184,18 @@ async fn login(
     }
 
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    let now = coda_core::clock::to_iso(std::time::SystemTime::now());
+    let expires = coda_core::clock::to_iso(
+        std::time::SystemTime::now()
+            + std::time::Duration::from_secs(SESSION_TTL_DAYS as u64 * 86_400),
+    );
     sqlx::query(
         "INSERT INTO session (token, created_at, expires_at)
-         VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                 strftime('%Y-%m-%dT%H:%M:%fZ','now', ?2))",
+         VALUES (?1, ?2, ?3)",
     )
     .bind(&token)
-    .bind(format!("+{SESSION_TTL_DAYS} days"))
+    .bind(&now)
+    .bind(&expires)
     .execute(state.store.pool())
     .await?;
 
