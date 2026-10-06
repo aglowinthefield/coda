@@ -214,6 +214,27 @@ impl MbReplica {
         Ok(groups)
     }
 
+    /// Canonical name of any watchable entity — label, artist, series, or
+    /// release group.
+    ///
+    /// Returns `None` when the MBID is absent from the replica, so the caller
+    /// can return a 404 rather than silently storing a watch with no MB backing.
+    /// An unrecognised kind string is also `None`.
+    pub async fn entity_name(&self, kind: &str, mbid: Uuid) -> Result<Option<String>, Error> {
+        let sql = match kind {
+            "label" => "SELECT name FROM label WHERE gid = $1",
+            "artist" => "SELECT name FROM artist WHERE gid = $1",
+            "series" => "SELECT name FROM series WHERE gid = $1",
+            "release_group" => "SELECT name FROM release_group WHERE gid = $1",
+            _ => return Ok(None),
+        };
+        let row: Option<(String,)> = sqlx::query_as(sql)
+            .bind(mbid)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|(name,)| name))
+    }
+
     /// Every release MBID in a group.
     ///
     /// beets stores the MB *release* id in `mb_albumid`, so the ownership check

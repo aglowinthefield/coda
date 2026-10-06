@@ -20,15 +20,15 @@ use anyhow::{Context, Result};
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
 use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
-use coda_core::{Store, WantedSource};
+use coda_core::{Store, WantedSource, WatchKind};
 use coda_mb::MbReplica;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -241,6 +241,70 @@ async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOu
             })
             .collect(),
     ))
+}
+
+#[derive(Deserialize)]
+struct AddWatchBody {
+    kind: String,
+    mbid: Uuid,
+}
+
+#[derive(Serialize)]
+struct AddWatchOut {
+    id: i64,
+    name: String,
+}
+
+/// Add a watch for a label, artist, series, or release group.
+///
+/// The MBID is validated against the MusicBrainz replica, which also supplies
+/// the canonical name. Posting the same (kind, mbid) pair again is idempotent:
+/// the name is refreshed and the existing watch id is returned.
+async fn add_watch(
+    State(state): State<Shared>,
+    Json(body): Json<AddWatchBody>,
+) -> ApiResult<impl IntoResponse> {
+    let kind = WatchKind::parse(&body.kind).ok_or_else(|| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "unknown watch kind {:?}; expected label|series|artist|release_group",
+                body.kind
+            ),
+        )
+    })?;
+
+    let name = state
+        .mb
+        .entity_name(kind.as_str(), body.mbid)
+        .await?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("MBID {} not found in the MusicBrainz replica", body.mbid),
+            )
+        })?;
+
+    let id = state
+        .store
+        .upsert_watch(kind, &body.mbid.to_string(), &name, "{}")
+        .await?;
+
+    Ok((StatusCode::CREATED, Json(AddWatchOut { id, name })))
+}
+
+/// Remove a watch. Wanted items that came from this watch are not deleted;
+/// their source_watch_id is set to NULL by the foreign key's ON DELETE SET NULL.
+async fn remove_watch(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    let deleted = state.store.delete_watch(id).await?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "watch not found".into()))
+    }
 }
 
 #[derive(Deserialize)]
@@ -465,7 +529,8 @@ async fn main() -> Result<()> {
 
     // Everything except health and login sits behind the session layer.
     let protected = Router::new()
-        .route("/api/watches", get(list_watches))
+        .route("/api/watches", get(list_watches).post(add_watch))
+        .route("/api/watches/:id", delete(remove_watch))
         .route("/api/wanted", get(list_wanted).post(add_wanted))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),

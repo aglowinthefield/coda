@@ -192,6 +192,18 @@ impl Store {
             .collect())
     }
 
+    /// Delete a watch by id. Returns true when a row was removed.
+    ///
+    /// Wanted items that came from this watch keep their data; their
+    /// `source_watch_id` is set to NULL by the FK's ON DELETE SET NULL rule.
+    pub async fn delete_watch(&self, id: i64) -> Result<bool, Error> {
+        let res = sqlx::query("DELETE FROM watch WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
+    }
+
     pub async fn mark_watch_run(&self, watch_id: i64) -> Result<(), Error> {
         sqlx::query(
             "UPDATE watch SET last_run_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
@@ -362,6 +374,45 @@ mod tests {
 
         assert!(s.list_wanted("wanted", 10).await.unwrap().is_empty());
         assert_eq!(s.list_wanted("grabbing", 10).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn delete_watch_removes_the_row() {
+        let s = store().await;
+        let id = s
+            .upsert_watch(WatchKind::Label, "delete-test", "12th Isle", "{}")
+            .await
+            .unwrap();
+
+        assert_eq!(s.list_watches().await.unwrap().len(), 1);
+        assert!(
+            s.delete_watch(id).await.unwrap(),
+            "first delete returns true"
+        );
+        assert!(s.list_watches().await.unwrap().is_empty());
+        assert!(
+            !s.delete_watch(id).await.unwrap(),
+            "second delete returns false"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_watch_nulls_source_on_wanted_items() {
+        let s = store().await;
+        let watch_id = s
+            .upsert_watch(WatchKind::Label, "nullify-test", "Test Label", "{}")
+            .await
+            .unwrap();
+        s.add_wanted("rg-from-watch", WantedSource::Watch, Some(watch_id))
+            .await
+            .unwrap();
+
+        s.delete_watch(watch_id).await.unwrap();
+
+        // The wanted item survives; source_watch_id goes NULL via ON DELETE SET NULL.
+        let items = s.list_wanted("wanted", 10).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].rg_mbid, "rg-from-watch");
     }
 
     #[tokio::test]

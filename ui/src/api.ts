@@ -51,6 +51,7 @@ async function req<T>(
     }
     throw new Error(`${res.status}: ${msg}`)
   }
+  if (res.status === 204) return undefined as unknown as T
   return res.json() as Promise<T>
 }
 
@@ -76,4 +77,14 @@ export const api = {
         body: JSON.stringify({ rg_mbid }),
       },
     ),
+
+  addWatch: (kind: string, mbid: string) =>
+    req<{ id: number; name: string }>('/api/watches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, mbid }),
+    }),
+
+  deleteWatch: (id: number) =>
+    req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
 }
