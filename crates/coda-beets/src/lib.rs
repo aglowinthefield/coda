@@ -47,6 +47,18 @@ pub struct BeetsLibrary {
 }
 
 impl BeetsLibrary {
+    /// Test-only: returns a BeetsLibrary backed by an empty in-memory SQLite.
+    ///
+    /// Handlers that actually query it will fail on missing tables, which is the
+    /// right failure mode: this exists so auth-layer tests can build the real
+    /// router without a real beets file. Do not use in production code.
+    pub async fn for_testing() -> Self {
+        let pool = sqlx::sqlite::SqlitePool::connect(":memory:")
+            .await
+            .expect("in-memory SQLite must open");
+        Self { pool }
+    }
+
     /// Open `library.db` read-only. Fails if the file is missing rather than
     /// creating one -- an empty library would silently report "own nothing",
     /// which would flood the wanted list.
