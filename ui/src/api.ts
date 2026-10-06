@@ -35,6 +35,15 @@ export type WantedState =
   | 'unavailable'
   | 'paused'
 
+/** Payload of an SSE job state-change event from GET /api/events. */
+export interface JobEvent {
+  id: number
+  job_kind: string
+  attempt?: number
+  error?: string
+  is_terminal?: boolean
+}
+
 // Throws on non-2xx with a readable message.
 async function req<T>(
   path: string,
@@ -76,4 +85,7 @@ export const api = {
         body: JSON.stringify({ rg_mbid }),
       },
     ),
+
+  /** Open an authenticated SSE stream of job state-change events. */
+  events: () => new EventSource('/api/events', { withCredentials: true }),
 }

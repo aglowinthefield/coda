@@ -22,15 +22,20 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
+use axum::response::Response;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
-use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
+use coda_core::job::{JobEvent, JobQueue, JobRunner, JobRunnerConfig};
 use coda_core::{Store, WantedSource};
 use coda_mb::MbReplica;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::BroadcastStream;
 use uuid::Uuid;
 
 #[derive(rust_embed::RustEmbed)]
@@ -66,6 +71,9 @@ struct AppState {
     store: Store,
     mb: MbReplica,
     beets: BeetsLibrary,
+    /// Broadcast sender for SSE subscribers. Each `GET /api/events` call
+    /// calls `.subscribe()` to get its own receiver.
+    event_tx: tokio::sync::broadcast::Sender<JobEvent>,
 }
 
 type Shared = Arc<AppState>;
@@ -367,6 +375,28 @@ async fn add_wanted(
     ))
 }
 
+/// Stream job state-change events as Server-Sent Events.
+///
+/// Each `event:` field names the transition ("job.queued", "job.started",
+/// "job.completed", "job.failed"). `data:` is JSON with `id`, `job_kind`,
+/// and any fields relevant to the event kind. A 15-second keepalive comment
+/// fires between events so proxies and browsers do not close idle connections.
+///
+/// Events are best-effort: a subscriber that falls more than 256 messages
+/// behind receives a `Lagged` error and those messages are dropped rather than
+/// buffered. At M2 job throughput this is impossible in practice.
+async fn stream_events(State(state): State<Shared>) -> impl IntoResponse {
+    let rx = state.event_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|result| {
+        let event = result.ok()?; // Lagged — skip
+        let data = serde_json::to_string(&event).ok()?;
+        Some(Ok::<_, Infallible>(
+            Event::default().event(event.event_kind.as_str()).data(data),
+        ))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
 /// Return a built SPA asset, falling back to the entry point for client-side
 /// routes. API routes are registered before this fallback.
 async fn serve_ui(uri: axum::http::Uri) -> Response {
@@ -444,6 +474,7 @@ async fn main() -> Result<()> {
     ensure_password(&store, args.password.as_deref()).await?;
 
     let jobs = JobQueue::new(store.clone());
+    let event_tx = jobs.event_sender();
     let runner = JobRunner::new(
         jobs,
         |job: coda_core::job::Job| async move {
@@ -461,12 +492,18 @@ async fn main() -> Result<()> {
         .await
         .context("opening the beets library")?;
 
-    let state: Shared = Arc::new(AppState { store, mb, beets });
+    let state: Shared = Arc::new(AppState {
+        store,
+        mb,
+        beets,
+        event_tx,
+    });
 
     // Everything except health and login sits behind the session layer.
     let protected = Router::new()
         .route("/api/watches", get(list_watches))
         .route("/api/wanted", get(list_wanted).post(add_wanted))
+        .route("/api/events", get(stream_events))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_session,
