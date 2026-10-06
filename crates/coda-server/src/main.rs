@@ -60,6 +60,12 @@ struct Args {
     /// Sets the password on first run. Ignored once one is stored.
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
+
+    /// Healthchecks ping URL (e.g. http://127.0.0.1:8000/ping/<uuid>).
+    /// When set, the job loop sends a GET on every iteration. A wedged loop
+    /// stops pinging and triggers an alert after the healthchecks grace period.
+    #[arg(long, env = "CODA_HC_PING_URL")]
+    hc_ping_url: Option<String>,
 }
 
 struct AppState {
@@ -449,7 +455,10 @@ async fn main() -> Result<()> {
         |job: coda_core::job::Job| async move {
             anyhow::bail!("no handler registered for job kind {:?}", job.kind)
         },
-        JobRunnerConfig::default(),
+        JobRunnerConfig {
+            healthcheck_url: args.hc_ping_url,
+            ..JobRunnerConfig::default()
+        },
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
