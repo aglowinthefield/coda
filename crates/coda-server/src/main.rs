@@ -444,13 +444,28 @@ async fn main() -> Result<()> {
     ensure_password(&store, args.password.as_deref()).await?;
 
     let jobs = JobQueue::new(store.clone());
+    let prune_store = store.clone();
     let runner = JobRunner::new(
-        jobs,
-        |job: coda_core::job::Job| async move {
-            anyhow::bail!("no handler registered for job kind {:?}", job.kind)
+        jobs.clone(),
+        move |job: coda_core::job::Job| {
+            let store = prune_store.clone();
+            async move {
+                match job.kind.as_str() {
+                    "prune_attempts" => {
+                        let deleted = store.prune_old_attempts().await?;
+                        tracing::info!(deleted, "pruned stale attempt rows");
+                        Ok(())
+                    }
+                    other => anyhow::bail!("no handler registered for job kind {:?}", other),
+                }
+            }
         },
         JobRunnerConfig::default(),
     );
+    // Enqueue the first prune at startup. The job is idempotent; one pending
+    // row is enough — re-enqueuing on every restart is harmless because it
+    // settles to one running row and then goes done.
+    jobs.enqueue("prune_attempts", "{}").await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
 
