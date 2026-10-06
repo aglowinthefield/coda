@@ -29,8 +29,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Copying ${PROD_DB} → ${TMP_DB} ..."
-cp "${PROD_DB}" "${TMP_DB}"
+echo "Snapshotting ${PROD_DB} → ${TMP_DB} ..."
+sqlite3 "${PROD_DB}" ".backup '${TMP_DB}'"
+
+# Verify the snapshot is complete (WAL pages included)
+PROD_MIGRATIONS=$(sqlite3 "${PROD_DB}" "SELECT count(*) FROM _sqlx_migrations;")
+TMP_MIGRATIONS=$(sqlite3 "${TMP_DB}" "SELECT count(*) FROM _sqlx_migrations;")
+if [[ "${PROD_MIGRATIONS}" != "${TMP_MIGRATIONS}" ]]; then
+    echo "error: snapshot incomplete (WAL not captured). prod=${PROD_MIGRATIONS} copy=${TMP_MIGRATIONS}" >&2
+    exit 1
+fi
 
 echo "Applying migrations and running smoke checks ..."
 CODA_DB="${TMP_DB}" cargo test --package coda-core --test migration_smoke -- --ignored --nocapture
