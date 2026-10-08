@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use coda_core::{Store, WantedSource, WatchKind, backup};
+use coda_core::{Store, WantedSource, WantedState, WatchKind, backup};
 use sqlx::Row;
 
 #[tokio::test]
@@ -54,10 +54,17 @@ async fn vacuum_into_snapshot_restores_identical_wanted_counts() {
     // Move one item to a different state so the counts are not all "wanted".
     let grabbing = store.list_wanted("wanted", 10).await.unwrap();
     let to_move = &grabbing[0];
-    store
-        .set_wanted_state(to_move.id, "grabbing")
-        .await
-        .unwrap();
+    // The state machine only reaches grabbing through searching and candidates.
+    for state in [
+        WantedState::Searching,
+        WantedState::Candidates,
+        WantedState::Grabbing,
+    ] {
+        store
+            .set_wanted_state(to_move.id, state, "backup test", "test")
+            .await
+            .unwrap();
+    }
 
     let live_counts = count_wanted_by_state(store.pool()).await;
 

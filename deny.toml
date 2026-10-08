@@ -5,7 +5,12 @@ allow = [
     "AGPL-3.0-or-later",
     "Apache-2.0",
     "BSD-3-Clause",
+    # ISC: functionally equivalent to MIT/BSD-2-Clause; used by ring,
+    # rustls-webpki, and untrusted (brought in by reqwest's rustls-tls backend).
     "ISC",
+    # CDLA-Permissive-2.0: permissive data licence used by webpki-roots for the
+    # Mozilla CA bundle (also part of reqwest/rustls-tls).
+    "CDLA-Permissive-2.0",
     "MIT",
     "Unicode-3.0",
     "Unlicense",
