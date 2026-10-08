@@ -80,6 +80,12 @@ struct Args {
     /// Optional healthchecks.io URL to ping after a successful backup.
     #[arg(long, env = "CODA_HEALTHCHECK_URL")]
     healthcheck_url: Option<String>,
+
+    /// Healthchecks ping URL (e.g. http://127.0.0.1:8000/ping/<uuid>).
+    /// When set, the job loop sends a GET on every iteration. A wedged loop
+    /// stops pinging and triggers an alert after the healthchecks grace period.
+    #[arg(long, env = "CODA_HC_PING_URL")]
+    hc_ping_url: Option<String>,
     /// Print the OpenAPI spec to stdout as JSON and exit. No database or
     /// network connections are made; all other flags are ignored.
     #[arg(long)]
@@ -157,11 +163,13 @@ async fn require_session(
         })
         .ok_or(ApiError(StatusCode::UNAUTHORIZED, "not signed in".into()))?;
 
+    let now = coda_core::clock::to_iso(std::time::SystemTime::now());
     let valid = sqlx::query_scalar::<_, i64>(
         "SELECT count(*) FROM session
-          WHERE token = ?1 AND expires_at > strftime('%Y-%m-%dT%H:%M:%fZ','now')",
+          WHERE token = ?1 AND expires_at > ?2",
     )
     .bind(&token)
+    .bind(&now)
     .fetch_one(state.store.pool())
     .await
     .map_err(ApiError::from)?;
@@ -314,13 +322,18 @@ async fn login(
     }
 
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    let now = coda_core::clock::to_iso(std::time::SystemTime::now());
+    let expires = coda_core::clock::to_iso(
+        std::time::SystemTime::now()
+            + std::time::Duration::from_secs(SESSION_TTL_DAYS as u64 * 86_400),
+    );
     sqlx::query(
         "INSERT INTO session (token, created_at, expires_at)
-         VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                 strftime('%Y-%m-%dT%H:%M:%fZ','now', ?2))",
+         VALUES (?1, ?2, ?3)",
     )
     .bind(&token)
-    .bind(format!("+{SESSION_TTL_DAYS} days"))
+    .bind(&now)
+    .bind(&expires)
     .execute(state.store.pool())
     .await?;
 
@@ -664,7 +677,10 @@ async fn main() -> Result<()> {
                 }
             }
         },
-        JobRunnerConfig::default(),
+        JobRunnerConfig {
+            healthcheck_url: args.hc_ping_url,
+            ..JobRunnerConfig::default()
+        },
     );
 
     // If backups are configured and no backup job exists yet, seed the first
