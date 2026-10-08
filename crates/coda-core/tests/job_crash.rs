@@ -18,6 +18,7 @@ fn test_config() -> JobRunnerConfig {
         retry_base: Duration::from_millis(25),
         retry_max: Duration::from_millis(100),
         max_attempts: 3,
+        healthcheck_url: None,
     }
 }
 
