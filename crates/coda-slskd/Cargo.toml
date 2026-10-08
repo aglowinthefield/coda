@@ -1,0 +1,24 @@
+[package]
+name = "coda-slskd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Capture command: issues a slskd search for each album in the input file and
+# writes the full JSON response to fixtures/.  Offline; never enqueues a
+# download.
+[[bin]]
+name = "coda-capture"
+path = "src/bin/capture.rs"
+
+[dependencies]
+anyhow   = { workspace = true }
+clap     = { workspace = true }
+dotenvy  = { workspace = true }
+serde    = { workspace = true }
+serde_json = { workspace = true }
+tokio    = { workspace = true }
+uuid     = { workspace = true }
+reqwest  = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+[dev-dependencies]

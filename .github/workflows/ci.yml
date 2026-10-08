@@ -31,6 +31,14 @@ jobs:
       - run: cargo test --workspace
         env:
           CODA_SKIP_LIVE: "1"
+      # Verify the committed openapi.json and api-schema.d.ts are up to date.
+      # Any handler change that adds or removes a field must regenerate both.
+      - name: Check OpenAPI spec and TS types are up to date
+        run: |
+          cargo build -p coda-server
+          ./target/debug/coda-server --dump-openapi > ui/openapi.json
+          npm --prefix ui run generate
+          git diff --exit-code ui/openapi.json ui/src/api-schema.d.ts
 
   cargo-deny:
     runs-on: ubuntu-latest

@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../api'
 
-function displayLastRun(value: string | null) {
+function displayLastRun(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString() : 'Not yet run'
 }
 
