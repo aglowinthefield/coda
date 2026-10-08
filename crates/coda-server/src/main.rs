@@ -69,6 +69,11 @@ struct Args {
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
 
+    /// Healthchecks ping URL (e.g. http://127.0.0.1:8000/ping/<uuid>).
+    /// When set, the job loop sends a GET on every iteration. A wedged loop
+    /// stops pinging and triggers an alert after the healthchecks grace period.
+    #[arg(long, env = "CODA_HC_PING_URL")]
+    hc_ping_url: Option<String>,
     /// Print the OpenAPI spec to stdout as JSON and exit. No database or
     /// network connections are made; all other flags are ignored.
     #[arg(long)]
@@ -642,7 +647,10 @@ async fn main() -> Result<()> {
                 }
             }
         },
-        JobRunnerConfig::default(),
+        JobRunnerConfig {
+            healthcheck_url: args.hc_ping_url,
+            ..JobRunnerConfig::default()
+        },
     );
     // Enqueue the first prune at startup, unless one is already pending or
     // running (e.g. after a restart while the job was in flight).

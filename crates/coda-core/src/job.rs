@@ -34,6 +34,12 @@ pub struct JobRunnerConfig {
     pub retry_base: Duration,
     pub retry_max: Duration,
     pub max_attempts: u32,
+    /// Optional healthchecks ping URL (e.g. `http://127.0.0.1:8000/ping/<uuid>`).
+    ///
+    /// When set, the runner sends a fire-and-forget HTTP GET on every loop
+    /// iteration. A wedged loop stops pinging and triggers an alert after
+    /// the healthchecks grace period expires.
+    pub healthcheck_url: Option<String>,
 }
 
 impl Default for JobRunnerConfig {
@@ -44,7 +50,52 @@ impl Default for JobRunnerConfig {
             retry_base: Duration::from_secs(30),
             retry_max: Duration::from_secs(60 * 60),
             max_attempts: 5,
+            healthcheck_url: None,
         }
+    }
+}
+
+/// Send a fire-and-forget HTTP GET to a healthchecks ping URL.
+///
+/// Uses a raw TCP connection so no extra dependency is needed. The URL must
+/// use plain HTTP (local healthchecks instance). A 5-second timeout ensures
+/// an absent healthchecks server cannot stall the job loop.
+async fn ping_healthcheck(url: String) {
+    use tokio::io::AsyncWriteExt;
+
+    // Parse http://host[:port]/path — only plain HTTP, local use only.
+    let rest = match url.strip_prefix("http://") {
+        Some(r) => r,
+        None => {
+            tracing::warn!(%url, "healthcheck_url must start with http://");
+            return;
+        }
+    };
+    let slash = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..slash];
+    let path = if slash < rest.len() {
+        &rest[slash..]
+    } else {
+        "/"
+    };
+
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) => (h, p.parse::<u16>().unwrap_or(80)),
+        None => (authority, 80_u16),
+    };
+    let addr = format!("{host}:{port}");
+    let req = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stream = tokio::net::TcpStream::connect(&addr).await?;
+        stream.write_all(req.as_bytes()).await
+    })
+    .await;
+
+    match result {
+        Ok(Ok(())) => tracing::debug!("healthcheck ping sent"),
+        Ok(Err(e)) => tracing::warn!(error = %e, "healthcheck ping failed"),
+        Err(_) => tracing::warn!("healthcheck ping timed out"),
     }
 }
 
@@ -269,6 +320,12 @@ impl<H: JobHandler> JobRunner<H> {
                 return;
             }
 
+            // Ping on every loop iteration. A wedged loop stops pinging and
+            // triggers the healthchecks alert after the configured grace period.
+            if let Some(url) = &self.config.healthcheck_url {
+                tokio::spawn(ping_healthcheck(url.clone()));
+            }
+
             match self.queue.claim(self.config.lease_duration).await {
                 Ok(Some(claim)) => {
                     // A process crash before the handler returns means fail() is
@@ -412,6 +469,7 @@ mod tests {
             retry_base: Duration::from_millis(20),
             retry_max: Duration::from_millis(40),
             max_attempts: 3,
+            healthcheck_url: None,
         }
     }
 

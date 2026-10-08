@@ -1285,6 +1285,7 @@ mod tests {
                 retry_base: Duration::from_millis(20),
                 retry_max: Duration::from_millis(40),
                 max_attempts: 3,
+                healthcheck_url: None,
             },
         );
 
