@@ -11,15 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Report the health of each dependency independently. Always returns 200.
-         * @description Unauthenticated so monitoring tools can check it. slskd and betanin are
-         *     not yet wired in (M4) and always return `not_configured`.
-         *
-         *     Invariant: the status here is what job handlers must check before acting.
-         *     A dependency being `down` is a signal to back off and retry, never to
-         *     record `no_results` or move a wanted item to `unavailable`.
-         */
+        /** Health check. Always returns 200. */
         get: operations["health"];
         put?: never;
         post?: never;
@@ -102,25 +94,9 @@ export interface components {
             reason: string;
             title: string;
         };
-        DepHealth: {
-            error?: string | null;
-            /** Format: int64 */
-            latency_ms?: number | null;
-            status: components["schemas"]["DepStatus"];
-        };
-        /**
-         * @description Health check response.
-         *     Per-dependency health status.
-         * @enum {string}
-         */
-        DepStatus: "ok" | "down" | "not_configured";
+        /** @description Health check response. */
         HealthOut: {
-            beets: components["schemas"]["DepHealth"];
-            /** @description betanin connectivity -- reported once the URL is configured (M4). */
-            betanin: components["schemas"]["DepHealth"];
-            mb: components["schemas"]["DepHealth"];
-            /** @description slskd connectivity -- reported once the URL is configured (M4). */
-            slskd: components["schemas"]["DepHealth"];
+            status: string;
         };
         /** @description POST body for login. */
         LoginBody: {
@@ -177,7 +153,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Per-dependency status */
+            /** @description Service is up */
             200: {
                 headers: {
                     [name: string]: unknown;

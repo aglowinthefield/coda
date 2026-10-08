@@ -15,12 +15,11 @@
         "tags": [
           "health"
         ],
-        "summary": "Report the health of each dependency independently. Always returns 200.",
-        "description": "Unauthenticated so monitoring tools can check it. slskd and betanin are\nnot yet wired in (M4) and always return `not_configured`.\n\nInvariant: the status here is what job handlers must check before acting.\nA dependency being `down` is a signal to back off and retry, never to\nrecord `no_results` or move a wanted item to `unavailable`.",
+        "summary": "Health check. Always returns 200.",
         "operationId": "health",
         "responses": {
           "200": {
-            "description": "Per-dependency status",
+            "description": "Service is up",
             "content": {
               "application/json": {
                 "schema": {
@@ -243,62 +242,15 @@
           }
         }
       },
-      "DepHealth": {
+      "HealthOut": {
         "type": "object",
+        "description": "Health check response.",
         "required": [
           "status"
         ],
         "properties": {
-          "error": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "latency_ms": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64",
-            "minimum": 0
-          },
           "status": {
-            "$ref": "#/components/schemas/DepStatus"
-          }
-        }
-      },
-      "DepStatus": {
-        "type": "string",
-        "description": "Health check response.\nPer-dependency health status.",
-        "enum": [
-          "ok",
-          "down",
-          "not_configured"
-        ]
-      },
-      "HealthOut": {
-        "type": "object",
-        "required": [
-          "mb",
-          "beets",
-          "slskd",
-          "betanin"
-        ],
-        "properties": {
-          "beets": {
-            "$ref": "#/components/schemas/DepHealth"
-          },
-          "betanin": {
-            "$ref": "#/components/schemas/DepHealth",
-            "description": "betanin connectivity -- reported once the URL is configured (M4)."
-          },
-          "mb": {
-            "$ref": "#/components/schemas/DepHealth"
-          },
-          "slskd": {
-            "$ref": "#/components/schemas/DepHealth",
-            "description": "slskd connectivity -- reported once the URL is configured (M4)."
+            "type": "string"
           }
         }
       },
