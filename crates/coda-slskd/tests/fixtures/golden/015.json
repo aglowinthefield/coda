@@ -1,0 +1,231 @@
+{
+  "rg_mbid": "2806bb95-eba7-4442-a8bc-d04f6ade986b",
+  "artist": "oOoOO",
+  "album": "oOoOO",
+  "query": "oOoOO oOoOO",
+  "correct": {
+    "username": "meowmeow42",
+    "folder": "@@meowmeow42\\Music\\oOoOO\\oOoOO"
+  },
+  "responses": [
+    {
+      "username": "abc_archiver",
+      "token": 793838,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 80000,
+      "queueLength": 5,
+      "fileCount": 1,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@abc_archiver\\Music\\oOoOO\\oOoOO [WEB FLAC]\\01 Burnout Eyess.mp3",
+          "size": 9760000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 244
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 244,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "meowmeow42",
+      "token": 698515,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 180000,
+      "queueLength": 0,
+      "fileCount": 3,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@meowmeow42\\Music\\oOoOO\\oOoOO\\01 Burnout Eyess.flac",
+          "size": 43041600,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 244
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 244,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 2,
+          "filename": "@@meowmeow42\\Music\\oOoOO\\oOoOO\\02 Hearts.flac",
+          "size": 34927200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 198
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 198,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 3,
+          "filename": "@@meowmeow42\\Music\\oOoOO\\oOoOO\\03 Hearts (feat. Butterclock).flac",
+          "size": 38102400,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 216
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 216,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "zz_highrez_archive",
+      "token": 490728,
+      "hasFreeUploadSlot": false,
+      "uploadSpeed": 20000,
+      "queueLength": 150,
+      "fileCount": 3,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@zz_highrez_archive\\Music\\oOoOO\\oOoOO [24bit-96kHz]\\01 Burnout Eyess.flac",
+          "size": 140544000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 244
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 244,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 2,
+          "filename": "@@zz_highrez_archive\\Music\\oOoOO\\oOoOO [24bit-96kHz]\\02 Hearts.flac",
+          "size": 114048000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 198
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 198,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 3,
+          "filename": "@@zz_highrez_archive\\Music\\oOoOO\\oOoOO [24bit-96kHz]\\03 Hearts (feat. Butterclock).flac",
+          "size": 124416000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 216
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 216,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        }
+      ],
+      "lockedFiles": []
+    }
+  ],
+  "directoryListings": []
+}

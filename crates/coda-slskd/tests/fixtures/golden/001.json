@@ -1,0 +1,231 @@
+{
+  "rg_mbid": "bf4b9a91-2f2b-446d-94a0-67cbdc32fff4",
+  "artist": "Oneohtrix Point Never",
+  "album": "Good Time Raw",
+  "query": "Oneohtrix Point Never Good Time Raw",
+  "correct": {
+    "username": "meowmeow42",
+    "folder": "@@meowmeow42\\Music\\Oneohtrix Point Never\\Good Time Raw"
+  },
+  "responses": [
+    {
+      "username": "abc_archiver",
+      "token": 563877,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 80000,
+      "queueLength": 5,
+      "fileCount": 1,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@abc_archiver\\Music\\Oneohtrix Point Never\\Good Time Raw [WEB FLAC]\\01 Leaving the Park.mp3",
+          "size": 9480000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 237
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 237,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "meowmeow42",
+      "token": 894900,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 180000,
+      "queueLength": 0,
+      "fileCount": 3,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@meowmeow42\\Music\\Oneohtrix Point Never\\Good Time Raw\\01 Leaving the Park.flac",
+          "size": 41806800,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 237
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 237,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 2,
+          "filename": "@@meowmeow42\\Music\\Oneohtrix Point Never\\Good Time Raw\\02 Casual Sex.flac",
+          "size": 34927200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 198
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 198,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 3,
+          "filename": "@@meowmeow42\\Music\\Oneohtrix Point Never\\Good Time Raw\\03 The Pure and the Damned.flac",
+          "size": 44982000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 255
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 255,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "zz_highrez_archive",
+      "token": 170975,
+      "hasFreeUploadSlot": false,
+      "uploadSpeed": 20000,
+      "queueLength": 150,
+      "fileCount": 3,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@zz_highrez_archive\\Music\\Oneohtrix Point Never\\Good Time Raw [24bit-96kHz]\\01 Leaving the Park.flac",
+          "size": 136512000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 237
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 237,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 2,
+          "filename": "@@zz_highrez_archive\\Music\\Oneohtrix Point Never\\Good Time Raw [24bit-96kHz]\\02 Casual Sex.flac",
+          "size": 114048000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 198
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 198,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 3,
+          "filename": "@@zz_highrez_archive\\Music\\Oneohtrix Point Never\\Good Time Raw [24bit-96kHz]\\03 The Pure and the Damned.flac",
+          "size": 146880000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 255
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 255,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        }
+      ],
+      "lockedFiles": []
+    }
+  ],
+  "directoryListings": []
+}

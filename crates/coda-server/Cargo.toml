@@ -24,6 +24,9 @@ dotenvy.workspace = true
 
 axum = { version = "0.8", features = ["json", "macros"] }
 tower-http = { version = "0.7", features = ["trace", "normalize-path"] }
+# OpenAPI spec generation from handler annotations. axum_extras adds extractor
+# schemas (Json, Query) so request body / query param types are included.
+utoipa = { version = "5", features = ["axum_extras", "uuid"] }
 # Single-user auth. argon2 rather than a fast hash: this password guards API
 # keys for slskd and betanin, so it is worth the work factor.
 #
