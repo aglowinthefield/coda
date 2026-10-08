@@ -14,6 +14,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
 pub mod clock;
+pub mod disk_space;
 pub mod job;
 pub mod pipeline;
 
@@ -501,6 +502,58 @@ impl Store {
         .await?;
 
         tx.commit().await?;
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- disk-space guard
+
+    /// Minimum free bytes to keep on the download volume.
+    ///
+    /// Reads `grab.disk_floor_bytes` from the setting table; falls back to
+    /// [`disk_space::DISK_FLOOR_DEFAULT`] (50 GiB) when the key is absent or
+    /// the stored value is not a valid u64.
+    pub async fn disk_floor_bytes(&self) -> Result<u64, Error> {
+        let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(v.and_then(|s| s.parse().ok())
+            .unwrap_or(disk_space::DISK_FLOOR_DEFAULT))
+    }
+
+    /// Whether auto-grab is currently paused, and why.
+    ///
+    /// Returns `None` when auto-grab is running normally, `Some(reason)` when
+    /// it has been paused (typically by the disk-space guard).
+    pub async fn auto_paused_reason(&self) -> Result<Option<String>, Error> {
+        let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(disk_space::AUTO_PAUSED_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(v)
+    }
+
+    /// Pause auto-grab, recording `reason` so the UI can show why.
+    ///
+    /// Idempotent: calling it twice with different reasons updates the reason.
+    pub async fn set_auto_paused(&self, reason: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )
+        .bind(disk_space::AUTO_PAUSED_KEY)
+        .bind(reason)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Resume auto-grab by removing the pause flag.
+    pub async fn clear_auto_paused(&self) -> Result<(), Error> {
+        sqlx::query("DELETE FROM setting WHERE key = ?1")
+            .bind(disk_space::AUTO_PAUSED_KEY)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -1041,6 +1094,95 @@ mod tests {
         assert!(
             matches!(err, Error::WantedNotFound(9999)),
             "expected WantedNotFound, got {err}"
+        );
+    }
+
+    // ----------------------------------------------------- disk-space guard
+
+    #[tokio::test]
+    async fn disk_floor_defaults_to_50_gib_when_key_absent() {
+        let s = store().await;
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            disk_space::DISK_FLOOR_DEFAULT,
+            "absent key must return the 50 GiB default"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_floor_reads_value_from_setting() {
+        let s = store().await;
+        sqlx::query("INSERT INTO setting (key, value) VALUES (?1, ?2)")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .bind("123456789")
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            123_456_789,
+            "should read the stored value, not the default"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_floor_falls_back_to_default_when_stored_value_is_invalid() {
+        let s = store().await;
+        sqlx::query("INSERT INTO setting (key, value) VALUES (?1, ?2)")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .bind("not-a-number")
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            disk_space::DISK_FLOOR_DEFAULT,
+            "parse failure must fall back to default, not crash"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_paused_starts_clear() {
+        let s = store().await;
+        assert!(
+            s.auto_paused_reason().await.unwrap().is_none(),
+            "fresh store must not be paused"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_paused_round_trips_reason() {
+        let s = store().await;
+        s.set_auto_paused("disk full: 10 B free, need 50 GiB")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.auto_paused_reason().await.unwrap().as_deref(),
+            Some("disk full: 10 B free, need 50 GiB"),
+            "reason must survive the round-trip"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_auto_paused_updates_reason_on_repeat_call() {
+        let s = store().await;
+        s.set_auto_paused("first reason").await.unwrap();
+        s.set_auto_paused("updated reason").await.unwrap();
+        assert_eq!(
+            s.auto_paused_reason().await.unwrap().as_deref(),
+            Some("updated reason"),
+            "second call must overwrite, not duplicate"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_auto_paused_removes_the_flag() {
+        let s = store().await;
+        s.set_auto_paused("some reason").await.unwrap();
+        s.clear_auto_paused().await.unwrap();
+        assert!(
+            s.auto_paused_reason().await.unwrap().is_none(),
+            "clear must remove the pause flag"
         );
     }
 
