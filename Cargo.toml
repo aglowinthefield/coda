@@ -31,6 +31,9 @@ clap = { version = "4", features = ["derive", "env"] }
 # worktrees live at .worktrees/<task>/ inside the checkout, so they find the
 # main checkout's .env without a copy of the secret.
 dotenvy = "0.15"
+# Thin POSIX FFI layer. Used in coda-core for statvfs (disk-space guard).
+# Already a transitive dep; declaring it avoids relying on that implicitly.
+libc = "0.2"
 
 # Comparison-key normalisation. NOT deunicode -- see coda-beets::norm_key.
 unicode-normalization = "0.1"
