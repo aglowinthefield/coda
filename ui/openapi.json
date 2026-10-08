@@ -1,0 +1,445 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "coda",
+    "description": "Music acquisition manager API",
+    "license": {
+      "name": "AGPL-3.0-or-later",
+      "identifier": "AGPL-3.0-or-later"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Health check. Always returns 200.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Service is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/login": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Sign in and receive a session cookie.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LoginBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoginOk"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Wrong password"
+          },
+          "503": {
+            "description": "No password configured"
+          }
+        }
+      }
+    },
+    "/api/status": {
+      "get": {
+        "tags": [
+          "status"
+        ],
+        "summary": "Search budget and kill-switch state.",
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "Acquisition status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/wanted": {
+      "get": {
+        "tags": [
+          "wanted"
+        ],
+        "summary": "List wanted release groups, filtered by state.",
+        "operationId": "list_wanted",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Wanted list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WantedOut"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "wanted"
+        ],
+        "summary": "Add a release group to the wanted list.",
+        "description": "This is what keeps requestrr working after Lidarr is retired. Ownership is\nchecked here rather than trusted from the caller, so a request for something\nalready held is reported rather than queued.",
+        "operationId": "add_wanted",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddWantedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Already tracked or already owned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddWantedOut"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Added to wanted list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddWantedOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "MBID not in replica"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/watches": {
+      "get": {
+        "tags": [
+          "watches"
+        ],
+        "summary": "List all watches.",
+        "operationId": "list_watches",
+        "responses": {
+          "200": {
+            "description": "Watch list",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/WatchOut"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "AddWantedBody": {
+        "type": "object",
+        "description": "POST body for adding a release group to the wanted list.",
+        "required": [
+          "rg_mbid"
+        ],
+        "properties": {
+          "rg_mbid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "AddWantedOut": {
+        "type": "object",
+        "description": "Response from adding a wanted item.",
+        "required": [
+          "added",
+          "reason",
+          "artist",
+          "title"
+        ],
+        "properties": {
+          "added": {
+            "type": "boolean"
+          },
+          "artist": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "HealthOut": {
+        "type": "object",
+        "description": "Health check response.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginBody": {
+        "type": "object",
+        "description": "POST body for login.",
+        "required": [
+          "password"
+        ],
+        "properties": {
+          "password": {
+            "type": "string"
+          }
+        }
+      },
+      "LoginOk": {
+        "type": "object",
+        "description": "Successful login response.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "StatusOut": {
+        "type": "object",
+        "description": "Snapshot of search-budget consumption and the global kill switch.\n\nSearches per hour is the primary signal that coda is not misbehaving on\nthe Soulseek network. The kill switch is read from the `setting` table key\n`acquisition.paused`; the canonical management endpoint is\n`POST /api/acquisition/pause` (implemented in the acquisition gate PR).\n\n`governor_tokens_available` is null until the rate-limiter is wired in M4.",
+        "required": [
+          "searches_last_hour",
+          "kill_switch_active"
+        ],
+        "properties": {
+          "governor_tokens_available": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "kill_switch_active": {
+            "type": "boolean"
+          },
+          "searches_last_hour": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "WantedOut": {
+        "type": "object",
+        "description": "A wanted release group with MusicBrainz metadata hydrated at request time.",
+        "required": [
+          "id",
+          "rg_mbid",
+          "state",
+          "source",
+          "added_at",
+          "owned"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "string"
+          },
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "first_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "owned": {
+            "type": "boolean",
+            "description": "Asked of beets at request time. Not a column anywhere."
+          },
+          "primary_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rg_mbid": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WatchOut": {
+        "type": "object",
+        "description": "A watch entry — one label, artist, or series being monitored.",
+        "required": [
+          "id",
+          "kind",
+          "mbid",
+          "name",
+          "enabled",
+          "filters",
+          "wanted_count"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "filters": {},
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "wanted_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      }
+    },
+    "securitySchemes": {
+      "cookieAuth": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "coda_session"
+      }
+    }
+  }
+}

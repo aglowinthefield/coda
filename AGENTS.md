@@ -42,6 +42,14 @@ Done means `cargo fmt`, `cargo clippy --workspace --all-targets` with zero warni
 and `cargo test --workspace` green, with the acceptance proof from the card or
 `docs/plan.md` §Verification shown in your hand-off.
 
+## Migrations
+
+- **Never edit an applied migration.** sqlx checksums every migration; changing one
+  that has already run causes a start-up failure. Fix forward with a new migration.
+- **Before any deploy that includes a new migration, run `scripts/test-migration.sh`.**
+  It copies the production `coda.db`, applies pending migrations, and runs smoke
+  checks. A failure there is a blocker, not a warning.
+
 ## Records
 
 - Decisions with a lasting "why" become an ADR in `docs/adr/`, numbered in sequence.
