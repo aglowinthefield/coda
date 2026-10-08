@@ -147,14 +147,16 @@ impl JobQueue {
         payload: &str,
         run_after: &str,
     ) -> Result<i64, Error> {
+        let now = self.store.now_iso();
         let row = sqlx::query(
             "INSERT INTO job (kind, payload, run_after, created_at)
-             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             VALUES (?1, ?2, ?3, ?4)
              RETURNING id",
         )
         .bind(kind)
         .bind(payload)
         .bind(run_after)
+        .bind(&now)
         .fetch_one(self.store.pool())
         .await?;
         let id = row.get(0);
@@ -180,30 +182,38 @@ impl JobQueue {
 
     async fn claim(&self, lease_duration: Duration) -> Result<Option<ClaimedJob>, Error> {
         let token = Uuid::new_v4().to_string();
-        let lease_modifier = negative_modifier(lease_duration);
+        let now = self.store.now_iso();
+        let lease_threshold = crate::clock::to_iso(
+            self.store
+                .clock()
+                .now()
+                .checked_sub(lease_duration)
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+        );
         let row = sqlx::query(
             "UPDATE job
                 SET status = 'running',
                     attempts = attempts + 1,
-                    locked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                    claim_token = ?1
+                    locked_at = ?1,
+                    claim_token = ?2
               WHERE id = (
                     SELECT id FROM job
                      WHERE (status = 'pending'
-                            AND run_after <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                            AND run_after <= ?1)
                         OR (status = 'running'
-                            AND locked_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now', ?2))
+                            AND locked_at <= ?3)
                      ORDER BY run_after, id
                      LIMIT 1
               )
                 AND ((status = 'pending'
-                      AND run_after <= strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+                      AND run_after <= ?1)
                   OR (status = 'running'
-                      AND locked_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now', ?2)))
+                      AND locked_at <= ?3))
           RETURNING id, kind, payload, attempts",
         )
+        .bind(&now)
         .bind(&token)
-        .bind(lease_modifier)
+        .bind(&lease_threshold)
         .fetch_optional(self.store.pool())
         .await?;
 
@@ -219,13 +229,15 @@ impl JobQueue {
     }
 
     async fn renew(&self, claim: &ClaimedJob) -> Result<bool, Error> {
+        let now = self.store.now_iso();
         let result = sqlx::query(
             "UPDATE job
-                SET locked_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                SET locked_at = ?3
               WHERE id = ?1 AND status = 'running' AND claim_token = ?2",
         )
         .bind(claim.job.id)
         .bind(&claim.token)
+        .bind(&now)
         .execute(self.store.pool())
         .await?;
         Ok(result.rows_affected() == 1)
@@ -252,12 +264,18 @@ impl JobQueue {
     ) -> Result<bool, Error> {
         let terminal = claim.job.attempts >= config.max_attempts;
         let retry = retry_delay(config, claim.job.attempts);
-        let retry_modifier = positive_modifier(retry);
+        let retry_after = crate::clock::to_iso(
+            self.store
+                .clock()
+                .now()
+                .checked_add(retry)
+                .unwrap_or_else(|| std::time::SystemTime::UNIX_EPOCH + retry),
+        );
         let result = sqlx::query(
             "UPDATE job
                 SET status = ?3,
                     run_after = CASE WHEN ?3 = 'pending'
-                                     THEN strftime('%Y-%m-%dT%H:%M:%fZ','now', ?4)
+                                     THEN ?4
                                      ELSE run_after END,
                     locked_at = NULL,
                     claim_token = NULL,
@@ -267,7 +285,7 @@ impl JobQueue {
         .bind(claim.job.id)
         .bind(&claim.token)
         .bind(if terminal { "failed" } else { "pending" })
-        .bind(retry_modifier)
+        .bind(&retry_after)
         .bind(message)
         .execute(self.store.pool())
         .await?;
@@ -310,6 +328,32 @@ impl<H: JobHandler> JobRunner<H> {
 
             match self.queue.claim(self.config.lease_duration).await {
                 Ok(Some(claim)) => {
+                    // A process crash before the handler returns means fail() is
+                    // never called, so max_attempts is never enforced. Reclaiming
+                    // increments attempts; catch the overrun here before the
+                    // handler runs again.
+                    if claim.job.attempts > self.config.max_attempts {
+                        match self
+                            .queue
+                            .fail(&claim, "max attempts exceeded", &self.config)
+                            .await
+                        {
+                            Ok(true) => tracing::warn!(
+                                job_id = claim.job.id,
+                                attempt = claim.job.attempts,
+                                "job failed after reclaim exceeded max attempts"
+                            ),
+                            Ok(false) => {
+                                tracing::warn!(job_id = claim.job.id, "job failure lost its claim")
+                            }
+                            Err(error) => tracing::error!(
+                                job_id = claim.job.id,
+                                %error,
+                                "recording job failure failed"
+                            ),
+                        }
+                        continue;
+                    }
                     if !self.execute(claim, &mut shutdown).await {
                         return;
                     }
@@ -406,14 +450,6 @@ fn retry_delay(config: &JobRunnerConfig, attempts: u32) -> Duration {
         .min(config.retry_max)
 }
 
-fn negative_modifier(duration: Duration) -> String {
-    format!("-{} seconds", duration.as_secs_f64())
-}
-
-fn positive_modifier(duration: Duration) -> String {
-    format!("+{} seconds", duration.as_secs_f64())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -479,12 +515,8 @@ mod tests {
         let (stop_tx, stop_rx) = watch::channel(false);
         let task = tokio::spawn(runner.run(stop_rx));
 
-        let future = sqlx::query_scalar::<_, String>(
-            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+0.25 seconds')",
-        )
-        .fetch_one(queue.store().pool())
-        .await
-        .unwrap();
+        let future =
+            crate::clock::to_iso(std::time::SystemTime::now() + Duration::from_millis(250));
         queue.enqueue_at("test", "{}", &future).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -553,12 +585,12 @@ mod tests {
         let task = tokio::spawn(runner.run(stop_rx));
         tokio::time::sleep(Duration::from_millis(20)).await;
 
+        let now = crate::clock::to_iso(std::time::SystemTime::now());
         sqlx::query(
             "INSERT INTO job (kind, payload, run_after, created_at)
-             VALUES ('external', '{}',
-                     strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                     strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+             VALUES ('external', '{}', ?1, ?1)",
         )
+        .bind(&now)
         .execute(queue.store().pool())
         .await
         .unwrap();
@@ -700,5 +732,62 @@ mod tests {
         assert!(queue.complete(&current).await.unwrap());
         assert_eq!(status(&queue, id).await.0, "done");
         assert_eq!(status(&queue, id).await.1, 2);
+    }
+
+    /// A handler that crashes the process every time must not be reclaimed
+    /// forever. The runner checks attempts against max_attempts before
+    /// invoking the handler, so the job is eventually marked failed.
+    #[tokio::test]
+    async fn reclaiming_past_max_attempts_fails_without_running_handler() {
+        let queue = queue().await;
+        let id = queue.enqueue("crash-loop", "{}").await.unwrap();
+        // Simulate three prior crashes: the job was claimed, the process
+        // died, and it was reclaimed twice more.
+        sqlx::query(
+            "UPDATE job
+                SET status = 'running', attempts = 4,
+                    locked_at = '2000-01-01T00:00:00.000Z', claim_token = 'dead'
+              WHERE id = ?1",
+        )
+        .bind(id)
+        .execute(queue.store().pool())
+        .await
+        .unwrap();
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let handler_calls = calls.clone();
+        let runner = JobRunner::new(
+            queue.clone(),
+            move |_job| {
+                let calls = handler_calls.clone();
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }
+            },
+            config(),
+        );
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let task = tokio::spawn(runner.run(stop_rx));
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if status(&queue, id).await.0 == "failed" {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "handler must not run");
+        assert_eq!(status(&queue, id).await.1, 5);
+        assert_eq!(
+            status(&queue, id).await.2.as_deref(),
+            Some("max attempts exceeded")
+        );
+
+        stop_tx.send(true).unwrap();
+        task.await.unwrap();
     }
 }
