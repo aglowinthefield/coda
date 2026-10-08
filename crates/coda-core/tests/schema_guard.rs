@@ -244,6 +244,30 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
         "claim_token",
         "compare-and-set token added by migration 0002",
     ),
+    // ── wanted_state_history ────────────────────────────────────────────────
+    ("wanted_state_history", "id", "surrogate pk"),
+    (
+        "wanted_state_history",
+        "wanted_id",
+        "fk to coda's wanted row",
+    ),
+    (
+        "wanted_state_history",
+        "from_state",
+        "coda's lifecycle decision; NULL on the genesis row",
+    ),
+    (
+        "wanted_state_history",
+        "to_state",
+        "coda's lifecycle decision",
+    ),
+    (
+        "wanted_state_history",
+        "reason",
+        "why coda changed state — recorded nowhere else",
+    ),
+    ("wanted_state_history", "actor", "who made the change"),
+    ("wanted_state_history", "at", "coda-owned timestamp"),
     // ── setting ─────────────────────────────────────────────────────────────
     ("setting", "key", "setting key pk — coda's own config"),
     ("setting", "value", "setting value — coda's own config"),
