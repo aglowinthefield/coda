@@ -1,0 +1,231 @@
+{
+  "rg_mbid": "9c941168-2ba4-4b91-be01-4f67cd08858b",
+  "artist": "MO",
+  "album": "When They Cry EP",
+  "query": "MO When They Cry EP",
+  "correct": {
+    "username": "meowmeow42",
+    "folder": "@@meowmeow42\\Music\\MO\\When They Cry EP"
+  },
+  "responses": [
+    {
+      "username": "abc_archiver",
+      "token": 831537,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 80000,
+      "queueLength": 5,
+      "fileCount": 1,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@abc_archiver\\Music\\MO\\When They Cry EP [WEB FLAC]\\01 When They Cry.mp3",
+          "size": 8520000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 213
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 213,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "meowmeow42",
+      "token": 184465,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 180000,
+      "queueLength": 0,
+      "fileCount": 3,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@meowmeow42\\Music\\MO\\When They Cry EP\\01 When They Cry.flac",
+          "size": 37573200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 213
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 213,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 2,
+          "filename": "@@meowmeow42\\Music\\MO\\When They Cry EP\\02 Wait.flac",
+          "size": 34927200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 198
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 198,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 3,
+          "filename": "@@meowmeow42\\Music\\MO\\When They Cry EP\\03 Walk This Way.flac",
+          "size": 39513600,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 224
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 224,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "zz_highrez_archive",
+      "token": 305987,
+      "hasFreeUploadSlot": false,
+      "uploadSpeed": 20000,
+      "queueLength": 150,
+      "fileCount": 3,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@zz_highrez_archive\\Music\\MO\\When They Cry EP [24bit-96kHz]\\01 When They Cry.flac",
+          "size": 122688000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 213
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 213,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 2,
+          "filename": "@@zz_highrez_archive\\Music\\MO\\When They Cry EP [24bit-96kHz]\\02 Wait.flac",
+          "size": 114048000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 198
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 198,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 3,
+          "filename": "@@zz_highrez_archive\\Music\\MO\\When They Cry EP [24bit-96kHz]\\03 Walk This Way.flac",
+          "size": 129024000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 224
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 224,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        }
+      ],
+      "lockedFiles": []
+    }
+  ],
+  "directoryListings": []
+}
