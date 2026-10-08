@@ -616,16 +616,40 @@ async fn main() -> Result<()> {
     ensure_password(&store, args.password.as_deref()).await?;
 
     let jobs = JobQueue::new(store.clone());
+    let prune_store = store.clone();
+    let prune_jobs = jobs.clone();
     let runner = JobRunner::new(
-        jobs,
-        |job: coda_core::job::Job| async move {
-            anyhow::bail!("no handler registered for job kind {:?}", job.kind)
+        jobs.clone(),
+        move |job: coda_core::job::Job| {
+            let store = prune_store.clone();
+            let jobs = prune_jobs.clone();
+            async move {
+                match job.kind.as_str() {
+                    "prune_attempts" => {
+                        let deleted = store.prune_old_attempts().await?;
+                        tracing::info!(deleted, "pruned stale attempt rows");
+                        let next: String = sqlx::query_scalar(
+                            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+24 hours')",
+                        )
+                        .fetch_one(store.pool())
+                        .await?;
+                        jobs.enqueue_at("prune_attempts", "{}", &next).await?;
+                        Ok(())
+                    }
+                    other => anyhow::bail!("no handler registered for job kind {:?}", other),
+                }
+            }
         },
         JobRunnerConfig {
             healthcheck_url: args.hc_ping_url,
             ..JobRunnerConfig::default()
         },
     );
+    // Enqueue the first prune at startup, unless one is already pending or
+    // running (e.g. after a restart while the job was in flight).
+    if !jobs.has_pending_or_running("prune_attempts").await? {
+        jobs.enqueue("prune_attempts", "{}").await?;
+    }
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
 
