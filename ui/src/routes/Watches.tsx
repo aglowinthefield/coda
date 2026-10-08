@@ -9,7 +9,7 @@ function kindLabel(kind: string) {
   return kind === 'release_group' ? 'Release group' : kind.charAt(0).toUpperCase() + kind.slice(1)
 }
 
-function displayLastRun(value: string | null) {
+function displayLastRun(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString() : 'Not yet run'
 }
 

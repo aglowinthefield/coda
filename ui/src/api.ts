@@ -1,30 +1,22 @@
 // Typed API helpers. All paths are relative so this works both via the
 // dev-server proxy and when served directly from the Rust binary.
+//
+// Types are sourced from api-schema.d.ts, which is generated from the server's
+// OpenAPI spec. To regenerate after changing the Rust handlers:
+//   1. cargo build -p coda-server
+//   2. ./target/debug/coda-server --dump-openapi > ui/openapi.json
+//   3. cd ui && npm run generate
 
-export interface Watch {
-  id: number
-  kind: string
-  mbid: string
-  name: string
-  enabled: boolean
-  filters: unknown
-  last_run_at: string | null
-  wanted_count: number
-}
+import type { components } from './api-schema.d.ts'
 
-export interface WantedItem {
-  id: number
-  rg_mbid: string
-  state: string
-  source: string
-  added_at: string
-  artist: string | null
-  title: string | null
-  first_year: number | null
-  primary_type: string | null
-  owned: boolean
-}
+export type Watch = components['schemas']['WatchOut']
+export type WantedItem = components['schemas']['WantedOut']
+export type AddWantedOut = components['schemas']['AddWantedOut']
+export type AddWatchOut = components['schemas']['AddWatchOut']
+export type LoginOk = components['schemas']['LoginOk']
 
+// The spec only says `string` for the state field; the valid values are
+// defined by the domain model in docs/plan.md §Stage 2.
 export type WantedState =
   | 'wanted'
   | 'searching'
@@ -57,7 +49,7 @@ async function req<T>(
 
 export const api = {
   login: (password: string) =>
-    req<{ ok: boolean }>('/api/login', {
+    req<LoginOk>('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),
@@ -69,7 +61,7 @@ export const api = {
     req<WantedItem[]>(`/api/wanted?state=${state}&limit=${limit}`),
 
   addWanted: (rg_mbid: string) =>
-    req<{ added: boolean; reason: string; artist: string; title: string }>(
+    req<AddWantedOut>(
       '/api/wanted',
       {
         method: 'POST',
@@ -79,7 +71,7 @@ export const api = {
     ),
 
   addWatch: (kind: string, mbid: string) =>
-    req<{ id: number; name: string }>('/api/watches', {
+    req<AddWatchOut>('/api/watches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ kind, mbid }),
