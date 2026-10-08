@@ -8,11 +8,17 @@
 //! not reconfigure — this database is ours, so it runs in WAL mode.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
+pub mod clock;
+pub mod disk_space;
 pub mod job;
+pub mod pipeline;
+
+use clock::{Clock, SystemClock, to_iso};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -217,11 +223,20 @@ pub struct WantedStateHistoryRow {
 #[derive(Clone)]
 pub struct Store {
     pool: SqlitePool,
+    clock: Arc<dyn Clock>,
 }
 
 impl Store {
-    /// Open (creating if absent) and migrate.
+    /// Open (creating if absent) and migrate with the system clock.
     pub async fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_with_clock(path, Arc::new(SystemClock)).await
+    }
+
+    /// Open with an explicit clock. Tests use this to control time.
+    pub async fn open_with_clock(
+        path: impl AsRef<Path>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, Error> {
         let opts = SqliteConnectOptions::new()
             .filename(path.as_ref())
             .create_if_missing(true)
@@ -235,11 +250,19 @@ impl Store {
             .await?;
 
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self { pool, clock })
     }
 
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
+    }
+
+    pub fn clock(&self) -> &dyn Clock {
+        &*self.clock
+    }
+
+    pub fn now_iso(&self) -> String {
+        to_iso(self.clock.now())
     }
 
     // ---------------------------------------------------------------- watches
@@ -252,9 +275,10 @@ impl Store {
         name: &str,
         filters: &str,
     ) -> Result<i64, Error> {
+        let now = self.now_iso();
         let row = sqlx::query(
             "INSERT INTO watch (kind, mbid, name, filters, created_at)
-             VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (kind, mbid) DO UPDATE SET name = ?3, filters = ?4
              RETURNING id",
         )
@@ -262,6 +286,7 @@ impl Store {
         .bind(mbid)
         .bind(name)
         .bind(filters)
+        .bind(&now)
         .fetch_one(&self.pool)
         .await?;
         Ok(row.get(0))
@@ -311,12 +336,12 @@ impl Store {
     }
 
     pub async fn mark_watch_run(&self, watch_id: i64) -> Result<(), Error> {
-        sqlx::query(
-            "UPDATE watch SET last_run_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
-        )
-        .bind(watch_id)
-        .execute(&self.pool)
-        .await?;
+        let now = self.now_iso();
+        sqlx::query("UPDATE watch SET last_run_at = ?2 WHERE id = ?1")
+            .bind(watch_id)
+            .bind(&now)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -334,18 +359,18 @@ impl Store {
         source: WantedSource,
         source_watch_id: Option<i64>,
     ) -> Result<bool, Error> {
+        let now = self.now_iso();
         let mut tx = self.pool.begin().await?;
 
         let res = sqlx::query(
             "INSERT INTO wanted (rg_mbid, source, source_watch_id, added_at, state_changed_at)
-             VALUES (?1, ?2, ?3,
-                     strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                     strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+             VALUES (?1, ?2, ?3, ?4, ?4)
              ON CONFLICT (rg_mbid) DO NOTHING",
         )
         .bind(rg_mbid)
         .bind(source.as_str())
         .bind(source_watch_id)
+        .bind(&now)
         .execute(&mut *tx)
         .await?;
 
@@ -357,12 +382,12 @@ impl Store {
             sqlx::query(
                 "INSERT INTO wanted_state_history
                      (wanted_id, from_state, to_state, reason, actor, at)
-                 VALUES (?1, NULL, 'wanted', ?2, ?3,
-                         strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+                 VALUES (?1, NULL, 'wanted', ?2, ?3, ?4)",
             )
             .bind(id)
             .bind(source.as_str())
             .bind("discovery")
+            .bind(&now)
             .execute(&mut *tx)
             .await?;
 
@@ -443,6 +468,7 @@ impl Store {
         reason: &str,
         actor: &str,
     ) -> Result<(), Error> {
+        let now = self.now_iso();
         let mut tx = self.pool.begin().await?;
 
         // Read the current state inside the transaction so the check and the
@@ -467,27 +493,81 @@ impl Store {
         sqlx::query(
             "INSERT INTO wanted_state_history
                  (wanted_id, from_state, to_state, reason, actor, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         )
         .bind(id)
         .bind(from.as_str())
         .bind(to.as_str())
         .bind(reason)
         .bind(actor)
+        .bind(&now)
         .execute(&mut *tx)
         .await?;
 
         sqlx::query(
             "UPDATE wanted
-                SET state = ?2, state_changed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+                SET state = ?2, state_changed_at = ?3
               WHERE id = ?1",
         )
         .bind(id)
         .bind(to.as_str())
+        .bind(&now)
         .execute(&mut *tx)
         .await?;
 
         tx.commit().await?;
+        Ok(())
+    }
+
+    // ----------------------------------------------------------- disk-space guard
+
+    /// Minimum free bytes to keep on the download volume.
+    ///
+    /// Reads `grab.disk_floor_bytes` from the setting table; falls back to
+    /// [`disk_space::DISK_FLOOR_DEFAULT`] (50 GiB) when the key is absent or
+    /// the stored value is not a valid u64.
+    pub async fn disk_floor_bytes(&self) -> Result<u64, Error> {
+        let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(v.and_then(|s| s.parse().ok())
+            .unwrap_or(disk_space::DISK_FLOOR_DEFAULT))
+    }
+
+    /// Whether auto-grab is currently paused, and why.
+    ///
+    /// Returns `None` when auto-grab is running normally, `Some(reason)` when
+    /// it has been paused (typically by the disk-space guard).
+    pub async fn auto_paused_reason(&self) -> Result<Option<String>, Error> {
+        let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(disk_space::AUTO_PAUSED_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(v)
+    }
+
+    /// Pause auto-grab, recording `reason` so the UI can show why.
+    ///
+    /// Idempotent: calling it twice with different reasons updates the reason.
+    pub async fn set_auto_paused(&self, reason: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )
+        .bind(disk_space::AUTO_PAUSED_KEY)
+        .bind(reason)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Resume auto-grab by removing the pause flag.
+    pub async fn clear_auto_paused(&self) -> Result<(), Error> {
+        sqlx::query("DELETE FROM setting WHERE key = ?1")
+            .bind(disk_space::AUTO_PAUSED_KEY)
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -579,13 +659,18 @@ impl Store {
         )
         .fetch_one(&self.pool)
         .await?;
-        let days: i64 = days.parse().unwrap_or(30);
-        let modifier = format!("-{} days", days);
+        let days: u64 = days.parse().unwrap_or(30);
+        let cutoff = to_iso(
+            self.clock()
+                .now()
+                .checked_sub(std::time::Duration::from_secs(days * 86_400))
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+        );
 
         let result = sqlx::query(
             "DELETE FROM attempt
               WHERE finished_at IS NOT NULL
-                AND finished_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now', ?1)
+                AND finished_at <= ?1
                 AND id NOT IN (
                     SELECT id FROM (
                         SELECT id,
@@ -601,11 +686,197 @@ impl Store {
                     JOIN grab g ON g.candidate_id = c.id
                 )",
         )
-        .bind(modifier)
+        .bind(&cutoff)
         .execute(&self.pool)
         .await?;
 
         Ok(result.rows_affected())
+    }
+
+    // ------------------------------------------------------------------ grab
+
+    pub async fn insert_grab(
+        &self,
+        wanted_id: i64,
+        candidate_id: i64,
+        batch_id: &str,
+        destination: &str,
+    ) -> Result<i64, Error> {
+        let now = self.now_iso();
+        let row = sqlx::query(
+            "INSERT INTO grab (wanted_id, candidate_id, batch_id, destination, state, enqueued_at, last_progress_at)
+             VALUES (?1, ?2, ?3, ?4, 'enqueued', ?5, ?5)
+             RETURNING id",
+        )
+        .bind(wanted_id)
+        .bind(candidate_id)
+        .bind(batch_id)
+        .bind(destination)
+        .bind(&now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.get(0))
+    }
+
+    pub async fn get_grab_by_batch_id(&self, batch_id: &str) -> Result<Option<Grab>, Error> {
+        let row = sqlx::query(
+            "SELECT id, wanted_id, candidate_id, batch_id, destination, state,
+                    bytes_transferred, bytes_total, last_progress_at
+             FROM grab WHERE batch_id = ?1",
+        )
+        .bind(batch_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| Grab {
+            id: r.get("id"),
+            wanted_id: r.get("wanted_id"),
+            candidate_id: r.get("candidate_id"),
+            batch_id: r.get("batch_id"),
+            destination: r.get("destination"),
+            state: r.get("state"),
+            bytes_transferred: r.get("bytes_transferred"),
+            bytes_total: r.get("bytes_total"),
+            last_progress_at: r.get("last_progress_at"),
+        }))
+    }
+
+    pub async fn update_grab_progress(
+        &self,
+        id: i64,
+        bytes_transferred: i64,
+        bytes_total: i64,
+    ) -> Result<(), Error> {
+        let now = self.now_iso();
+        sqlx::query(
+            "UPDATE grab
+                SET bytes_transferred = ?2, bytes_total = ?3, last_progress_at = ?4,
+                    state = CASE WHEN state = 'enqueued' THEN 'downloading' ELSE state END
+              WHERE id = ?1",
+        )
+        .bind(id)
+        .bind(bytes_transferred)
+        .bind(bytes_total)
+        .bind(&now)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn set_grab_state(&self, id: i64, state: &str) -> Result<(), Error> {
+        sqlx::query("UPDATE grab SET state = ?2 WHERE id = ?1")
+            .bind(id)
+            .bind(state)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_stalled_grabs(
+        &self,
+        stall_threshold: std::time::Duration,
+    ) -> Result<Vec<Grab>, Error> {
+        let threshold = crate::clock::to_iso(
+            self.clock()
+                .now()
+                .checked_sub(stall_threshold)
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+        );
+        let rows = sqlx::query(
+            "SELECT id, wanted_id, candidate_id, batch_id, destination, state,
+                    bytes_transferred, bytes_total, last_progress_at
+             FROM grab
+             WHERE state = 'downloading' AND last_progress_at <= ?1",
+        )
+        .bind(&threshold)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Grab {
+                id: r.get("id"),
+                wanted_id: r.get("wanted_id"),
+                candidate_id: r.get("candidate_id"),
+                batch_id: r.get("batch_id"),
+                destination: r.get("destination"),
+                state: r.get("state"),
+                bytes_transferred: r.get("bytes_transferred"),
+                bytes_total: r.get("bytes_total"),
+                last_progress_at: r.get("last_progress_at"),
+            })
+            .collect())
+    }
+
+    // ---------------------------------------------------------------- handoff
+
+    pub async fn insert_handoff(&self, grab_id: i64, local_dir: &str) -> Result<i64, Error> {
+        let now = self.now_iso();
+        let row = sqlx::query(
+            "INSERT INTO handoff (grab_id, local_dir, at)
+             VALUES (?1, ?2, ?3)
+             RETURNING id",
+        )
+        .bind(grab_id)
+        .bind(local_dir)
+        .bind(&now)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(row.get(0))
+    }
+
+    pub async fn get_handoff_by_local_dir(
+        &self,
+        local_dir: &str,
+    ) -> Result<Option<Handoff>, Error> {
+        let row = sqlx::query(
+            "SELECT id, grab_id, local_dir, betanin_status, betanin_body, at
+             FROM handoff WHERE local_dir = ?1",
+        )
+        .bind(local_dir)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| Handoff {
+            id: r.get("id"),
+            grab_id: r.get("grab_id"),
+            local_dir: r.get("local_dir"),
+            betanin_status: r.get("betanin_status"),
+            betanin_body: r.get("betanin_body"),
+            at: r.get("at"),
+        }))
+    }
+
+    pub async fn update_handoff_status(
+        &self,
+        id: i64,
+        status: i32,
+        body: &str,
+    ) -> Result<(), Error> {
+        sqlx::query("UPDATE handoff SET betanin_status = ?2, betanin_body = ?3 WHERE id = ?1")
+            .bind(id)
+            .bind(status)
+            .bind(body)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_incomplete_handoffs(&self) -> Result<Vec<Handoff>, Error> {
+        let rows = sqlx::query(
+            "SELECT id, grab_id, local_dir, betanin_status, betanin_body, at
+             FROM handoff WHERE betanin_status IS NULL",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|r| Handoff {
+                id: r.get("id"),
+                grab_id: r.get("grab_id"),
+                local_dir: r.get("local_dir"),
+                betanin_status: r.get("betanin_status"),
+                betanin_body: r.get("betanin_body"),
+                at: r.get("at"),
+            })
+            .collect())
     }
 
     /// Full state history for one wanted item, newest first.
@@ -636,6 +907,29 @@ impl Store {
             })
             .collect())
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct Grab {
+    pub id: i64,
+    pub wanted_id: i64,
+    pub candidate_id: i64,
+    pub batch_id: String,
+    pub destination: String,
+    pub state: String,
+    pub bytes_transferred: i64,
+    pub bytes_total: i64,
+    pub last_progress_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Handoff {
+    pub id: i64,
+    pub grab_id: i64,
+    pub local_dir: String,
+    pub betanin_status: Option<i32>,
+    pub betanin_body: Option<String>,
+    pub at: String,
 }
 
 #[cfg(test)]
@@ -865,6 +1159,95 @@ mod tests {
             s.searches_last_hour().await.unwrap(),
             1,
             "old attempt must not be counted"
+        );
+    }
+
+    // ----------------------------------------------------- disk-space guard
+
+    #[tokio::test]
+    async fn disk_floor_defaults_to_50_gib_when_key_absent() {
+        let s = store().await;
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            disk_space::DISK_FLOOR_DEFAULT,
+            "absent key must return the 50 GiB default"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_floor_reads_value_from_setting() {
+        let s = store().await;
+        sqlx::query("INSERT INTO setting (key, value) VALUES (?1, ?2)")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .bind("123456789")
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            123_456_789,
+            "should read the stored value, not the default"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_floor_falls_back_to_default_when_stored_value_is_invalid() {
+        let s = store().await;
+        sqlx::query("INSERT INTO setting (key, value) VALUES (?1, ?2)")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .bind("not-a-number")
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            disk_space::DISK_FLOOR_DEFAULT,
+            "parse failure must fall back to default, not crash"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_paused_starts_clear() {
+        let s = store().await;
+        assert!(
+            s.auto_paused_reason().await.unwrap().is_none(),
+            "fresh store must not be paused"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_paused_round_trips_reason() {
+        let s = store().await;
+        s.set_auto_paused("disk full: 10 B free, need 50 GiB")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.auto_paused_reason().await.unwrap().as_deref(),
+            Some("disk full: 10 B free, need 50 GiB"),
+            "reason must survive the round-trip"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_auto_paused_updates_reason_on_repeat_call() {
+        let s = store().await;
+        s.set_auto_paused("first reason").await.unwrap();
+        s.set_auto_paused("updated reason").await.unwrap();
+        assert_eq!(
+            s.auto_paused_reason().await.unwrap().as_deref(),
+            Some("updated reason"),
+            "second call must overwrite, not duplicate"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_auto_paused_removes_the_flag() {
+        let s = store().await;
+        s.set_auto_paused("some reason").await.unwrap();
+        s.clear_auto_paused().await.unwrap();
+        assert!(
+            s.auto_paused_reason().await.unwrap().is_none(),
+            "clear must remove the pause flag"
         );
     }
 
@@ -1109,6 +1492,7 @@ mod tests {
                 retry_base: Duration::from_millis(20),
                 retry_max: Duration::from_millis(40),
                 max_attempts: 3,
+                healthcheck_url: None,
             },
         );
 
