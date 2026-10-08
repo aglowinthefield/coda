@@ -1,0 +1,205 @@
+{
+  "rg_mbid": "fb6e2685-95a4-4061-a682-b76c2fe0a2bf",
+  "artist": "Pausal",
+  "album": "Along the Mantic Spring",
+  "query": "Pausal Along the Mantic Spring",
+  "correct": {
+    "username": "meowmeow42",
+    "folder": "@@meowmeow42\\Music\\Pausal\\Along the Mantic Spring"
+  },
+  "responses": [
+    {
+      "username": "abc_archiver",
+      "token": 953763,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 80000,
+      "queueLength": 5,
+      "fileCount": 2,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@abc_archiver\\Music\\Pausal\\Along the Mantic Spring [WEB FLAC]\\01 Along the Mantic Spring.mp3",
+          "size": 28960000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 724
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 724,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        },
+        {
+          "code": 2,
+          "filename": "@@abc_archiver\\Music\\Pausal\\Along the Mantic Spring [WEB FLAC]\\02 Coloured Lights.mp3",
+          "size": 21720000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 543
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 543,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "meowmeow42",
+      "token": 728193,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 180000,
+      "queueLength": 0,
+      "fileCount": 2,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@meowmeow42\\Music\\Pausal\\Along the Mantic Spring\\01 Along the Mantic Spring.flac",
+          "size": 127713600,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 724
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 724,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 2,
+          "filename": "@@meowmeow42\\Music\\Pausal\\Along the Mantic Spring\\02 Coloured Lights.flac",
+          "size": 95785200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 543
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 543,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "zz_highrez_archive",
+      "token": 791060,
+      "hasFreeUploadSlot": false,
+      "uploadSpeed": 20000,
+      "queueLength": 150,
+      "fileCount": 2,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@zz_highrez_archive\\Music\\Pausal\\Along the Mantic Spring [24bit-96kHz]\\01 Along the Mantic Spring.flac",
+          "size": 417024000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 724
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 724,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 2,
+          "filename": "@@zz_highrez_archive\\Music\\Pausal\\Along the Mantic Spring [24bit-96kHz]\\02 Coloured Lights.flac",
+          "size": 312768000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 543
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 543,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        }
+      ],
+      "lockedFiles": []
+    }
+  ],
+  "directoryListings": []
+}

@@ -1,0 +1,465 @@
+{
+  "rg_mbid": "e4c09d4f-7990-471c-a260-a2e4588c0b2c",
+  "artist": "Slowdive",
+  "album": "I Saw the Sun",
+  "query": "Slowdive I Saw the Sun",
+  "correct": {
+    "username": "meowmeow42",
+    "folder": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD1"
+  },
+  "responses": [
+    {
+      "username": "abc_archiver",
+      "token": 375330,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 80000,
+      "queueLength": 5,
+      "fileCount": 4,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@abc_archiver\\Music\\Slowdive\\I Saw the Sun [WEB FLAC]\\01 I Saw the Sun.mp3",
+          "size": 16480000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 412
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 412,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        },
+        {
+          "code": 2,
+          "filename": "@@abc_archiver\\Music\\Slowdive\\I Saw the Sun [WEB FLAC]\\02 Morningrise.mp3",
+          "size": 15120000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 378
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 378,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        },
+        {
+          "code": 3,
+          "filename": "@@abc_archiver\\Music\\Slowdive\\I Saw the Sun [WEB FLAC]\\03 Alison.mp3",
+          "size": 15920000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 398
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 398,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        },
+        {
+          "code": 4,
+          "filename": "@@abc_archiver\\Music\\Slowdive\\I Saw the Sun [WEB FLAC]\\04 40 Days.mp3",
+          "size": 14680000,
+          "extension": "mp3",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 0,
+              "value": 320
+            },
+            {
+              "type": 1,
+              "value": 367
+            },
+            {
+              "type": 4,
+              "value": 44100
+            }
+          ],
+          "bitRate": 320,
+          "length": 367,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": null
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "meowmeow42",
+      "token": 449980,
+      "hasFreeUploadSlot": true,
+      "uploadSpeed": 180000,
+      "queueLength": 0,
+      "fileCount": 6,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD1\\01 I Saw the Sun.flac",
+          "size": 72676800,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 412
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 412,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 2,
+          "filename": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD1\\02 Morningrise.flac",
+          "size": 66679200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 378
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 378,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 3,
+          "filename": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD1\\03 Alison.flac",
+          "size": 70207200,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 398
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 398,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 4,
+          "filename": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD2\\01 40 Days.flac",
+          "size": 64738800,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 367
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 367,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 5,
+          "filename": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD2\\02 Golden Hair.flac",
+          "size": 60328800,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 342
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 342,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        },
+        {
+          "code": 6,
+          "filename": "@@meowmeow42\\Music\\Slowdive\\I Saw the Sun\\CD2\\03 When the Sun Hits.flac",
+          "size": 74264400,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 421
+            },
+            {
+              "type": 4,
+              "value": 44100
+            },
+            {
+              "type": 5,
+              "value": 16
+            }
+          ],
+          "bitRate": null,
+          "length": 421,
+          "isVariableBitRate": null,
+          "sampleRate": 44100,
+          "bitDepth": 16
+        }
+      ],
+      "lockedFiles": []
+    },
+    {
+      "username": "zz_highrez_archive",
+      "token": 747666,
+      "hasFreeUploadSlot": false,
+      "uploadSpeed": 20000,
+      "queueLength": 150,
+      "fileCount": 6,
+      "lockedFileCount": 0,
+      "files": [
+        {
+          "code": 1,
+          "filename": "@@zz_highrez_archive\\Music\\Slowdive\\I Saw the Sun [24bit-96kHz]\\01 I Saw the Sun.flac",
+          "size": 237312000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 412
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 412,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 2,
+          "filename": "@@zz_highrez_archive\\Music\\Slowdive\\I Saw the Sun [24bit-96kHz]\\02 Morningrise.flac",
+          "size": 217728000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 378
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 378,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 3,
+          "filename": "@@zz_highrez_archive\\Music\\Slowdive\\I Saw the Sun [24bit-96kHz]\\03 Alison.flac",
+          "size": 229248000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 398
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 398,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 4,
+          "filename": "@@zz_highrez_archive\\Music\\Slowdive\\I Saw the Sun [24bit-96kHz]\\04 40 Days.flac",
+          "size": 211392000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 367
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 367,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 5,
+          "filename": "@@zz_highrez_archive\\Music\\Slowdive\\I Saw the Sun [24bit-96kHz]\\05 Golden Hair.flac",
+          "size": 196992000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 342
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 342,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        },
+        {
+          "code": 6,
+          "filename": "@@zz_highrez_archive\\Music\\Slowdive\\I Saw the Sun [24bit-96kHz]\\06 When the Sun Hits.flac",
+          "size": 242496000,
+          "extension": "flac",
+          "attributeCount": 3,
+          "attributes": [
+            {
+              "type": 1,
+              "value": 421
+            },
+            {
+              "type": 4,
+              "value": 96000
+            },
+            {
+              "type": 5,
+              "value": 24
+            }
+          ],
+          "bitRate": null,
+          "length": 421,
+          "isVariableBitRate": null,
+          "sampleRate": 96000,
+          "bitDepth": 24
+        }
+      ],
+      "lockedFiles": []
+    }
+  ],
+  "directoryListings": []
+}

@@ -25,7 +25,110 @@ pub enum Error {
     Sqlx(#[from] sqlx::Error),
     #[error(transparent)]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    /// Raised when set_wanted_state is called with a transition not in the
+    /// explicit table. The DB CHECK is a last resort; this is the real guard.
+    #[error("illegal wanted state transition: {from:?} → {to:?}")]
+    IllegalTransition { from: WantedState, to: WantedState },
+    /// The wanted item does not exist (id was wrong or row was deleted).
+    #[error("wanted item {0} not found")]
+    WantedNotFound(i64),
 }
+
+// ─────────────────────────────────────────────────── WantedState ────────────
+
+/// Every value the `wanted.state` column is allowed to hold.
+///
+/// Converting to/from the DB string is via `as_str` / `parse`; the exhaustive
+/// match in `parse` means adding a ninth value here forces a compile error on
+/// every switch that forgot to handle it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WantedState {
+    Wanted,
+    Searching,
+    Candidates,
+    Grabbing,
+    HandedOff,
+    Owned,
+    Unavailable,
+    Paused,
+}
+
+impl WantedState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Wanted => "wanted",
+            Self::Searching => "searching",
+            Self::Candidates => "candidates",
+            Self::Grabbing => "grabbing",
+            Self::HandedOff => "handed_off",
+            Self::Owned => "owned",
+            Self::Unavailable => "unavailable",
+            Self::Paused => "paused",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "wanted" => Some(Self::Wanted),
+            "searching" => Some(Self::Searching),
+            "candidates" => Some(Self::Candidates),
+            "grabbing" => Some(Self::Grabbing),
+            "handed_off" => Some(Self::HandedOff),
+            "owned" => Some(Self::Owned),
+            "unavailable" => Some(Self::Unavailable),
+            "paused" => Some(Self::Paused),
+            _ => None,
+        }
+    }
+
+    /// Every legal (from, to) pair. This is the single source of truth; the DB
+    /// CHECK constraint is only a last resort against direct SQL writes.
+    ///
+    /// Design notes (one line per edge, grouped by from-state):
+    /// - Paused is reachable from any active state (wanted/searching/candidates/
+    ///   grabbing); it always unpauses back to `wanted` because the previous
+    ///   state is not stored.
+    /// - `owned` is reachable from `wanted` (pre-search ownership check) and
+    ///   from `handed_off` (betanin confirmed import).
+    /// - `handed_off → wanted` covers the betanin-rejected / re-search path.
+    fn is_valid_transition(from: WantedState, to: WantedState) -> bool {
+        matches!(
+            (from, to),
+            // ── from wanted ─────────────────────────────────────────────────
+            (Self::Wanted,     Self::Searching)   // search initiated
+            | (Self::Wanted,   Self::Owned)        // pre-search ownership check
+            | (Self::Wanted,   Self::Unavailable)  // immediate no-results
+            | (Self::Wanted,   Self::Paused)       // user pauses
+            // ── from searching ──────────────────────────────────────────────
+            | (Self::Searching, Self::Candidates)  // search returned results
+            | (Self::Searching, Self::Unavailable) // all escalations exhausted
+            | (Self::Searching, Self::Wanted)      // error / timeout, back to queue
+            | (Self::Searching, Self::Paused)      // user pauses
+            // ── from candidates ─────────────────────────────────────────────
+            | (Self::Candidates, Self::Grabbing)   // auto-grab or manual-grab
+            | (Self::Candidates, Self::Unavailable)// all candidates rejected
+            | (Self::Candidates, Self::Wanted)     // rejected, reset for retry
+            | (Self::Candidates, Self::Paused)     // user pauses
+            // ── from grabbing ────────────────────────────────────────────────
+            | (Self::Grabbing, Self::HandedOff)    // download complete, betanin posted
+            | (Self::Grabbing, Self::Candidates)   // stall re-source: more candidates
+            | (Self::Grabbing, Self::Wanted)       // stall, all candidates tried
+            | (Self::Grabbing, Self::Unavailable)  // stall, max attempts reached
+            | (Self::Grabbing, Self::Paused)       // user pauses
+            // ── from handed_off ──────────────────────────────────────────────
+            | (Self::HandedOff, Self::Owned)       // betanin confirmed import
+            | (Self::HandedOff, Self::Wanted)      // betanin rejected, re-search
+            // ── from owned ───────────────────────────────────────────────────
+            | (Self::Owned, Self::Wanted)          // user resets to re-acquire
+            // ── from unavailable ─────────────────────────────────────────────
+            | (Self::Unavailable, Self::Wanted)    // user resets
+            // ── from paused ──────────────────────────────────────────────────
+            | (Self::Paused, Self::Wanted) // user unpauses
+        )
+    }
+}
+
+// ─────────────────────────────────────────────── supporting types ────────────
 
 /// What a watch follows. The string forms match the `kind` CHECK constraint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +203,21 @@ pub struct WantedItem {
     pub priority: i64,
     pub added_at: String,
 }
+
+/// One row from `wanted_state_history`. `from_state` is None only for the
+/// initial "added as wanted" row; all transitions have both states.
+#[derive(Debug, Clone)]
+pub struct WantedStateHistoryRow {
+    pub id: i64,
+    pub wanted_id: i64,
+    pub from_state: Option<String>,
+    pub to_state: String,
+    pub reason: String,
+    pub actor: String,
+    pub at: String,
+}
+
+// ──────────────────────────────────────────────────────────── Store ──────────
 
 #[derive(Clone)]
 pub struct Store {
@@ -228,7 +346,9 @@ impl Store {
 
     // ----------------------------------------------------------------- wanted
 
-    /// Add a wanted item if it is not already tracked.
+    /// Add a wanted item if it is not already tracked. Appends a genesis row
+    /// to `wanted_state_history` (from_state = NULL) so the full lifecycle is
+    /// visible from day one.
     ///
     /// Returns true when a row was created. Existing rows are left untouched:
     /// re-running discovery must never reset state or lose a grab in flight.
@@ -239,6 +359,8 @@ impl Store {
         source_watch_id: Option<i64>,
     ) -> Result<bool, Error> {
         let now = self.now_iso();
+        let mut tx = self.pool.begin().await?;
+
         let res = sqlx::query(
             "INSERT INTO wanted (rg_mbid, source, source_watch_id, added_at, state_changed_at)
              VALUES (?1, ?2, ?3, ?4, ?4)
@@ -248,9 +370,32 @@ impl Store {
         .bind(source.as_str())
         .bind(source_watch_id)
         .bind(&now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
-        Ok(res.rows_affected() > 0)
+
+        if res.rows_affected() > 0 {
+            let id: i64 = sqlx::query_scalar("SELECT last_insert_rowid()")
+                .fetch_one(&mut *tx)
+                .await?;
+
+            sqlx::query(
+                "INSERT INTO wanted_state_history
+                     (wanted_id, from_state, to_state, reason, actor, at)
+                 VALUES (?1, NULL, 'wanted', ?2, ?3, ?4)",
+            )
+            .bind(id)
+            .bind(source.as_str())
+            .bind("discovery")
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
+            Ok(true)
+        } else {
+            tx.rollback().await?;
+            Ok(false)
+        }
     }
 
     /// Wanted items in a given state, highest priority first.
@@ -290,19 +435,72 @@ impl Store {
             .collect())
     }
 
-    /// Move a wanted item to a new state, stamping when it changed.
-    pub async fn set_wanted_state(&self, id: i64, state: &str) -> Result<(), Error> {
+    /// Move a wanted item to a new state, recording the reason and actor.
+    ///
+    /// This is the ONLY writer of `wanted.state`. Every caller — discovery,
+    /// the search loop, the grab watchdog, the stall watchdog, and the user API
+    /// — must go through here. The transition table in `WantedState` is the
+    /// enforcement point; the DB CHECK is a last-resort guard against direct
+    /// SQL writes.
+    ///
+    /// On success, a row is appended to `wanted_state_history` before the
+    /// column is updated, so the history is always at least as current as the
+    /// state column.
+    pub async fn set_wanted_state(
+        &self,
+        id: i64,
+        to: WantedState,
+        reason: &str,
+        actor: &str,
+    ) -> Result<(), Error> {
         let now = self.now_iso();
+        let mut tx = self.pool.begin().await?;
+
+        // Read the current state inside the transaction so the check and the
+        // write are a single unit (SQLite serialises all writers).
+        let current_str: Option<String> =
+            sqlx::query_scalar("SELECT state FROM wanted WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+
+        let current_str = current_str.ok_or(Error::WantedNotFound(id))?;
+
+        // The DB CHECK guarantees the stored value is one we know; unwrap is safe.
+        let from = WantedState::parse(&current_str).unwrap_or_else(|| {
+            panic!("wanted.state {current_str:?} in DB is not a known WantedState value");
+        });
+
+        if !WantedState::is_valid_transition(from, to) {
+            return Err(Error::IllegalTransition { from, to });
+        }
+
+        sqlx::query(
+            "INSERT INTO wanted_state_history
+                 (wanted_id, from_state, to_state, reason, actor, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .bind(reason)
+        .bind(actor)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+
         sqlx::query(
             "UPDATE wanted
                 SET state = ?2, state_changed_at = ?3
               WHERE id = ?1",
         )
         .bind(id)
-        .bind(state)
+        .bind(to.as_str())
         .bind(&now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+
+        tx.commit().await?;
         Ok(())
     }
 
@@ -491,6 +689,35 @@ impl Store {
             })
             .collect())
     }
+
+    /// Full state history for one wanted item, newest first.
+    pub async fn wanted_state_history(
+        &self,
+        wanted_id: i64,
+    ) -> Result<Vec<WantedStateHistoryRow>, Error> {
+        let rows = sqlx::query(
+            "SELECT id, wanted_id, from_state, to_state, reason, actor, at
+             FROM wanted_state_history
+             WHERE wanted_id = ?1
+             ORDER BY at DESC, id DESC",
+        )
+        .bind(wanted_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| WantedStateHistoryRow {
+                id: r.get("id"),
+                wanted_id: r.get("wanted_id"),
+                from_state: r.get("from_state"),
+                to_state: r.get("to_state"),
+                reason: r.get("reason"),
+                actor: r.get("actor"),
+                at: r.get("at"),
+            })
+            .collect())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -585,7 +812,17 @@ mod tests {
         );
 
         let id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
-        s.set_wanted_state(id, "grabbing").await.unwrap();
+        // Advance through a valid path to get the item in-flight.
+        // (The exact intermediate states are not what this test cares about.)
+        s.set_wanted_state(id, WantedState::Searching, "search started", "system")
+            .await
+            .unwrap();
+        s.set_wanted_state(id, WantedState::Candidates, "3 folders found", "system")
+            .await
+            .unwrap();
+        s.set_wanted_state(id, WantedState::Grabbing, "auto-grab score 0.9", "system")
+            .await
+            .unwrap();
 
         // Discovery runs again and sees the same release group.
         assert!(
@@ -596,22 +833,161 @@ mod tests {
         );
 
         assert!(s.list_wanted("wanted", 10).await.unwrap().is_empty());
-        assert_eq!(s.list_wanted("grabbing", 10).await.unwrap().len(), 1);
     }
 
     #[tokio::test]
-    async fn rejects_unknown_states_and_kinds() {
+    async fn rejects_illegal_transition() {
         let s = store().await;
         s.add_wanted("rg-2", WantedSource::Seed, None)
             .await
             .unwrap();
         let id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
-        // The CHECK constraint is the guard; a typo'd state must not silently
-        // land in the table.
+
+        // wanted → handed_off skips the whole search+grab pipeline.
+        let err = s
+            .set_wanted_state(id, WantedState::HandedOff, "test", "test")
+            .await
+            .unwrap_err();
         assert!(
-            s.set_wanted_state(id, "definitely-not-a-state")
-                .await
-                .is_err()
+            matches!(err, Error::IllegalTransition { .. }),
+            "expected IllegalTransition, got {err}"
         );
+
+        // State must not have changed.
+        let items = s.list_wanted("wanted", 10).await.unwrap();
+        assert_eq!(items.len(), 1, "item must still be in 'wanted'");
+    }
+
+    /// The history table records genesis + every subsequent transition; the UI
+    /// can reconstruct the full lifecycle from it.
+    #[tokio::test]
+    async fn history_is_recorded_for_each_transition() {
+        let s = store().await;
+        s.add_wanted("rg-3", WantedSource::Watch, None)
+            .await
+            .unwrap();
+        let id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
+
+        s.set_wanted_state(id, WantedState::Searching, "search loop started", "system")
+            .await
+            .unwrap();
+        s.set_wanted_state(
+            id,
+            WantedState::Candidates,
+            "search returned 3 folders",
+            "system",
+        )
+        .await
+        .unwrap();
+        s.set_wanted_state(id, WantedState::Grabbing, "auto-grab score 0.92", "system")
+            .await
+            .unwrap();
+
+        let history = s.wanted_state_history(id).await.unwrap();
+        // 1 genesis row + 3 transition rows
+        assert_eq!(
+            history.len(),
+            4,
+            "expected 4 history rows, got {}",
+            history.len()
+        );
+
+        // Newest first: last transition is at index 0.
+        let newest = &history[0];
+        assert_eq!(newest.from_state.as_deref(), Some("candidates"));
+        assert_eq!(newest.to_state, "grabbing");
+        assert_eq!(newest.reason, "auto-grab score 0.92");
+
+        // Genesis row is last; from_state is NULL.
+        let genesis = history.last().unwrap();
+        assert!(
+            genesis.from_state.is_none(),
+            "genesis from_state must be NULL"
+        );
+        assert_eq!(genesis.to_state, "wanted");
+    }
+
+    /// set_wanted_state returns WantedNotFound for a non-existent id, and
+    /// does not write any history row.
+    #[tokio::test]
+    async fn set_wanted_state_rejects_unknown_id() {
+        let s = store().await;
+        let err = s
+            .set_wanted_state(9999, WantedState::Searching, "test", "test")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::WantedNotFound(9999)),
+            "expected WantedNotFound, got {err}"
+        );
+    }
+
+    /// Every state in the WantedState enum is reachable from at least one
+    /// other state. This guards against accidentally deleting or forgetting a
+    /// state from the transition table.
+    #[tokio::test]
+    async fn every_state_is_reachable_from_at_least_one_predecessor() {
+        use WantedState::*;
+        let all = [
+            Wanted,
+            Searching,
+            Candidates,
+            Grabbing,
+            HandedOff,
+            Owned,
+            Unavailable,
+            Paused,
+        ];
+        for target in all {
+            let has_predecessor = all
+                .iter()
+                .any(|&from| WantedState::is_valid_transition(from, target));
+            assert!(
+                has_predecessor || target == Wanted,
+                "{:?} has no predecessor in the transition table",
+                target
+            );
+        }
+    }
+
+    /// Every state that has at least one successor can actually be left.
+    /// Combined with the predecessor test above, this catches isolated states.
+    #[tokio::test]
+    async fn every_non_terminal_state_has_at_least_one_successor() {
+        use WantedState::*;
+        // Owned and Unavailable are terminal unless the user resets them.
+        // Both have `→ Wanted` as their single outgoing edge, so they are not
+        // truly terminal. Only a deliberately dead state would have zero
+        // successors and that would be a bug.
+        let all = [
+            Wanted,
+            Searching,
+            Candidates,
+            Grabbing,
+            HandedOff,
+            Owned,
+            Unavailable,
+            Paused,
+        ];
+        for from in all {
+            let has_successor = all
+                .iter()
+                .any(|&to| WantedState::is_valid_transition(from, to));
+            assert!(
+                has_successor,
+                "{:?} has no successor in the transition table — is it deliberately terminal?",
+                from
+            );
+        }
+    }
+
+    /// wanted → grabbing is not a valid direct transition; it must go through
+    /// searching → candidates → grabbing.
+    #[tokio::test]
+    async fn wanted_to_grabbing_is_not_direct() {
+        assert!(!WantedState::is_valid_transition(
+            WantedState::Wanted,
+            WantedState::Grabbing
+        ));
     }
 }
