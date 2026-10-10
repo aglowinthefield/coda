@@ -16,9 +16,17 @@ use sqlx::{Row, SqlitePool};
 pub mod clock;
 pub mod disk_space;
 pub mod job;
+pub mod path;
 pub mod pipeline;
 
 use clock::{Clock, SystemClock, to_iso};
+
+/// The `setting` table key for the global acquisition kill switch.
+///
+/// When the stored value is `"true"`, `WriteGate::try_acquire` in `coda-slskd`
+/// refuses to issue any write call to slskd. Search sweeps also check this key
+/// via `WriteGate::is_paused` before submitting jobs.
+pub const ACQUISITION_PAUSED_KEY: &str = "acquisition.paused";
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -333,6 +341,18 @@ impl Store {
             .into_iter()
             .map(|r| (r.get("source_watch_id"), r.get("n")))
             .collect())
+    }
+
+    /// Delete a watch by id. Returns true when a row was removed.
+    ///
+    /// Wanted items that came from this watch keep their data; their
+    /// `source_watch_id` is set to NULL by the FK's ON DELETE SET NULL rule.
+    pub async fn delete_watch(&self, id: i64) -> Result<bool, Error> {
+        let res = sqlx::query("DELETE FROM watch WHERE id = ?1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() > 0)
     }
 
     pub async fn mark_watch_run(&self, watch_id: i64) -> Result<(), Error> {
@@ -865,6 +885,48 @@ impl Store {
             .collect())
     }
 
+    // --------------------------------------------------------------- settings
+
+    /// Read a value from the `setting` table. Returns `None` when absent.
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, Error> {
+        let val: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(val)
+    }
+
+    /// Write a value to the `setting` table, inserting or overwriting.
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Return `true` when `acquisition.paused` is set to `"true"`.
+    pub async fn is_acquisition_paused(&self) -> Result<bool, Error> {
+        Ok(self.get_setting(ACQUISITION_PAUSED_KEY).await?.as_deref() == Some("true"))
+    }
+
+    /// Set or clear the global acquisition kill switch.
+    ///
+    /// When `paused` is `true` the next `WriteGate::try_acquire` call will
+    /// refuse with a recorded reason. Search sweeps check `WriteGate::is_paused`
+    /// which reads the same row.
+    pub async fn set_acquisition_paused(&self, paused: bool) -> Result<(), Error> {
+        self.set_setting(
+            ACQUISITION_PAUSED_KEY,
+            if paused { "true" } else { "false" },
+        )
+        .await
+    }
+
     /// Full state history for one wanted item, newest first.
     pub async fn wanted_state_history(
         &self,
@@ -1008,6 +1070,58 @@ mod tests {
         );
 
         assert!(s.list_wanted("wanted", 10).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn delete_watch_removes_the_row() {
+        let s = store().await;
+        let id = s
+            .upsert_watch(WatchKind::Label, "delete-test", "12th Isle", "{}")
+            .await
+            .unwrap();
+
+        assert_eq!(s.list_watches().await.unwrap().len(), 1);
+        assert!(
+            s.delete_watch(id).await.unwrap(),
+            "first delete returns true"
+        );
+        assert!(s.list_watches().await.unwrap().is_empty());
+        assert!(
+            !s.delete_watch(id).await.unwrap(),
+            "second delete returns false"
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_watch_nulls_source_on_wanted_items() {
+        let s = store().await;
+        let watch_id = s
+            .upsert_watch(WatchKind::Label, "nullify-test", "Test Label", "{}")
+            .await
+            .unwrap();
+        s.add_wanted("rg-from-watch", WantedSource::Watch, Some(watch_id))
+            .await
+            .unwrap();
+
+        s.delete_watch(watch_id).await.unwrap();
+
+        // The wanted item survives; source_watch_id goes NULL via ON DELETE SET NULL.
+        let items = s.list_wanted("wanted", 10).await.unwrap();
+        assert_eq!(items.len(), 1, "wanted item must survive watch deletion");
+        assert_eq!(items[0].rg_mbid, "rg-from-watch");
+
+        // Directly assert that source_watch_id was set NULL, not left stale.
+        let source_watch_id: Option<i64> = sqlx::query_scalar(
+            "SELECT source_watch_id FROM wanted WHERE rg_mbid = 'rg-from-watch'",
+        )
+        .fetch_one(s.pool())
+        .await
+        .unwrap();
+        assert!(
+            source_watch_id.is_none(),
+            "source_watch_id must be NULL after watch deleted, got {:?}",
+            source_watch_id
+        );
     }
 
     #[tokio::test]
@@ -1473,6 +1587,38 @@ mod tests {
 
         stop_tx.send(true).unwrap();
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn setting_round_trips() {
+        let s = store().await;
+        assert_eq!(s.get_setting("some.key").await.unwrap(), None);
+        s.set_setting("some.key", "hello").await.unwrap();
+        assert_eq!(
+            s.get_setting("some.key").await.unwrap(),
+            Some("hello".into())
+        );
+        // Overwrite.
+        s.set_setting("some.key", "world").await.unwrap();
+        assert_eq!(
+            s.get_setting("some.key").await.unwrap(),
+            Some("world".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn acquisition_paused_defaults_to_false() {
+        let s = store().await;
+        assert!(!s.is_acquisition_paused().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn acquisition_paused_toggle() {
+        let s = store().await;
+        s.set_acquisition_paused(true).await.unwrap();
+        assert!(s.is_acquisition_paused().await.unwrap());
+        s.set_acquisition_paused(false).await.unwrap();
+        assert!(!s.is_acquisition_paused().await.unwrap());
     }
 
     /// Every state in the WantedState enum is reachable from at least one

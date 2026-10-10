@@ -4,6 +4,46 @@
  */
 
 export interface paths {
+    "/api/acquisition": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report whether acquisition is currently paused. */
+        get: operations["get_acquisition"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/acquisition/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Pause all acquisition: no write calls to slskd until resumed.
+         * @description This sets the `acquisition.paused` kill switch that `WriteGate::try_acquire`
+         *     checks on every enqueue attempt, and that search sweeps check via
+         *     `WriteGate::is_paused` before submitting jobs.
+         */
+        post: operations["pause_acquisition"];
+        /** Resume acquisition after a pause. */
+        delete: operations["resume_acquisition"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -11,7 +51,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Health check. Always returns 200. */
+        /**
+         * Report the health of each dependency independently. Always returns 200.
+         * @description Unauthenticated so monitoring tools can check it. slskd and betanin are
+         *     not yet wired in (M4) and always return `not_configured`.
+         *
+         *     Invariant: the status here is what job handlers must check before acting.
+         *     A dependency being `down` is a signal to back off and retry, never to
+         *     record `no_results` or move a wanted item to `unavailable`.
+         */
         get: operations["health"];
         put?: never;
         post?: never;
@@ -71,8 +119,34 @@ export interface paths {
         /** List all watches. */
         get: operations["list_watches"];
         put?: never;
-        post?: never;
+        /**
+         * Add a watch for a label, artist, series, or release group.
+         * @description The MBID is validated against the MusicBrainz replica, which also supplies
+         *     the canonical name. Posting the same (kind, mbid) pair again is idempotent:
+         *     the name is refreshed and the existing watch id is returned.
+         */
+        post: operations["add_watch"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/watches/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a watch. Wanted items that came from this watch are not deleted;
+         *     their source_watch_id is set to NULL by the foreign key's ON DELETE SET NULL.
+         */
+        delete: operations["remove_watch"];
         options?: never;
         head?: never;
         patch?: never;
@@ -82,6 +156,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description Whether acquisition is paused. */
+        AcquisitionOut: {
+            paused: boolean;
+        };
         /** @description POST body for adding a release group to the wanted list. */
         AddWantedBody: {
             /** Format: uuid */
@@ -94,9 +172,37 @@ export interface components {
             reason: string;
             title: string;
         };
-        /** @description Health check response. */
+        /** @description POST body for adding a watch. */
+        AddWatchBody: {
+            kind: string;
+            /** Format: uuid */
+            mbid: string;
+        };
+        /** @description The watch that was added or refreshed. */
+        AddWatchOut: {
+            /** Format: int64 */
+            id: number;
+            name: string;
+        };
+        DepHealth: {
+            error?: string | null;
+            /** Format: int64 */
+            latency_ms?: number | null;
+            status: components["schemas"]["DepStatus"];
+        };
+        /**
+         * @description Health check response.
+         *     Per-dependency health status.
+         * @enum {string}
+         */
+        DepStatus: "ok" | "down" | "not_configured";
         HealthOut: {
-            status: string;
+            beets: components["schemas"]["DepHealth"];
+            /** @description betanin connectivity -- reported once the URL is configured (M4). */
+            betanin: components["schemas"]["DepHealth"];
+            mb: components["schemas"]["DepHealth"];
+            /** @description slskd connectivity -- reported once the URL is configured (M4). */
+            slskd: components["schemas"]["DepHealth"];
         };
         /** @description POST body for login. */
         LoginBody: {
@@ -144,6 +250,87 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_acquisition: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Kill switch state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    pause_acquisition: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paused */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    resume_acquisition: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Resumed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AcquisitionOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -153,7 +340,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Service is up */
+            /** @description Per-dependency status */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -299,6 +486,86 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    add_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddWatchBody"];
+            };
+        };
+        responses: {
+            /** @description Watch added */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddWatchOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description MBID not in the replica */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown watch kind */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Watch id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Watch removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such watch */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

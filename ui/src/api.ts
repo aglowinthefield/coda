@@ -12,7 +12,10 @@ import type { components } from './api-schema.d.ts'
 export type Watch = components['schemas']['WatchOut']
 export type WantedItem = components['schemas']['WantedOut']
 export type AddWantedOut = components['schemas']['AddWantedOut']
+export type AddWatchOut = components['schemas']['AddWatchOut']
 export type LoginOk = components['schemas']['LoginOk']
+export type DepHealth = components['schemas']['DepHealth']
+export type HealthOut = components['schemas']['HealthOut']
 
 // The spec only says `string` for the state field; the valid values are
 // defined by the domain model in docs/plan.md §Stage 2.
@@ -51,10 +54,13 @@ async function req<T>(
     }
     throw new Error(`${res.status}: ${msg}`)
   }
+  if (res.status === 204) return undefined as unknown as T
   return res.json() as Promise<T>
 }
 
 export const api = {
+  health: () => req<HealthOut>('/api/health'),
+
   login: (password: string) =>
     req<LoginOk>('/api/login', {
       method: 'POST',
@@ -79,4 +85,13 @@ export const api = {
 
   /** Open an authenticated SSE stream of job state-change events. */
   events: () => new EventSource('/api/events', { withCredentials: true }),
+  addWatch: (kind: string, mbid: string) =>
+    req<AddWatchOut>('/api/watches', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind, mbid }),
+    }),
+
+  deleteWatch: (id: number) =>
+    req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
 }
