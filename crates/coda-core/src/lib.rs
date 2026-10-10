@@ -13,6 +13,7 @@ use std::sync::Arc;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 
+pub mod backup;
 pub mod clock;
 pub mod disk_space;
 pub mod job;

@@ -140,6 +140,18 @@ struct Args {
     #[arg(long)]
     no_auth: bool,
 
+    /// Directory for nightly `VACUUM INTO` snapshots.
+    #[arg(long, env = "CODA_BACKUP_DIR")]
+    backup_dir: Option<std::path::PathBuf>,
+
+    /// How many days of snapshots to keep. Default 7.
+    #[arg(long, env = "CODA_BACKUP_RETENTION_DAYS", default_value = "7")]
+    backup_retention_days: u32,
+
+    /// Optional healthchecks.io URL to ping after a successful backup.
+    #[arg(long, env = "CODA_HEALTHCHECK_URL")]
+    healthcheck_url: Option<String>,
+
     /// Healthchecks ping URL (e.g. http://127.0.0.1:8000/ping/<uuid>).
     /// When set, the job loop sends a GET on every iteration. A wedged loop
     /// stops pinging and triggers an alert after the healthchecks grace period.
@@ -1035,6 +1047,7 @@ struct CodaJobHandler {
     queue: JobQueue,
     mb: MbReplica,
     beets: BeetsLibrary,
+    backup_config: Option<coda_core::backup::BackupConfig>,
 }
 
 impl JobHandler for CodaJobHandler {
@@ -1042,10 +1055,21 @@ impl JobHandler for CodaJobHandler {
         let queue = self.queue.clone();
         let mb = self.mb.clone();
         let beets = self.beets.clone();
+        let backup_config = self.backup_config.clone();
         Box::pin(async move {
             match job.kind.as_str() {
                 "prune_attempts" => prune_attempts(&queue).await,
                 "purge_sessions" => purge_sessions(&queue).await,
+                "backup" => {
+                    let Some(config) = backup_config else {
+                        anyhow::bail!("backup job scheduled but CODA_BACKUP_DIR not set");
+                    };
+                    coda_core::backup::run_backup(queue.store().pool(), &config).await?;
+                    let next = chrono::Utc::now() + chrono::Duration::try_hours(24).unwrap();
+                    let next_str = next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    queue.enqueue_at("backup", "{}", &next_str).await?;
+                    Ok(())
+                }
                 _ => discovery::handle_job(&queue, &mb, &beets, job).await,
             }
         })
@@ -1188,6 +1212,11 @@ async fn main() -> Result<()> {
 
     let jobs = JobQueue::new(store.clone());
     let event_tx = jobs.event_sender();
+    let backup_config = args.backup_dir.map(|dir| coda_core::backup::BackupConfig {
+        dir,
+        retention_days: args.backup_retention_days,
+        healthcheck_url: args.healthcheck_url,
+    });
 
     ensure_purge_scheduled(&jobs).await?;
 
@@ -1196,6 +1225,30 @@ async fn main() -> Result<()> {
     discovery::seed_discovery_jobs(&jobs)
         .await
         .context("seeding discovery jobs")?;
+
+    // Schedule the first snapshot for the next 02:00 UTC when backups are configured.
+    if let Some(config) = &backup_config {
+        let has_pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM job WHERE kind = 'backup' AND status IN ('pending','running')",
+        )
+        .fetch_one(store.pool())
+        .await?;
+        if has_pending == 0 {
+            let now = chrono::Utc::now();
+            let mut next = now
+                .date_naive()
+                .and_hms_opt(2, 0, 0)
+                .unwrap()
+                .and_local_timezone(chrono::Utc)
+                .unwrap();
+            if next <= now {
+                next += chrono::Duration::try_days(1).unwrap();
+            }
+            let next_str = next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            jobs.enqueue_at("backup", "{}", &next_str).await?;
+            tracing::info!(dir = %config.dir.display(), next = %next_str, "scheduled nightly backup");
+        }
+    }
 
     // Enqueue the first prune at startup, unless one is already pending or
     // running (e.g. after a restart while the job was in flight).
@@ -1207,6 +1260,7 @@ async fn main() -> Result<()> {
         queue: jobs.clone(),
         mb: mb.clone(),
         beets: beets.clone(),
+        backup_config,
     };
     let runner = JobRunner::new(
         jobs,
