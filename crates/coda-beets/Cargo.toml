@@ -21,3 +21,5 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # library test self-fixtures via raw SQL so its assertions exercise a different
 # code path from the API under test.
 sqlx.workspace = true
+proptest.workspace = true
+unicode-normalization.workspace = true

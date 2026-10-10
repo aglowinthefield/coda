@@ -89,6 +89,11 @@ If Caddy is not yet configured, the fallback is direct Tailscale access: on moch
 
 This exposes `https://<mochi-tailscale-hostname>:8770` to the tailnet without any proxy config.
 
+For temporary development on a trusted tailnet, `--no-auth` disables the session check. Keep the
+server bound to loopback so Tailscale Serve remains the only remote path:
+
+    cargo run -p coda-server -- --no-auth --bind 127.0.0.1:8770
+
 ## Building the release binary
 
 After a code change, build and restart:
