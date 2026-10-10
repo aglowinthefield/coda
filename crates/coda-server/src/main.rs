@@ -16,6 +16,8 @@
 
 mod hydrator;
 
+mod discovery;
+
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -37,7 +39,9 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
-use coda_core::job::{JobEvent, JobQueue, JobRunner, JobRunnerConfig};
+use coda_core::job::{
+    HandlerFuture, Job, JobEvent, JobHandler, JobQueue, JobRunner, JobRunnerConfig,
+};
 use coda_core::{Store, WantedSource, WatchKind};
 use coda_mb::MbReplica;
 use hydrator::MbHydrator;
@@ -1023,6 +1027,64 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
 
 // ----------------------------------------------------------------------- run
 
+/// Job handler that routes `discover_watch` jobs to the discovery module.
+///
+/// Clone is cheap: all three inner types are reference-counted.
+#[derive(Clone)]
+struct CodaJobHandler {
+    queue: JobQueue,
+    mb: MbReplica,
+    beets: BeetsLibrary,
+}
+
+impl JobHandler for CodaJobHandler {
+    fn handle(&self, job: Job) -> HandlerFuture {
+        let queue = self.queue.clone();
+        let mb = self.mb.clone();
+        let beets = self.beets.clone();
+        Box::pin(async move {
+            match job.kind.as_str() {
+                "prune_attempts" => prune_attempts(&queue).await,
+                "purge_sessions" => purge_sessions(&queue).await,
+                _ => discovery::handle_job(&queue, &mb, &beets, job).await,
+            }
+        })
+    }
+}
+
+/// Apply the attempt retention rule, then schedule the next run in 24 hours.
+async fn prune_attempts(queue: &JobQueue) -> Result<()> {
+    let store = queue.store();
+    let deleted = store.prune_old_attempts().await?;
+    tracing::info!(deleted, "pruned stale attempt rows");
+    let next: String =
+        sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+24 hours')")
+            .fetch_one(store.pool())
+            .await?;
+    queue.enqueue_at("prune_attempts", "{}", &next).await?;
+    Ok(())
+}
+
+/// Remove expired sessions and schedule the next daily purge.
+async fn purge_sessions(queue: &JobQueue) -> Result<()> {
+    let store = queue.store();
+    let deleted = sqlx::query_scalar::<_, i64>(
+        "DELETE FROM session
+          WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          RETURNING 1",
+    )
+    .fetch_all(store.pool())
+    .await?
+    .len();
+    tracing::info!(deleted, "purged expired sessions");
+
+    let next: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 day')")
+        .fetch_one(store.pool())
+        .await?;
+    queue.enqueue_at("purge_sessions", "{}", &next).await?;
+    Ok(())
+}
+
 /// Store a password hash on first run. Refuses to invent a default: a
 /// self-hosted tool with a known default password is a published tool.
 async fn ensure_password(store: &Store, supplied: Option<&str>) -> Result<()> {
@@ -1117,75 +1179,47 @@ async fn main() -> Result<()> {
         ensure_password(&store, args.password.as_deref()).await?;
     }
 
-    let jobs = JobQueue::new(store.clone());
-    let event_tx = jobs.event_sender();
-    ensure_purge_scheduled(&jobs).await?;
-
-    let jobs_for_handler = jobs.clone();
-    let store_for_handler = store.clone();
-    let runner = JobRunner::new(
-        jobs.clone(),
-        move |job: coda_core::job::Job| {
-            let jobs = jobs_for_handler.clone();
-            let store = store_for_handler.clone();
-            async move {
-                match job.kind.as_str() {
-                    "prune_attempts" => {
-                        let deleted = store.prune_old_attempts().await?;
-                        tracing::info!(deleted, "pruned stale attempt rows");
-                        let next: String = sqlx::query_scalar(
-                            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+24 hours')",
-                        )
-                        .fetch_one(store.pool())
-                        .await?;
-                        jobs.enqueue_at("prune_attempts", "{}", &next).await?;
-                        Ok(())
-                    }
-                    "purge_sessions" => {
-                        let deleted = sqlx::query_scalar::<_, i64>(
-                            "DELETE FROM session
-                              WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                              RETURNING 1",
-                        )
-                        .fetch_all(store.pool())
-                        .await?
-                        .len();
-                        tracing::info!(deleted, "purged expired sessions");
-
-                        // Schedule the next purge 24 hours from now.
-                        let next: String = sqlx::query_scalar(
-                            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 day')",
-                        )
-                        .fetch_one(store.pool())
-                        .await?;
-                        jobs.enqueue_at("purge_sessions", "{}", &next).await?;
-                        Ok(())
-                    }
-                    other => anyhow::bail!("no handler registered for job kind {:?}", other),
-                }
-            }
-        },
-        JobRunnerConfig {
-            healthcheck_url: args.hc_ping_url,
-            ..JobRunnerConfig::default()
-        },
-    );
-    // Enqueue the first prune at startup, unless one is already pending or
-    // running (e.g. after a restart while the job was in flight).
-    if !jobs.has_pending_or_running("prune_attempts").await? {
-        jobs.enqueue("prune_attempts", "{}").await?;
-    }
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let runner_task = tokio::spawn(runner.run(shutdown_rx));
-
     let mb = MbReplica::connect(&mb_url)
         .await
         .context("connecting to the MusicBrainz replica")?;
     let beets = BeetsLibrary::open(&beets_db)
         .await
         .context("opening the beets library")?;
-    let hydrator = MbHydrator::new(mb, beets);
 
+    let jobs = JobQueue::new(store.clone());
+    let event_tx = jobs.event_sender();
+
+    ensure_purge_scheduled(&jobs).await?;
+
+    // Before starting the runner: ensure every enabled watch has a pending job
+    // so a server restart never silently drops scheduled work.
+    discovery::seed_discovery_jobs(&jobs)
+        .await
+        .context("seeding discovery jobs")?;
+
+    // Enqueue the first prune at startup, unless one is already pending or
+    // running (e.g. after a restart while the job was in flight).
+    if !jobs.has_pending_or_running("prune_attempts").await? {
+        jobs.enqueue("prune_attempts", "{}").await?;
+    }
+
+    let handler = CodaJobHandler {
+        queue: jobs.clone(),
+        mb: mb.clone(),
+        beets: beets.clone(),
+    };
+    let runner = JobRunner::new(
+        jobs,
+        handler,
+        JobRunnerConfig {
+            healthcheck_url: args.hc_ping_url,
+            ..JobRunnerConfig::default()
+        },
+    );
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let runner_task = tokio::spawn(runner.run(shutdown_rx));
+
+    let hydrator = MbHydrator::new(mb, beets);
     let state: Shared = Arc::new(AppState {
         store,
         hydrator,

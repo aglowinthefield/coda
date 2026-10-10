@@ -42,6 +42,8 @@ pub enum Error {
     Sqlx(#[from] sqlx::Error),
 }
 
+/// Clone is cheap: `SqlitePool` is internally reference-counted.
+#[derive(Clone)]
 pub struct BeetsLibrary {
     pool: SqlitePool,
 }
