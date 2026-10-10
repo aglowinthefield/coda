@@ -141,6 +141,16 @@ impl MbReplica {
         Ok(Self { pool })
     }
 
+    /// Verify connectivity and return the round-trip latency.
+    ///
+    /// Job handlers call this before doing work so a replica outage is
+    /// recorded as a transient error rather than a data-not-found result.
+    pub async fn ping(&self) -> Result<std::time::Duration, Error> {
+        let start = std::time::Instant::now();
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(start.elapsed())
+    }
+
     /// Release groups issued by a label. Replaces `MusicBrainzLabel`.
     pub async fn label_release_groups(
         &self,

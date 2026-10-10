@@ -89,6 +89,10 @@ struct Args {
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
 
+    /// Disable session authentication. Use only on a trusted network.
+    #[arg(long)]
+    no_auth: bool,
+
     /// Healthchecks ping URL (e.g. http://127.0.0.1:8000/ping/<uuid>).
     /// When set, the job loop sends a GET on every iteration. A wedged loop
     /// stops pinging and triggers an alert after the healthchecks grace period.
@@ -143,7 +147,6 @@ internal_error_from!(
     coda_core::Error,
     coda_mb::Error,
     coda_beets::Error,
-    hydrator::Error,
 );
 
 type ApiResult<T> = std::result::Result<T, ApiError>;
@@ -331,25 +334,84 @@ struct AddWantedOut {
 }
 
 /// Health check response.
+/// Per-dependency health status.
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum DepStatus {
+    Ok,
+    Down,
+    NotConfigured,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct DepHealth {
+    status: DepStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl DepHealth {
+    fn from_ping<E: std::fmt::Display>(result: Result<std::time::Duration, E>) -> Self {
+        match result {
+            Ok(latency) => Self {
+                status: DepStatus::Ok,
+                latency_ms: Some(latency.as_millis() as u64),
+                error: None,
+            },
+            Err(e) => Self {
+                status: DepStatus::Down,
+                latency_ms: None,
+                error: Some(e.to_string()),
+            },
+        }
+    }
+
+    fn not_configured() -> Self {
+        Self {
+            status: DepStatus::NotConfigured,
+            latency_ms: None,
+            error: None,
+        }
+    }
+}
+
 #[derive(Serialize, utoipa::ToSchema)]
 struct HealthOut {
-    status: String,
+    mb: DepHealth,
+    beets: DepHealth,
+    /// slskd connectivity -- reported once the URL is configured (M4).
+    slskd: DepHealth,
+    /// betanin connectivity -- reported once the URL is configured (M4).
+    betanin: DepHealth,
 }
 
 // --------------------------------------------------------------------- handlers
 
-/// Health check. Always returns 200.
+/// Report the health of each dependency independently. Always returns 200.
+///
+/// Unauthenticated so monitoring tools can check it. slskd and betanin are
+/// not yet wired in (M4) and always return `not_configured`.
+///
+/// Invariant: the status here is what job handlers must check before acting.
+/// A dependency being `down` is a signal to back off and retry, never to
+/// record `no_results` or move a wanted item to `unavailable`.
 #[utoipa::path(
     get,
     path = "/api/health",
     responses(
-        (status = 200, description = "Service is up", body = HealthOut)
+        (status = 200, description = "Per-dependency status", body = HealthOut)
     ),
     tag = "health"
 )]
-async fn health() -> impl IntoResponse {
+async fn health(State(state): State<Shared>) -> impl IntoResponse {
+    let (mb, beets) = state.hydrator.ping().await;
     Json(HealthOut {
-        status: "ok".into(),
+        mb: DepHealth::from_ping(mb),
+        beets: DepHealth::from_ping(beets),
+        slskd: DepHealth::not_configured(),
+        betanin: DepHealth::not_configured(),
     })
 }
 
@@ -505,7 +567,7 @@ async fn list_wanted(
         .iter()
         .filter_map(|i| Uuid::parse_str(&i.rg_mbid).ok())
         .collect();
-    let hydrated = state.hydrator.hydrate_page(&mbids).await?;
+    let hydrated = state.hydrator.hydrate_page(&mbids).await;
 
     Ok(Json(
         items
@@ -562,7 +624,16 @@ async fn add_wanted(
         ));
     };
 
-    if state.hydrator.owns(&mbid, &[]).await?.is_some() {
+    // If beets is down, skip the ownership check and add the item. A false
+    // "not owned" is safer than refusing to queue music the user wants.
+    let is_owned = match state.hydrator.owns(&mbid, &[]).await {
+        Ok(result) => result.is_some(),
+        Err(e) => {
+            tracing::warn!(error = %e, "beets library unavailable; ownership check skipped for add_wanted");
+            false
+        }
+    };
+    if is_owned {
         return Ok((
             StatusCode::OK,
             Json(AddWantedOut {
@@ -680,17 +751,19 @@ async fn serve_ui(uri: axum::http::Uri) -> Response {
 /// both layers automatically. Adding a route outside `protected` and outside
 /// the explicit exempt list (`/api/health`, `/api/login`) is a security bug
 /// caught by `unauthenticated_requests_to_protected_routes_return_401`.
-pub(crate) fn build_app(state: Shared) -> Router {
-    let protected = Router::new()
+pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
+    let mut protected = Router::new()
         .route("/api/watches", get(list_watches))
-        .route("/api/wanted", get(list_wanted).post(add_wanted))
+        .route("/api/wanted", get(list_wanted).post(add_wanted));
+    if auth_enabled {
         // require_csrf is inner: runs only when require_session passes.
-        .route_layer(axum::middleware::from_fn(require_csrf))
+        protected = protected.route_layer(axum::middleware::from_fn(require_csrf));
         // require_session is outer: runs first on every request.
-        .route_layer(axum::middleware::from_fn_with_state(
+        protected = protected.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_session,
         ));
+    }
 
     Router::new()
         .route("/api/health", get(health))
@@ -789,9 +862,14 @@ async fn main() -> Result<()> {
     let beets_db = args
         .beets_db
         .context("CODA_BEETS_DB is required (use --dump-openapi to skip)")?;
+    let no_auth = args.no_auth;
 
     let store = Store::open(&args.db).await.context("opening coda.db")?;
-    ensure_password(&store, args.password.as_deref()).await?;
+    if no_auth {
+        tracing::warn!("session authentication disabled by --no-auth");
+    } else {
+        ensure_password(&store, args.password.as_deref()).await?;
+    }
 
     let jobs = JobQueue::new(store.clone());
     ensure_purge_scheduled(&jobs).await?;
@@ -867,7 +945,7 @@ async fn main() -> Result<()> {
         throttle: Arc::new(Mutex::new(HashMap::new())),
     });
 
-    let app = build_app(state);
+    let app = build_app(state, !args.no_auth);
 
     let listener = tokio::net::TcpListener::bind(args.bind).await?;
     tracing::info!("listening on http://{}", args.bind);
@@ -923,7 +1001,7 @@ mod tests {
     ///   POST /api/login    -- the credential exchange itself
     #[tokio::test]
     async fn unauthenticated_requests_to_protected_routes_return_401() {
-        let app = build_app(test_state().await);
+        let app = build_app(test_state().await, true);
 
         let cases = [
             ("GET", "/api/watches"),
@@ -950,7 +1028,7 @@ mod tests {
     /// GET /api/health must be reachable without any authentication.
     #[tokio::test]
     async fn health_route_is_publicly_accessible() {
-        let app = build_app(test_state().await);
+        let app = build_app(test_state().await, true);
 
         let req = Request::builder()
             .uri("/api/health")
@@ -982,7 +1060,7 @@ mod tests {
         .await
         .unwrap();
 
-        let app = build_app(state);
+        let app = build_app(state, true);
 
         // POST with session but no Origin: expect 403 (CSRF rejection).
         let req = Request::builder()
@@ -1018,7 +1096,7 @@ mod tests {
         .await
         .unwrap();
 
-        let app = build_app(state);
+        let app = build_app(state, true);
 
         let req = Request::builder()
             .method("POST")
@@ -1055,7 +1133,7 @@ mod tests {
         .await
         .unwrap();
 
-        let app = build_app(state);
+        let app = build_app(state, true);
 
         let req = Request::builder()
             .method("POST")
