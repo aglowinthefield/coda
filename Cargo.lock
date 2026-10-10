@@ -441,7 +441,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
- "thiserror",
  "tokio",
  "tower-http 0.7.1",
  "tracing",
