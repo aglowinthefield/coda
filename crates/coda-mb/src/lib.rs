@@ -23,6 +23,7 @@
 //! is 1=Album 2=Single 3=EP 11=Other 12=Broadcast, while the fork's enum is
 //! 0=Album 1=EP 2=Single 3=Broadcast 4=Other).
 
+use chrono::NaiveDate;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use uuid::Uuid;
 
@@ -301,6 +302,56 @@ impl MbReplica {
         .await?;
         Ok(rows.into_iter().map(|(g,)| g.to_string()).collect())
     }
+
+    /// Read the active MusicBrainz dump snapshot date from the schema name.
+    ///
+    /// The replica is loaded into a versioned schema (`mb_20260912`) and made
+    /// active via `search_path`. This queries `current_schemas(true)` to find
+    /// the live `mb_*` schema, parses the date from its name, and returns the
+    /// age in days. If no `mb_*` schema is on the search path, the replica is
+    /// either not loaded or switched to a non-versioned schema -- both errors.
+    pub async fn snapshot_info(&self) -> Result<SnapshotInfo, Error> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT schema FROM unnest(current_schemas(true)) AS schema \
+             WHERE schema LIKE 'mb_%' LIMIT 1",
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+
+        let Some((schema_name,)) = row else {
+            return Err(sqlx::Error::RowNotFound.into());
+        };
+
+        // Parse `mb_YYYYMMDD` -> NaiveDate.
+        let date_part = schema_name
+            .strip_prefix("mb_")
+            .ok_or_else(|| sqlx::Error::RowNotFound)?;
+        let snapshot_date = NaiveDate::parse_from_str(date_part, "%Y%m%d").map_err(|e| {
+            sqlx::Error::ColumnDecode {
+                index: "schema_name".into(),
+                source: Box::new(e),
+            }
+        })?;
+
+        let age_days = chrono::Local::now()
+            .date_naive()
+            .signed_duration_since(snapshot_date)
+            .num_days();
+
+        Ok(SnapshotInfo {
+            schema_name,
+            snapshot_date,
+            age_days,
+        })
+    }
+}
+
+/// What the MusicBrainz replica reports about its own freshness.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotInfo {
+    pub schema_name: String,
+    pub snapshot_date: NaiveDate,
+    pub age_days: i64,
 }
 
 // `first_year` is selected as NULL here and filled in by a second, batched

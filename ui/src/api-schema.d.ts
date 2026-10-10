@@ -86,6 +86,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/replica": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Return the MusicBrainz replica's snapshot date and freshness.
+         * @description `stale` is true when the snapshot is older than 45 days (monthly import
+         *     plus two weeks of buffer). The UI shows a warning when this is true.
+         */
+        get: operations["get_replica"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/wanted": {
         parameters: {
             query?: never;
@@ -211,6 +232,14 @@ export interface components {
         /** @description Successful login response. */
         LoginOk: {
             ok: boolean;
+        };
+        /** @description MusicBrainz replica snapshot freshness. */
+        ReplicaOut: {
+            /** Format: int64 */
+            age_days: number;
+            schema_name: string;
+            snapshot_date: string;
+            stale: boolean;
         };
         /** @description A wanted release group with MusicBrainz metadata hydrated at request time. */
         WantedOut: {
@@ -382,6 +411,33 @@ export interface operations {
             };
             /** @description No password configured */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_replica: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Replica snapshot age */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReplicaOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

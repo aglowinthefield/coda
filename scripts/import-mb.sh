@@ -7,6 +7,8 @@
 #   ./import-mb.sh                 # latest dump, auto schema name
 #   ./import-mb.sh --release 20260912-002318
 #   ./import-mb.sh --force-stage copy   # redo one stage and everything after
+#   ./import-mb.sh --switch            # import then flip search_path atomically
+#   ./import-mb.sh --switch --drop-old # ...and drop the previous schema
 #
 # Loads ONLY the 39 tables coda queries. See docs/adr/0001-yoink.md and the
 # plan for why the full 350GB musicbrainz-docker stack is not used.
@@ -27,11 +29,15 @@ MB_SERVER_REF=${MB_SERVER_REF:-master}
 
 RELEASE=""
 FORCE_STAGE=""
+SWITCH=0
+DROP_OLD=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --release)     RELEASE="$2"; shift 2 ;;
     --force-stage) FORCE_STAGE="$2"; shift 2 ;;
-    -h|--help)     sed -n '2,12p' "$0"; exit 0 ;;
+    --switch)      SWITCH=1; shift ;;
+    --drop-old)    DROP_OLD=1; shift ;;
+    -h|--help)     sed -n '2,14p' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -308,7 +314,34 @@ if stage_done finalize; then log "finalize: already done"; else
   mark_done finalize
 fi
 
-cat <<EOF
+# --------------------------------------------------------------- 8. switch
+if (( SWITCH )); then
+  log "switching search_path to $SCHEMA"
+  psql_ -c "ALTER ROLE $PGUSER SET search_path = $SCHEMA, public;"
+
+  if (( DROP_OLD )); then
+    OLD_SCHEMAS=$(psql_ -tAc "SELECT nspname FROM pg_namespace WHERE nspname LIKE 'mb_%' AND nspname <> '$SCHEMA' ORDER BY nspname;")
+    if [[ -n "$OLD_SCHEMAS" ]]; then
+      for old in $OLD_SCHEMAS; do
+        log "dropping old schema $old"
+        psql_ -c "DROP SCHEMA $old CASCADE;"
+      done
+    fi
+  fi
+
+  cat <<EOF
+
+$SCHEMA is now LIVE.
+
+search_path switched: ALTER ROLE $PGUSER SET search_path = $SCHEMA, public;
+EOF
+  if (( DROP_OLD )); then
+    echo "Old schemas dropped."
+  else
+    echo "Keep the previous schema until you are confident, then:  DROP SCHEMA <old> CASCADE;"
+  fi
+else
+  cat <<EOF
 
 $SCHEMA is loaded but NOT yet live.
 
@@ -319,3 +352,4 @@ Point coda at it (atomic; rollback is the same statement with the old schema):
 The app never names a schema, so this is the only switch. Keep the previous
 schema until you are confident, then:  DROP SCHEMA <old> CASCADE;
 EOF
+fi
