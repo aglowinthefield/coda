@@ -16,6 +16,7 @@ use sqlx::{Row, SqlitePool};
 pub mod clock;
 pub mod disk_space;
 pub mod job;
+pub mod path;
 pub mod pipeline;
 
 use clock::{Clock, SystemClock, to_iso};
