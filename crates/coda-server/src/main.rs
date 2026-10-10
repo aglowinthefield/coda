@@ -31,16 +31,20 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
-use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
+use coda_core::job::{JobEvent, JobQueue, JobRunner, JobRunnerConfig};
 use coda_core::{Store, WantedSource, WatchKind};
 use coda_mb::MbReplica;
 use hydrator::MbHydrator;
 use serde::{Deserialize, Serialize};
+use std::convert::Infallible;
+use tokio_stream::StreamExt as _;
+use tokio_stream::wrappers::BroadcastStream;
 use utoipa::OpenApi;
 use uuid::Uuid;
 
@@ -149,6 +153,9 @@ struct AppState {
     /// `beets` here rather than as named fields would let handlers bypass the
     /// batch pattern; the hydrator prevents that.
     hydrator: MbHydrator,
+    /// Broadcast sender for SSE subscribers. Each `GET /api/events` call
+    /// calls `.subscribe()` to get its own receiver.
+    event_tx: tokio::sync::broadcast::Sender<JobEvent>,
     /// slskd API key. Wired to the HTTP client in M4.
     #[expect(dead_code, reason = "used by the slskd client in M4")]
     slskd_api_key: Option<ApiKey>,
@@ -804,6 +811,28 @@ async fn add_wanted(
     ))
 }
 
+/// Stream job state-change events as Server-Sent Events.
+///
+/// Each `event:` field names the transition ("job.queued", "job.started",
+/// "job.completed", "job.failed"). `data:` is JSON with `id`, `job_kind`,
+/// and any fields relevant to the event kind. A 15-second keepalive comment
+/// fires between events so proxies and browsers do not close idle connections.
+///
+/// Events are best-effort: a subscriber that falls more than 256 messages
+/// behind receives a `Lagged` error and those messages are dropped rather than
+/// buffered. At M2 job throughput this is impossible in practice.
+async fn stream_events(State(state): State<Shared>) -> impl IntoResponse {
+    let rx = state.event_tx.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(|result| {
+        let event = result.ok()?; // Lagged — skip
+        let data = serde_json::to_string(&event).ok()?;
+        Some(Ok::<_, Infallible>(
+            Event::default().event(event.event_kind.as_str()).data(data),
+        ))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
 // ---------------------------------------------------------- acquisition routes
 
 /// Whether acquisition is paused.
@@ -971,7 +1000,8 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
         .route(
             "/api/acquisition/pause",
             post(pause_acquisition).delete(resume_acquisition),
-        );
+        )
+        .route("/api/events", get(stream_events));
     if auth_enabled {
         // require_csrf is inner: runs only when require_session passes.
         protected = protected.route_layer(axum::middleware::from_fn(require_csrf));
@@ -1088,6 +1118,7 @@ async fn main() -> Result<()> {
     }
 
     let jobs = JobQueue::new(store.clone());
+    let event_tx = jobs.event_sender();
     ensure_purge_scheduled(&jobs).await?;
 
     let jobs_for_handler = jobs.clone();
@@ -1158,6 +1189,7 @@ async fn main() -> Result<()> {
     let state: Shared = Arc::new(AppState {
         store,
         hydrator,
+        event_tx,
         slskd_api_key: args.slskd_api_key,
         betanin_api_key: args.betanin_api_key,
         throttle: Arc::new(Mutex::new(HashMap::new())),
@@ -1197,12 +1229,14 @@ mod tests {
         let store = coda_core::Store::open(dir.join("coda.db"))
             .await
             .expect("open test store");
+        let event_tx = JobQueue::new(store.clone()).event_sender();
         Arc::new(AppState {
             store,
             hydrator: MbHydrator::new(
                 coda_mb::MbReplica::for_testing(),
                 coda_beets::BeetsLibrary::for_testing().await,
             ),
+            event_tx,
             slskd_api_key: None,
             betanin_api_key: None,
             throttle: Arc::new(Mutex::new(HashMap::new())),
@@ -1233,6 +1267,7 @@ mod tests {
             ("GET", "/api/acquisition"),
             ("POST", "/api/acquisition/pause"),
             ("DELETE", "/api/acquisition/pause"),
+            ("GET", "/api/events"),
         ];
 
         for (method, path) in cases {

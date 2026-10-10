@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use sqlx::Row;
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::{MissedTickBehavior, interval};
 use uuid::Uuid;
 
@@ -18,6 +18,46 @@ pub struct Job {
     pub payload: String,
     /// The attempt number currently executing, starting at one.
     pub attempts: u32,
+}
+
+/// The kind of SSE event emitted when a job changes state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobEventKind {
+    Queued,
+    Started,
+    Completed,
+    Failed,
+}
+
+impl JobEventKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "job.queued",
+            Self::Started => "job.started",
+            Self::Completed => "job.completed",
+            Self::Failed => "job.failed",
+        }
+    }
+}
+
+/// Broadcast to SSE subscribers on every job state transition.
+///
+/// `event_kind` is the SSE `event:` field and is not part of the JSON payload
+/// so subscribers can distinguish event types without parsing the data.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct JobEvent {
+    #[serde(skip)]
+    pub event_kind: JobEventKind,
+    pub id: i64,
+    /// The job kind, e.g. "discover".
+    pub job_kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// `true` when a failure exhausts the retry budget.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_terminal: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -126,18 +166,35 @@ where
 pub struct JobQueue {
     store: Store,
     notify: Arc<Notify>,
+    /// Job state-change events for SSE subscribers.
+    ///
+    /// `send` returns `Err` when there are no receivers, which is fine — it
+    /// means nobody is watching right now and the event is intentionally lost.
+    events: broadcast::Sender<JobEvent>,
 }
 
 impl JobQueue {
     pub fn new(store: Store) -> Self {
+        let (events, _) = broadcast::channel(256);
         Self {
             store,
             notify: Arc::new(Notify::new()),
+            events,
         }
     }
 
     pub fn store(&self) -> &Store {
         &self.store
+    }
+
+    /// Clone the sender so the SSE endpoint can subscribe to job events.
+    pub fn event_sender(&self) -> broadcast::Sender<JobEvent> {
+        self.events.clone()
+    }
+
+    fn emit(&self, event: JobEvent) {
+        // Err means no active receivers — intentionally ignored.
+        let _ = self.events.send(event);
     }
 
     /// Enqueue a job at an ISO-8601 UTC timestamp.
@@ -160,6 +217,14 @@ impl JobQueue {
         .fetch_one(self.store.pool())
         .await?;
         let id = row.get(0);
+        self.emit(JobEvent {
+            event_kind: JobEventKind::Queued,
+            id,
+            job_kind: kind.to_owned(),
+            attempt: None,
+            error: None,
+            is_terminal: None,
+        });
         self.notify.notify_one();
         Ok(id)
     }
@@ -217,7 +282,7 @@ impl JobQueue {
         .fetch_optional(self.store.pool())
         .await?;
 
-        Ok(row.map(|row| ClaimedJob {
+        let claimed = row.map(|row| ClaimedJob {
             job: Job {
                 id: row.get("id"),
                 kind: row.get("kind"),
@@ -225,7 +290,18 @@ impl JobQueue {
                 attempts: row.get::<i64, _>("attempts") as u32,
             },
             token,
-        }))
+        });
+        if let Some(ref c) = claimed {
+            self.emit(JobEvent {
+                event_kind: JobEventKind::Started,
+                id: c.job.id,
+                job_kind: c.job.kind.clone(),
+                attempt: Some(c.job.attempts),
+                error: None,
+                is_terminal: None,
+            });
+        }
+        Ok(claimed)
     }
 
     async fn renew(&self, claim: &ClaimedJob) -> Result<bool, Error> {
@@ -253,6 +329,16 @@ impl JobQueue {
         .bind(&claim.token)
         .execute(self.store.pool())
         .await?;
+        if result.rows_affected() == 1 {
+            self.emit(JobEvent {
+                event_kind: JobEventKind::Completed,
+                id: claim.job.id,
+                job_kind: claim.job.kind.clone(),
+                attempt: Some(claim.job.attempts),
+                error: None,
+                is_terminal: None,
+            });
+        }
         Ok(result.rows_affected() == 1)
     }
 
@@ -289,6 +375,16 @@ impl JobQueue {
         .bind(message)
         .execute(self.store.pool())
         .await?;
+        if result.rows_affected() == 1 {
+            self.emit(JobEvent {
+                event_kind: JobEventKind::Failed,
+                id: claim.job.id,
+                job_kind: claim.job.kind.clone(),
+                attempt: Some(claim.job.attempts),
+                error: Some(message.to_owned()),
+                is_terminal: Some(terminal),
+            });
+        }
         Ok(result.rows_affected() == 1)
     }
 }
@@ -732,6 +828,41 @@ mod tests {
         assert!(queue.complete(&current).await.unwrap());
         assert_eq!(status(&queue, id).await.0, "done");
         assert_eq!(status(&queue, id).await.1, 2);
+    }
+
+    #[tokio::test]
+    async fn enqueue_emits_queued_event() {
+        let queue = queue().await;
+        let mut rx = queue.event_sender().subscribe();
+        let id = queue.enqueue("discover", "{}").await.unwrap();
+
+        let event = tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .expect("timed out waiting for event")
+            .expect("channel closed");
+        assert_eq!(event.id, id);
+        assert_eq!(event.event_kind, JobEventKind::Queued);
+        assert_eq!(event.job_kind, "discover");
+        assert!(event.attempt.is_none());
+    }
+
+    #[tokio::test]
+    async fn claim_emits_started_event() {
+        let queue = queue().await;
+        let id = queue.enqueue("discover", "{}").await.unwrap();
+        let mut rx = queue.event_sender().subscribe();
+
+        queue.claim(Duration::from_secs(5)).await.unwrap();
+
+        // The Queued event fired before we subscribed; the Started event
+        // fires after, so it must arrive.
+        let event = tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .expect("timed out waiting for started event")
+            .expect("channel closed");
+        assert_eq!(event.id, id);
+        assert_eq!(event.event_kind, JobEventKind::Started);
+        assert_eq!(event.attempt, Some(1));
     }
 
     /// A handler that crashes the process every time must not be reclaimed
