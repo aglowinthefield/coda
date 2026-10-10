@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use secrecy::SecretString;
 // OsRng via argon2's own re-export, not the `rand` crate: argon2 0.5 bounds on
 // rand_core 0.6 while rand 0.9 ships rand_core 0.9, so the two OsRng types are
 // unrelated and do not satisfy each other's traits.
@@ -50,6 +51,36 @@ struct UiAssets;
 const SESSION_COOKIE: &str = "coda_session";
 const PASSWORD_HASH_KEY: &str = "auth.password_hash";
 const SESSION_TTL_DAYS: i64 = 30;
+
+/// An API key for an external service.
+///
+/// `Debug` and `Display` are intentionally absent or redacted so the value
+/// cannot be emitted through tracing events, `{:?}` formatting, or
+/// `serde::Serialize` (which `SecretString` does not implement by default).
+/// Use `.expose_secret()` from the `secrecy::ExposeSecret` trait only at the
+/// call site that constructs the HTTP request.
+#[derive(Clone)]
+struct ApiKey {
+    /// Exposed to callers in M4 via `secrecy::ExposeSecret`.
+    #[expect(dead_code, reason = "wired to HTTP clients in M4")]
+    secret: SecretString,
+}
+
+impl std::fmt::Debug for ApiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl std::str::FromStr for ApiKey {
+    type Err = std::convert::Infallible;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Ok(Self {
+            secret: SecretString::from(s),
+        })
+    }
+}
 
 // -------------------------------------------------------------- login throttle
 
@@ -89,6 +120,14 @@ struct Args {
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
 
+    /// API key for slskd. Never stored in coda.db.
+    #[arg(long, env = "CODA_SLSKD_API_KEY")]
+    slskd_api_key: Option<ApiKey>,
+
+    /// API key for betanin. Never stored in coda.db.
+    #[arg(long, env = "CODA_BETANIN_API_KEY")]
+    betanin_api_key: Option<ApiKey>,
+
     /// Disable session authentication. Use only on a trusted network.
     #[arg(long)]
     no_auth: bool,
@@ -110,6 +149,12 @@ struct AppState {
     /// `beets` here rather than as named fields would let handlers bypass the
     /// batch pattern; the hydrator prevents that.
     hydrator: MbHydrator,
+    /// slskd API key. Wired to the HTTP client in M4.
+    #[expect(dead_code, reason = "used by the slskd client in M4")]
+    slskd_api_key: Option<ApiKey>,
+    /// betanin API key. Wired to the hand-off call in M4.
+    #[expect(dead_code, reason = "used by the betanin hand-off in M4")]
+    betanin_api_key: Option<ApiKey>,
     throttle: LoginThrottle,
 }
 
@@ -942,6 +987,8 @@ async fn main() -> Result<()> {
     let state: Shared = Arc::new(AppState {
         store,
         hydrator,
+        slskd_api_key: args.slskd_api_key,
+        betanin_api_key: args.betanin_api_key,
         throttle: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -985,6 +1032,8 @@ mod tests {
                 coda_mb::MbReplica::for_testing(),
                 coda_beets::BeetsLibrary::for_testing().await,
             ),
+            slskd_api_key: None,
+            betanin_api_key: None,
             throttle: Arc::new(Mutex::new(HashMap::new())),
         })
     }
@@ -1161,6 +1210,101 @@ mod tests {
         assert_eq!(
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "text/html"
+        );
+    }
+
+    // ----------------------------------------------------------------- secrets
+
+    /// `ApiKey` debug output must never contain the key value.
+    ///
+    /// Tracing events formatted with `?field` use `Debug`, so this is the
+    /// primary log-leak surface.
+    #[test]
+    fn api_key_debug_is_redacted() {
+        let key: ApiKey = "super-secret-slskd-token".parse().unwrap();
+        let repr = format!("{key:?}");
+        assert!(
+            !repr.contains("super-secret-slskd-token"),
+            "key value leaked in Debug output: {repr}"
+        );
+        assert!(
+            repr.contains("redacted"),
+            "expected '[redacted]' marker, got: {repr}"
+        );
+    }
+
+    /// A struct that holds an `ApiKey` must not leak the key through its own
+    /// `Debug` formatting — covering the case where the whole `AppState` or a
+    /// request struct is traced.
+    #[test]
+    fn api_key_in_struct_debug_is_redacted() {
+        #[derive(Debug)]
+        #[allow(dead_code)]
+        struct Ctx {
+            key: ApiKey,
+            name: &'static str,
+        }
+        let ctx = Ctx {
+            key: "super-secret-betanin-token".parse().unwrap(),
+            name: "betanin",
+        };
+        let repr = format!("{ctx:?}");
+        assert!(
+            !repr.contains("super-secret-betanin-token"),
+            "key value leaked in struct Debug: {repr}"
+        );
+    }
+
+    /// A tracing event that includes an `ApiKey` field must not emit the key
+    /// value to the subscriber's output.
+    ///
+    /// This covers the `tracing::info!(key = ?key, ...)` pattern used when
+    /// initialising HTTP clients.
+    #[test]
+    fn api_key_not_emitted_to_tracing() {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+        use tracing_subscriber::fmt::MakeWriter;
+
+        let key_value = "SECRET_SHOULD_NOT_APPEAR";
+        let key: ApiKey = key_value.parse().unwrap();
+
+        // A shared buffer that captures every byte the subscriber writes.
+        struct BufWriter(Arc<Mutex<Vec<u8>>>);
+
+        impl io::Write for BufWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> MakeWriter<'a> for BufWriter {
+            type Writer = BufWriter;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                BufWriter(Arc::clone(&self.0))
+            }
+        }
+
+        let buf: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(BufWriter(Arc::clone(&buf)))
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(key = ?key, "would connect to slskd");
+        });
+
+        let buf_locked = buf.lock().unwrap();
+        let logged = String::from_utf8_lossy(&buf_locked);
+        assert!(
+            !logged.contains(key_value),
+            "key value appeared in tracing output: {logged}"
         );
     }
 
