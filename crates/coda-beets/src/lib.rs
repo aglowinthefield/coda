@@ -47,6 +47,18 @@ pub struct BeetsLibrary {
 }
 
 impl BeetsLibrary {
+    /// Test-only: returns a BeetsLibrary backed by an empty in-memory SQLite.
+    ///
+    /// Handlers that actually query it will fail on missing tables, which is the
+    /// right failure mode: this exists so auth-layer tests can build the real
+    /// router without a real beets file. Do not use in production code.
+    pub async fn for_testing() -> Self {
+        let pool = sqlx::sqlite::SqlitePool::connect(":memory:")
+            .await
+            .expect("in-memory SQLite must open");
+        Self { pool }
+    }
+
     /// Open `library.db` read-only. Fails if the file is missing rather than
     /// creating one -- an empty library would silently report "own nothing",
     /// which would flood the wanted list.
@@ -309,5 +321,57 @@ mod tests {
     fn nfkc_unifies_width_variants() {
         // Half- and full-width forms of the same name must collide.
         assert_eq!(norm_key("ＦＬＡＵ"), norm_key("FLAU"));
+    }
+}
+
+/// Property tests: these run with many randomly generated inputs and catch
+/// invariants that hand-picked examples cannot reliably cover.
+///
+/// The three properties together guard the core contract of Stage 3:
+/// `norm_key` is a comparison tool, never a transformation applied to paths.
+#[cfg(test)]
+mod prop_tests {
+    use super::norm_key;
+    use proptest::prelude::*;
+    use unicode_normalization::UnicodeNormalization;
+
+    proptest! {
+        /// Applying `norm_key` twice returns the same result as applying it
+        /// once. Idempotency is required because comparison is: if
+        /// `norm_key(a) == norm_key(b)`, then `norm_key(norm_key(a))` must
+        /// also equal `norm_key(b)`.
+        #[test]
+        fn norm_key_is_idempotent(s in "\\PC*") {
+            let once = norm_key(&s);
+            let twice = norm_key(&once);
+            prop_assert_eq!(once, twice);
+        }
+
+        /// NFC and NFD representations of the same text must compare equal.
+        /// macOS peers send NFD paths; Linux peers send NFC. Both must match
+        /// the same beets row when ownership is checked by name.
+        #[test]
+        fn norm_key_equates_nfc_and_nfd(s in "\\PC*") {
+            let nfc: String = s.nfc().collect();
+            let nfd: String = s.nfd().collect();
+            prop_assert_eq!(norm_key(&nfc), norm_key(&nfd));
+        }
+
+        /// A string composed entirely of CJK Unified Ideographs (U+4E00–U+9FFF)
+        /// must survive `norm_key` unchanged. These characters are not
+        /// decomposable under NFKD, carry no combining marks, and have no case.
+        /// This is why `norm_key` does not use `deunicode` or any ASCII-folding
+        /// transliterator: transliteration turns 深草彰 into "Shen Cao Zhang",
+        /// losing the identity of 6,463 artist directories.
+        #[test]
+        fn norm_key_preserves_basic_cjk(s in "[\\u{4E00}-\\u{9FFF}]+") {
+            let result = norm_key(&s);
+            prop_assert_eq!(
+                result.as_str(),
+                s.as_str(),
+                "basic CJK string {:?} was changed by norm_key",
+                s,
+            );
+        }
     }
 }

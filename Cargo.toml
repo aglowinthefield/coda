@@ -41,3 +41,6 @@ caseless = "0.2"
 # Secret-string wrapper: Debug and Display print [redacted], value is zeroised
 # on drop. MIT/Apache-2.0.
 secrecy = "0.10"
+
+# Property-based testing. Dev only -- never in production binaries.
+proptest = "1"
