@@ -11,6 +11,9 @@ use uuid::Uuid;
 use crate::types::{DirectoryListing, SlskdSearch};
 
 /// A minimal read-only client for the slskd API.
+///
+/// No `Debug`: it holds the API key.
+#[derive(Clone)]
 pub struct SlskdClient {
     client: Client,
     base_url: String,

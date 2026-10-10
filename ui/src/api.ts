@@ -14,6 +14,8 @@ export type WantedItem = components['schemas']['WantedOut']
 export type AddWantedOut = components['schemas']['AddWantedOut']
 export type AddWatchOut = components['schemas']['AddWatchOut']
 export type LoginOk = components['schemas']['LoginOk']
+export type DepHealth = components['schemas']['DepHealth']
+export type HealthOut = components['schemas']['HealthOut']
 
 // The spec only says `string` for the state field; the valid values are
 // defined by the domain model in docs/plan.md §Stage 2.
@@ -48,6 +50,8 @@ async function req<T>(
 }
 
 export const api = {
+  health: () => req<HealthOut>('/api/health'),
+
   login: (password: string) =>
     req<LoginOk>('/api/login', {
       method: 'POST',

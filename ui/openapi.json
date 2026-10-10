@@ -10,16 +10,103 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/acquisition": {
+      "get": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Report whether acquisition is currently paused.",
+        "operationId": "get_acquisition",
+        "responses": {
+          "200": {
+            "description": "Kill switch state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/acquisition/pause": {
+      "post": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Pause all acquisition: no write calls to slskd until resumed.",
+        "description": "This sets the `acquisition.paused` kill switch that `WriteGate::try_acquire`\nchecks on every enqueue attempt, and that search sweeps check via\n`WriteGate::is_paused` before submitting jobs.",
+        "operationId": "pause_acquisition",
+        "responses": {
+          "200": {
+            "description": "Paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Resume acquisition after a pause.",
+        "operationId": "resume_acquisition",
+        "responses": {
+          "200": {
+            "description": "Resumed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
           "health"
         ],
-        "summary": "Health check. Always returns 200.",
+        "summary": "Report the health of each dependency independently. Always returns 200.",
+        "description": "Unauthenticated so monitoring tools can check it. slskd and betanin are\nnot yet wired in (M4) and always return `not_configured`.\n\nInvariant: the status here is what job handlers must check before acting.\nA dependency being `down` is a signal to back off and retry, never to\nrecord `no_results` or move a wanted item to `unavailable`.",
         "operationId": "health",
         "responses": {
           "200": {
-            "description": "Service is up",
+            "description": "Per-dependency status",
             "content": {
               "application/json": {
                 "schema": {
@@ -286,6 +373,18 @@
   },
   "components": {
     "schemas": {
+      "AcquisitionOut": {
+        "type": "object",
+        "description": "Whether acquisition is paused.",
+        "required": [
+          "paused"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          }
+        }
+      },
       "AddWantedBody": {
         "type": "object",
         "description": "POST body for adding a release group to the wanted list.",
@@ -357,15 +456,62 @@
           }
         }
       },
-      "HealthOut": {
+      "DepHealth": {
         "type": "object",
-        "description": "Health check response.",
         "required": [
           "status"
         ],
         "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latency_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
           "status": {
-            "type": "string"
+            "$ref": "#/components/schemas/DepStatus"
+          }
+        }
+      },
+      "DepStatus": {
+        "type": "string",
+        "description": "Health check response.\nPer-dependency health status.",
+        "enum": [
+          "ok",
+          "down",
+          "not_configured"
+        ]
+      },
+      "HealthOut": {
+        "type": "object",
+        "required": [
+          "mb",
+          "beets",
+          "slskd",
+          "betanin"
+        ],
+        "properties": {
+          "beets": {
+            "$ref": "#/components/schemas/DepHealth"
+          },
+          "betanin": {
+            "$ref": "#/components/schemas/DepHealth",
+            "description": "betanin connectivity -- reported once the URL is configured (M4)."
+          },
+          "mb": {
+            "$ref": "#/components/schemas/DepHealth"
+          },
+          "slskd": {
+            "$ref": "#/components/schemas/DepHealth",
+            "description": "slskd connectivity -- reported once the URL is configured (M4)."
           }
         }
       },

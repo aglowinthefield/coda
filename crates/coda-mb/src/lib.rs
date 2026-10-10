@@ -122,11 +122,33 @@ pub struct MbReplica {
 }
 
 impl MbReplica {
+    /// Test-only: returns an MbReplica backed by a lazy pool that never connects.
+    ///
+    /// Safe as long as no handler actually executes a query. This exists so
+    /// auth-layer tests can build the real router without a live Postgres
+    /// instance. Do not use in production code.
+    pub fn for_testing() -> Self {
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgresql://localhost/coda_test")
+            .expect("URL parses for lazy pool");
+        Self { pool }
+    }
+
     /// The connection's `search_path` selects which import is live, so no query
     /// here ever names a schema. Switching imports is one `ALTER ROLE`.
     pub async fn connect(url: &str) -> Result<Self, Error> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
         Ok(Self { pool })
+    }
+
+    /// Verify connectivity and return the round-trip latency.
+    ///
+    /// Job handlers call this before doing work so a replica outage is
+    /// recorded as a transient error rather than a data-not-found result.
+    pub async fn ping(&self) -> Result<std::time::Duration, Error> {
+        let start = std::time::Instant::now();
+        sqlx::query("SELECT 1").execute(&self.pool).await?;
+        Ok(start.elapsed())
     }
 
     /// Release groups issued by a label. Replaces `MusicBrainzLabel`.
