@@ -10,6 +10,92 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/acquisition": {
+      "get": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Report whether acquisition is currently paused.",
+        "operationId": "get_acquisition",
+        "responses": {
+          "200": {
+            "description": "Kill switch state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/acquisition/pause": {
+      "post": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Pause all acquisition: no write calls to slskd until resumed.",
+        "description": "This sets the `acquisition.paused` kill switch that `WriteGate::try_acquire`\nchecks on every enqueue attempt, and that search sweeps check via\n`WriteGate::is_paused` before submitting jobs.",
+        "operationId": "pause_acquisition",
+        "responses": {
+          "200": {
+            "description": "Paused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Resume acquisition after a pause.",
+        "operationId": "resume_acquisition",
+        "responses": {
+          "200": {
+            "description": "Resumed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcquisitionOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
@@ -206,6 +292,18 @@
   },
   "components": {
     "schemas": {
+      "AcquisitionOut": {
+        "type": "object",
+        "description": "Whether acquisition is paused.",
+        "required": [
+          "paused"
+        ],
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          }
+        }
+      },
       "AddWantedBody": {
         "type": "object",
         "description": "POST body for adding a release group to the wanted list.",

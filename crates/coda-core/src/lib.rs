@@ -21,6 +21,13 @@ pub mod pipeline;
 
 use clock::{Clock, SystemClock, to_iso};
 
+/// The `setting` table key for the global acquisition kill switch.
+///
+/// When the stored value is `"true"`, `WriteGate::try_acquire` in `coda-slskd`
+/// refuses to issue any write call to slskd. Search sweeps also check this key
+/// via `WriteGate::is_paused` before submitting jobs.
+pub const ACQUISITION_PAUSED_KEY: &str = "acquisition.paused";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -866,6 +873,48 @@ impl Store {
             .collect())
     }
 
+    // --------------------------------------------------------------- settings
+
+    /// Read a value from the `setting` table. Returns `None` when absent.
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, Error> {
+        let val: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(val)
+    }
+
+    /// Write a value to the `setting` table, inserting or overwriting.
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Return `true` when `acquisition.paused` is set to `"true"`.
+    pub async fn is_acquisition_paused(&self) -> Result<bool, Error> {
+        Ok(self.get_setting(ACQUISITION_PAUSED_KEY).await?.as_deref() == Some("true"))
+    }
+
+    /// Set or clear the global acquisition kill switch.
+    ///
+    /// When `paused` is `true` the next `WriteGate::try_acquire` call will
+    /// refuse with a recorded reason. Search sweeps check `WriteGate::is_paused`
+    /// which reads the same row.
+    pub async fn set_acquisition_paused(&self, paused: bool) -> Result<(), Error> {
+        self.set_setting(
+            ACQUISITION_PAUSED_KEY,
+            if paused { "true" } else { "false" },
+        )
+        .await
+    }
+
     /// Full state history for one wanted item, newest first.
     pub async fn wanted_state_history(
         &self,
@@ -1474,6 +1523,38 @@ mod tests {
 
         stop_tx.send(true).unwrap();
         task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn setting_round_trips() {
+        let s = store().await;
+        assert_eq!(s.get_setting("some.key").await.unwrap(), None);
+        s.set_setting("some.key", "hello").await.unwrap();
+        assert_eq!(
+            s.get_setting("some.key").await.unwrap(),
+            Some("hello".into())
+        );
+        // Overwrite.
+        s.set_setting("some.key", "world").await.unwrap();
+        assert_eq!(
+            s.get_setting("some.key").await.unwrap(),
+            Some("world".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn acquisition_paused_defaults_to_false() {
+        let s = store().await;
+        assert!(!s.is_acquisition_paused().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn acquisition_paused_toggle() {
+        let s = store().await;
+        s.set_acquisition_paused(true).await.unwrap();
+        assert!(s.is_acquisition_paused().await.unwrap());
+        s.set_acquisition_paused(false).await.unwrap();
+        assert!(!s.is_acquisition_paused().await.unwrap());
     }
 
     /// Every state in the WantedState enum is reachable from at least one

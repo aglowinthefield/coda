@@ -713,6 +713,66 @@ async fn add_wanted(
     ))
 }
 
+// ---------------------------------------------------------- acquisition routes
+
+/// Whether acquisition is paused.
+#[derive(Serialize, utoipa::ToSchema)]
+struct AcquisitionOut {
+    paused: bool,
+}
+
+/// Report whether acquisition is currently paused.
+#[utoipa::path(
+    get,
+    path = "/api/acquisition",
+    responses(
+        (status = 200, description = "Kill switch state", body = AcquisitionOut),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn get_acquisition(State(state): State<Shared>) -> ApiResult<Json<AcquisitionOut>> {
+    let paused = state.store.is_acquisition_paused().await?;
+    Ok(Json(AcquisitionOut { paused }))
+}
+
+/// Pause all acquisition: no write calls to slskd until resumed.
+///
+/// This sets the `acquisition.paused` kill switch that `WriteGate::try_acquire`
+/// checks on every enqueue attempt, and that search sweeps check via
+/// `WriteGate::is_paused` before submitting jobs.
+#[utoipa::path(
+    post,
+    path = "/api/acquisition/pause",
+    responses(
+        (status = 200, description = "Paused", body = AcquisitionOut),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn pause_acquisition(State(state): State<Shared>) -> ApiResult<Json<AcquisitionOut>> {
+    state.store.set_acquisition_paused(true).await?;
+    Ok(Json(AcquisitionOut { paused: true }))
+}
+
+/// Resume acquisition after a pause.
+#[utoipa::path(
+    delete,
+    path = "/api/acquisition/pause",
+    responses(
+        (status = 200, description = "Resumed", body = AcquisitionOut),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn resume_acquisition(State(state): State<Shared>) -> ApiResult<Json<AcquisitionOut>> {
+    state.store.set_acquisition_paused(false).await?;
+    Ok(Json(AcquisitionOut { paused: false }))
+}
+
 // ---------------------------------------------------------------- OpenAPI spec
 
 /// Adds the cookieAuth security scheme to the generated spec. utoipa 5 does
@@ -734,7 +794,16 @@ impl utoipa::Modify for SecurityAddon {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(health, login, list_watches, list_wanted, add_wanted),
+    paths(
+        health,
+        login,
+        list_watches,
+        list_wanted,
+        add_wanted,
+        get_acquisition,
+        pause_acquisition,
+        resume_acquisition,
+    ),
     components(schemas(
         HealthOut,
         LoginBody,
@@ -743,6 +812,7 @@ impl utoipa::Modify for SecurityAddon {
         WantedOut,
         AddWantedBody,
         AddWantedOut,
+        AcquisitionOut,
     )),
     modifiers(&SecurityAddon),
     info(
@@ -753,8 +823,8 @@ impl utoipa::Modify for SecurityAddon {
 )]
 struct ApiDoc;
 
-/// Serve the OpenAPI spec as JSON. Public endpoint — no auth required: the
-/// spec describes the API shape, not any data.
+/// Serve the OpenAPI spec as JSON. `build_app` protects this route alongside
+/// the other API endpoints.
 async fn openapi_spec() -> impl IntoResponse {
     let spec = ApiDoc::openapi();
     Json(spec)
@@ -800,7 +870,12 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
     let mut protected = Router::new()
         .route("/api/openapi.json", get(openapi_spec))
         .route("/api/watches", get(list_watches))
-        .route("/api/wanted", get(list_wanted).post(add_wanted));
+        .route("/api/wanted", get(list_wanted).post(add_wanted))
+        .route("/api/acquisition", get(get_acquisition))
+        .route(
+            "/api/acquisition/pause",
+            post(pause_acquisition).delete(resume_acquisition),
+        );
     if auth_enabled {
         // require_csrf is inner: runs only when require_session passes.
         protected = protected.route_layer(axum::middleware::from_fn(require_csrf));
@@ -1057,6 +1132,9 @@ mod tests {
             ("GET", "/api/watches"),
             ("GET", "/api/wanted"),
             ("POST", "/api/wanted"),
+            ("GET", "/api/acquisition"),
+            ("POST", "/api/acquisition/pause"),
+            ("DELETE", "/api/acquisition/pause"),
         ];
 
         for (method, path) in cases {
