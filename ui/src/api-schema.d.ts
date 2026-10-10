@@ -119,8 +119,34 @@ export interface paths {
         /** List all watches. */
         get: operations["list_watches"];
         put?: never;
-        post?: never;
+        /**
+         * Add a watch for a label, artist, series, or release group.
+         * @description The MBID is validated against the MusicBrainz replica, which also supplies
+         *     the canonical name. Posting the same (kind, mbid) pair again is idempotent:
+         *     the name is refreshed and the existing watch id is returned.
+         */
+        post: operations["add_watch"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/watches/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a watch. Wanted items that came from this watch are not deleted;
+         *     their source_watch_id is set to NULL by the foreign key's ON DELETE SET NULL.
+         */
+        delete: operations["remove_watch"];
         options?: never;
         head?: never;
         patch?: never;
@@ -145,6 +171,18 @@ export interface components {
             artist: string;
             reason: string;
             title: string;
+        };
+        /** @description POST body for adding a watch. */
+        AddWatchBody: {
+            kind: string;
+            /** Format: uuid */
+            mbid: string;
+        };
+        /** @description The watch that was added or refreshed. */
+        AddWatchOut: {
+            /** Format: int64 */
+            id: number;
+            name: string;
         };
         DepHealth: {
             error?: string | null;
@@ -448,6 +486,86 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    add_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddWatchBody"];
+            };
+        };
+        responses: {
+            /** @description Watch added */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AddWatchOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description MBID not in the replica */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unknown watch kind */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    remove_watch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Watch id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Watch removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such watch */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

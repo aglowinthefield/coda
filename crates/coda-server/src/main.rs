@@ -29,15 +29,15 @@ use secrecy::SecretString;
 use argon2::Argon2;
 use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
-use axum::extract::{ConnectInfo, Extension, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use coda_beets::BeetsLibrary;
 use coda_core::job::{JobQueue, JobRunner, JobRunnerConfig};
-use coda_core::{Store, WantedSource};
+use coda_core::{Store, WantedSource, WatchKind};
 use coda_mb::MbReplica;
 use hydrator::MbHydrator;
 use serde::{Deserialize, Serialize};
@@ -588,6 +588,97 @@ async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOu
     ))
 }
 
+/// POST body for adding a watch.
+#[derive(Deserialize, utoipa::ToSchema)]
+struct AddWatchBody {
+    kind: String,
+    mbid: Uuid,
+}
+
+/// The watch that was added or refreshed.
+#[derive(Serialize, utoipa::ToSchema)]
+struct AddWatchOut {
+    id: i64,
+    name: String,
+}
+
+/// Add a watch for a label, artist, series, or release group.
+///
+/// The MBID is validated against the MusicBrainz replica, which also supplies
+/// the canonical name. Posting the same (kind, mbid) pair again is idempotent:
+/// the name is refreshed and the existing watch id is returned.
+#[utoipa::path(
+    post,
+    path = "/api/watches",
+    request_body = AddWatchBody,
+    responses(
+        (status = 201, description = "Watch added", body = AddWatchOut),
+        (status = 401, description = "Not signed in"),
+        (status = 404, description = "MBID not in the replica"),
+        (status = 422, description = "Unknown watch kind")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "watches"
+)]
+async fn add_watch(
+    State(state): State<Shared>,
+    Json(body): Json<AddWatchBody>,
+) -> ApiResult<impl IntoResponse> {
+    let kind = WatchKind::parse(&body.kind).ok_or_else(|| {
+        ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "unknown watch kind {:?}; expected label|series|artist|release_group",
+                body.kind
+            ),
+        )
+    })?;
+
+    let name = state
+        .hydrator
+        .entity_name(kind.as_str(), body.mbid)
+        .await?
+        .ok_or_else(|| {
+            ApiError(
+                StatusCode::NOT_FOUND,
+                format!("MBID {} not found in the MusicBrainz replica", body.mbid),
+            )
+        })?;
+
+    let id = state
+        .store
+        .upsert_watch(kind, &body.mbid.to_string(), &name, "{}")
+        .await?;
+
+    Ok((StatusCode::CREATED, Json(AddWatchOut { id, name })))
+}
+
+/// Remove a watch. Wanted items that came from this watch are not deleted;
+/// their source_watch_id is set to NULL by the foreign key's ON DELETE SET NULL.
+#[utoipa::path(
+    delete,
+    path = "/api/watches/{id}",
+    params(("id" = i64, Path, description = "Watch id")),
+    responses(
+        (status = 204, description = "Watch removed"),
+        (status = 401, description = "Not signed in"),
+        (status = 404, description = "No such watch")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "watches"
+)]
+async fn remove_watch(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+) -> ApiResult<impl IntoResponse> {
+    let deleted = state.store.delete_watch(id).await?;
+    if deleted {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StatusCode::NOT_FOUND, "watch not found".into()))
+    }
+}
+
 /// List wanted release groups, filtered by state.
 #[utoipa::path(
     get,
@@ -798,6 +889,8 @@ impl utoipa::Modify for SecurityAddon {
         health,
         login,
         list_watches,
+        add_watch,
+        remove_watch,
         list_wanted,
         add_wanted,
         get_acquisition,
@@ -809,6 +902,8 @@ impl utoipa::Modify for SecurityAddon {
         LoginBody,
         LoginOk,
         WatchOut,
+        AddWatchBody,
+        AddWatchOut,
         WantedOut,
         AddWantedBody,
         AddWantedOut,
@@ -869,7 +964,8 @@ async fn serve_ui(uri: axum::http::Uri) -> Response {
 pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
     let mut protected = Router::new()
         .route("/api/openapi.json", get(openapi_spec))
-        .route("/api/watches", get(list_watches))
+        .route("/api/watches", get(list_watches).post(add_watch))
+        .route("/api/watches/{id}", delete(remove_watch))
         .route("/api/wanted", get(list_wanted).post(add_wanted))
         .route("/api/acquisition", get(get_acquisition))
         .route(
@@ -1130,6 +1226,8 @@ mod tests {
         let cases = [
             ("GET", "/api/openapi.json"),
             ("GET", "/api/watches"),
+            ("POST", "/api/watches"),
+            ("DELETE", "/api/watches/1"),
             ("GET", "/api/wanted"),
             ("POST", "/api/wanted"),
             ("GET", "/api/acquisition"),

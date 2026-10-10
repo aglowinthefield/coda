@@ -112,6 +112,16 @@ impl MbHydrator {
             .next())
     }
 
+    /// Canonical name of a label, series, artist or release group, or `None`
+    /// when the MBID is not in the replica. Used to validate new watches.
+    pub async fn entity_name(
+        &self,
+        kind: &str,
+        mbid: Uuid,
+    ) -> Result<Option<String>, coda_mb::Error> {
+        self.mb.entity_name(kind, mbid).await
+    }
+
     /// Decision-time ownership check with optional release-level fallback.
     ///
     /// Used at mutation points (discovery, pre-search, pre-enqueue) rather than
