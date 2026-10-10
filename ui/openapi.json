@@ -185,6 +185,35 @@
         ]
       }
     },
+    "/api/status": {
+      "get": {
+        "tags": [
+          "status"
+        ],
+        "summary": "Search budget and kill-switch state.",
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "Acquisition status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatusOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/wanted": {
       "get": {
         "tags": [
@@ -591,6 +620,31 @@
           },
           "stale": {
             "type": "boolean"
+          }
+        }
+      },
+      "StatusOut": {
+        "type": "object",
+        "description": "Snapshot of search-budget consumption and the global kill switch.\n\nSearches per hour is the primary signal that coda is not misbehaving on\nthe Soulseek network. The kill switch is read from the `setting` table key\n`acquisition.paused`; the canonical management endpoint is\n`POST /api/acquisition/pause` (implemented in the acquisition gate PR).\n\n`governor_tokens_available` is null until the rate-limiter is wired in M4.",
+        "required": [
+          "searches_last_hour",
+          "kill_switch_active"
+        ],
+        "properties": {
+          "governor_tokens_available": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "kill_switch_active": {
+            "type": "boolean"
+          },
+          "searches_last_hour": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
