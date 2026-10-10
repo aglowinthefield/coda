@@ -11,7 +11,6 @@ coda-mb = { path = "../coda-mb" }
 coda-beets = { path = "../coda-beets" }
 
 anyhow.workspace = true
-thiserror.workspace = true
 sqlx.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
