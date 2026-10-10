@@ -42,3 +42,7 @@ argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
 rust-embed = "8"
 mime_guess = "2"
+
+[dev-dependencies]
+# ServiceExt::oneshot for router integration tests.
+tower = { version = "0.5", features = ["util"] }
