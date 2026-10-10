@@ -246,9 +246,9 @@ impl MbReplica {
     /// credit are returned: that excludes featured credits where the artist
     /// appears alongside others (e.g. "Various Artists feat. X").
     ///
-    /// Query time EXPLAIN ANALYZE: 3.4 ms against the live replica for
-    /// Boards of Canada (13 release groups). Uses the `ix_acn_artist` and
-    /// `ix_rg_ac` indexes.
+    /// EXPLAIN ANALYZE against the live replica: 79.4 ms for Boards of Canada
+    /// with the default filter (11 groups), including 26.3 ms planning time.
+    /// Uses the `ix_acn_artist` and `ix_rg_ac` indexes.
     pub async fn artist_release_groups(
         &self,
         artist: Uuid,
