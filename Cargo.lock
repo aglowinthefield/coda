@@ -399,6 +399,7 @@ name = "coda-mb"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "dotenvy",
  "sqlx",
  "thiserror",

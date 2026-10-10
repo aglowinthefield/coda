@@ -165,8 +165,14 @@ ALTER ROLE coda SET search_path = mb_20260912, public;
 ```
 
 No query in `coda-mb` names a schema, so this is the only switch, and rollback is
-the same statement with the previous name. Quarterly is ample; mbslave
-replication is not worth its operational surface for a personal instance.
+the same statement with the previous name. **Monthly** before M5 cutover, then
+quarterly once the backlog is caught; mbslave replication is not worth its
+operational surface for a personal instance.
+
+The `scripts/import-mb.sh` script is idempotent and resumable. Run it from cron
+with `--switch` to load a new dump and flip `search_path` atomically after
+verification. `--drop-old` cleans up the previous schema once the live tests
+pass against the new one.
 
 ## Consequences
 

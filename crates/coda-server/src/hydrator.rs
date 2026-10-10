@@ -122,6 +122,11 @@ impl MbHydrator {
         self.mb.entity_name(kind, mbid).await
     }
 
+    /// Which monthly snapshot the replica holds, and how old it is.
+    pub async fn snapshot_info(&self) -> Result<coda_mb::SnapshotInfo, coda_mb::Error> {
+        self.mb.snapshot_info().await
+    }
+
     /// Decision-time ownership check with optional release-level fallback.
     ///
     /// Used at mutation points (discovery, pre-search, pre-enqueue) rather than

@@ -1,6 +1,7 @@
 import { Link, Outlet } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { api, type DepHealth } from '../api'
+import { useEffect, useState } from 'react'
+import { api, type DepHealth, type ReplicaInfo } from '../api'
 
 const DEP_LABELS: Record<string, string> = {
   mb: 'MusicBrainz replica',
@@ -25,6 +26,15 @@ export function RootLayout() {
         .map(([name]) => DEP_LABELS[name] ?? name)
     : []
 
+  const [replica, setReplica] = useState<ReplicaInfo | null>(null)
+  const [replicaErr, setReplicaErr] = useState<string | null>(null)
+
+  useEffect(() => {
+    api.replica()
+      .then(setReplica)
+      .catch((e: Error) => setReplicaErr(e.message))
+  }, [])
+
   return (
     <div className="min-h-screen flex flex-col">
       <nav
@@ -48,6 +58,25 @@ export function RootLayout() {
         >
           Wanted
         </Link>
+        <div className="ml-auto flex items-center gap-2">
+          {replicaErr && (
+            <span className="text-xs" style={{ color: 'var(--error)' }}>
+              replica unreachable
+            </span>
+          )}
+          {replica && (
+            <span
+              className="text-xs"
+              style={{
+                color: replica.stale ? 'var(--error)' : 'var(--text-muted)',
+              }}
+              title={`schema ${replica.schema_name}`}
+            >
+              MB {replica.snapshot_date} ({replica.age_days}d)
+              {replica.stale && ' stale'}
+            </span>
+          )}
+        </div>
       </nav>
       {depsDown.length > 0 && (
         <div

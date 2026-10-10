@@ -10,6 +10,7 @@
   --text-muted: #6b7280;
   --accent: #7c3aed;
   --accent-light: #ede9fe;
+  --error: #dc2626;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -21,6 +22,7 @@
     --text-muted: #9ca3af;
     --accent: #a78bfa;
     --accent-light: #2e1d6b;
+    --error: #ef4444;
   }
 }
 

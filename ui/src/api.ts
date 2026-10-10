@@ -16,6 +16,7 @@ export type AddWatchOut = components['schemas']['AddWatchOut']
 export type LoginOk = components['schemas']['LoginOk']
 export type DepHealth = components['schemas']['DepHealth']
 export type HealthOut = components['schemas']['HealthOut']
+export type ReplicaInfo = components['schemas']['ReplicaOut']
 
 // The spec only says `string` for the state field; the valid values are
 // defined by the domain model in docs/plan.md §Stage 2.
@@ -94,4 +95,6 @@ export const api = {
 
   deleteWatch: (id: number) =>
     req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
+
+  replica: () => req<ReplicaInfo>('/api/replica'),
 }

@@ -580,6 +580,40 @@ async fn login(
     Ok(([(header::SET_COOKIE, cookie)], Json(LoginOk { ok: true })))
 }
 
+/// MusicBrainz replica snapshot freshness.
+#[derive(Serialize, utoipa::ToSchema)]
+struct ReplicaOut {
+    schema_name: String,
+    snapshot_date: String,
+    age_days: i64,
+    stale: bool,
+}
+
+/// Return the MusicBrainz replica's snapshot date and freshness.
+///
+/// `stale` is true when the snapshot is older than 45 days (monthly import
+/// plus two weeks of buffer). The UI shows a warning when this is true.
+#[utoipa::path(
+    get,
+    path = "/api/replica",
+    responses(
+        (status = 200, description = "Replica snapshot age", body = ReplicaOut),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "replica"
+)]
+async fn get_replica(State(state): State<Shared>) -> ApiResult<Json<ReplicaOut>> {
+    let info = state.hydrator.snapshot_info().await?;
+    const STALE_THRESHOLD_DAYS: i64 = 45;
+    Ok(Json(ReplicaOut {
+        schema_name: info.schema_name.clone(),
+        snapshot_date: info.snapshot_date.to_string(),
+        age_days: info.age_days,
+        stale: info.age_days > STALE_THRESHOLD_DAYS,
+    }))
+}
+
 /// List all watches.
 #[utoipa::path(
     get,
@@ -941,6 +975,7 @@ impl utoipa::Modify for SecurityAddon {
         get_acquisition,
         pause_acquisition,
         resume_acquisition,
+        get_replica,
     ),
     components(schemas(
         HealthOut,
@@ -953,6 +988,7 @@ impl utoipa::Modify for SecurityAddon {
         AddWantedBody,
         AddWantedOut,
         AcquisitionOut,
+        ReplicaOut,
     )),
     modifiers(&SecurityAddon),
     info(
@@ -1017,6 +1053,7 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
             "/api/acquisition/pause",
             post(pause_acquisition).delete(resume_acquisition),
         )
+        .route("/api/replica", get(get_replica))
         .route("/api/events", get(stream_events));
     if auth_enabled {
         // require_csrf is inner: runs only when require_session passes.
@@ -1355,6 +1392,7 @@ mod tests {
             ("GET", "/api/acquisition"),
             ("POST", "/api/acquisition/pause"),
             ("DELETE", "/api/acquisition/pause"),
+            ("GET", "/api/replica"),
             ("GET", "/api/events"),
         ];
 
