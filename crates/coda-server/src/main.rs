@@ -69,6 +69,10 @@ struct Args {
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
 
+    /// Disable session authentication. Use only on a trusted network.
+    #[arg(long)]
+    no_auth: bool,
+
     /// Healthchecks ping URL (e.g. http://127.0.0.1:8000/ping/<uuid>).
     /// When set, the job loop sends a GET on every iteration. A wedged loop
     /// stops pinging and triggers an alert after the healthchecks grace period.
@@ -618,9 +622,14 @@ async fn main() -> Result<()> {
     let beets_db = args
         .beets_db
         .context("CODA_BEETS_DB is required (use --dump-openapi to skip)")?;
+    let no_auth = args.no_auth;
 
     let store = Store::open(&args.db).await.context("opening coda.db")?;
-    ensure_password(&store, args.password.as_deref()).await?;
+    if no_auth {
+        tracing::warn!("session authentication disabled by --no-auth");
+    } else {
+        ensure_password(&store, args.password.as_deref()).await?;
+    }
 
     let jobs = JobQueue::new(store.clone());
     let prune_store = store.clone();
@@ -670,14 +679,17 @@ async fn main() -> Result<()> {
 
     let state: Shared = Arc::new(AppState { store, hydrator });
 
-    // Everything except health, login, and the spec sits behind the session layer.
-    let protected = Router::new()
+    // Keep new handlers protected by default. --no-auth is an explicit
+    // development override for a trusted, tailnet-only deployment.
+    let mut protected = Router::new()
         .route("/api/watches", get(list_watches))
-        .route("/api/wanted", get(list_wanted).post(add_wanted))
-        .route_layer(axum::middleware::from_fn_with_state(
+        .route("/api/wanted", get(list_wanted).post(add_wanted));
+    if !no_auth {
+        protected = protected.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_session,
         ));
+    }
 
     let app = Router::new()
         .route("/api/health", get(health))
