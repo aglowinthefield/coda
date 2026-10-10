@@ -753,6 +753,7 @@ async fn serve_ui(uri: axum::http::Uri) -> Response {
 /// caught by `unauthenticated_requests_to_protected_routes_return_401`.
 pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
     let mut protected = Router::new()
+        .route("/api/openapi.json", get(openapi_spec))
         .route("/api/watches", get(list_watches))
         .route("/api/wanted", get(list_wanted).post(add_wanted));
     if auth_enabled {
@@ -768,7 +769,6 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/login", post(login))
-        .route("/api/openapi.json", get(openapi_spec))
         .merge(protected)
         .fallback(serve_ui)
         .layer(tower_http::trace::TraceLayer::new_for_http())
@@ -1004,6 +1004,7 @@ mod tests {
         let app = build_app(test_state().await, true);
 
         let cases = [
+            ("GET", "/api/openapi.json"),
             ("GET", "/api/watches"),
             ("GET", "/api/wanted"),
             ("POST", "/api/wanted"),
