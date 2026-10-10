@@ -7,9 +7,26 @@ use anyhow::Result;
 use sqlx::Row;
 use tokio::sync::{Notify, broadcast, watch};
 use tokio::time::{MissedTickBehavior, interval};
+use tracing::Instrument as _;
 use uuid::Uuid;
 
 use crate::{Error, Store};
+
+/// IDs extracted from a job's JSON payload for distributed tracing.
+///
+/// Any job that processes a wanted item, grab, or attempt should include these
+/// in its payload so a single album's full history is readable from the logs
+/// by filtering on `wanted_id`. Fields absent from the payload stay unset in
+/// the span (not shown as `None`).
+#[derive(Debug, Default, serde::Deserialize)]
+struct PayloadCtx {
+    #[serde(default)]
+    wanted_id: Option<i64>,
+    #[serde(default)]
+    grab_id: Option<i64>,
+    #[serde(default)]
+    attempt_id: Option<i64>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -474,8 +491,33 @@ impl<H: JobHandler> JobRunner<H> {
         }
     }
 
-    /// Returns false when shutdown was requested while the handler was alive.
+    /// Creates a span keyed by the context IDs in the job payload, then runs
+    /// the job inside it so every event emitted by the handler is correlated.
     async fn execute(&self, claim: ClaimedJob, shutdown: &mut watch::Receiver<bool>) -> bool {
+        let ctx: PayloadCtx = serde_json::from_str(&claim.job.payload).unwrap_or_default();
+        let span = tracing::info_span!(
+            "job",
+            job_id = claim.job.id,
+            kind = %claim.job.kind,
+            attempt = claim.job.attempts,
+            wanted_id = tracing::field::Empty,
+            grab_id   = tracing::field::Empty,
+            attempt_id = tracing::field::Empty,
+        );
+        if let Some(id) = ctx.wanted_id {
+            span.record("wanted_id", id);
+        }
+        if let Some(id) = ctx.grab_id {
+            span.record("grab_id", id);
+        }
+        if let Some(id) = ctx.attempt_id {
+            span.record("attempt_id", id);
+        }
+        self.run_job(claim, shutdown).instrument(span).await
+    }
+
+    /// Returns false when shutdown was requested while the handler was alive.
+    async fn run_job(&self, claim: ClaimedJob, shutdown: &mut watch::Receiver<bool>) -> bool {
         let mut renew = interval(renew_interval(self.config.lease_duration));
         renew.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // Consume interval's immediate first tick; the claim itself just wrote the lease.
@@ -866,6 +908,29 @@ mod tests {
         assert_eq!(event.id, id);
         assert_eq!(event.event_kind, JobEventKind::Started);
         assert_eq!(event.attempt, Some(1));
+    }
+
+    #[test]
+    fn payload_ctx_parses_optional_ids() {
+        let full: PayloadCtx =
+            serde_json::from_str(r#"{"wanted_id":1,"grab_id":2,"attempt_id":3}"#).unwrap();
+        assert_eq!(full.wanted_id, Some(1));
+        assert_eq!(full.grab_id, Some(2));
+        assert_eq!(full.attempt_id, Some(3));
+
+        // Only some fields present — the rest default to None.
+        let partial: PayloadCtx = serde_json::from_str(r#"{"wanted_id":7}"#).unwrap();
+        assert_eq!(partial.wanted_id, Some(7));
+        assert!(partial.grab_id.is_none());
+        assert!(partial.attempt_id.is_none());
+
+        // A payload with no context keys (e.g. a backup job) parses to all-None.
+        let none: PayloadCtx = serde_json::from_str(r#"{"kind":"backup"}"#).unwrap();
+        assert!(none.wanted_id.is_none());
+
+        // Malformed payload falls back to Default.
+        let bad = PayloadCtx::default();
+        assert!(bad.wanted_id.is_none());
     }
 
     /// A handler that crashes the process every time must not be reclaimed

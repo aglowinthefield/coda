@@ -107,6 +107,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search budget and kill-switch state. */
+        get: operations["get_status"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/wanted": {
         parameters: {
             query?: never;
@@ -240,6 +257,23 @@ export interface components {
             schema_name: string;
             snapshot_date: string;
             stale: boolean;
+        };
+        /**
+         * @description Snapshot of search-budget consumption and the global kill switch.
+         *
+         *     Searches per hour is the primary signal that coda is not misbehaving on
+         *     the Soulseek network. The kill switch is read from the `setting` table key
+         *     `acquisition.paused`; the canonical management endpoint is
+         *     `POST /api/acquisition/pause` (implemented in the acquisition gate PR).
+         *
+         *     `governor_tokens_available` is null until the rate-limiter is wired in M4.
+         */
+        StatusOut: {
+            /** Format: int32 */
+            governor_tokens_available?: number | null;
+            kill_switch_active: boolean;
+            /** Format: int64 */
+            searches_last_hour: number;
         };
         /** @description A wanted release group with MusicBrainz metadata hydrated at request time. */
         WantedOut: {
@@ -434,6 +468,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReplicaOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_status: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Acquisition status */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusOut"];
                 };
             };
             /** @description Not signed in */

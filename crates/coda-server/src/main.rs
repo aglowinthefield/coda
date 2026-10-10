@@ -614,6 +614,50 @@ async fn get_replica(State(state): State<Shared>) -> ApiResult<Json<ReplicaOut>>
     }))
 }
 
+// ---------------------------------------------------------------------- status
+
+/// Snapshot of search-budget consumption and the global kill switch.
+///
+/// Searches per hour is the primary signal that coda is not misbehaving on
+/// the Soulseek network. The kill switch is read from the `setting` table key
+/// `acquisition.paused`; the canonical management endpoint is
+/// `POST /api/acquisition/pause` (implemented in the acquisition gate PR).
+///
+/// `governor_tokens_available` is null until the rate-limiter is wired in M4.
+#[derive(Serialize, utoipa::ToSchema)]
+struct StatusOut {
+    searches_last_hour: i64,
+    kill_switch_active: bool,
+    governor_tokens_available: Option<u32>,
+}
+
+/// Search budget and kill-switch state.
+#[utoipa::path(
+    get,
+    path = "/api/status",
+    responses(
+        (status = 200, description = "Acquisition status", body = StatusOut),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "status"
+)]
+async fn get_status(State(state): State<Shared>) -> ApiResult<Json<StatusOut>> {
+    let searches_last_hour = state.store.searches_last_hour().await?;
+    // Read the kill-switch directly; the write path belongs to the acquisition
+    // gate (POST /api/acquisition/pause). Use the same key so both views agree.
+    let paused_val: Option<String> =
+        sqlx::query_scalar("SELECT value FROM setting WHERE key = 'acquisition.paused'")
+            .fetch_optional(state.store.pool())
+            .await?;
+    let kill_switch_active = paused_val.as_deref() == Some("true");
+    Ok(Json(StatusOut {
+        searches_last_hour,
+        kill_switch_active,
+        governor_tokens_available: None,
+    }))
+}
+
 /// List all watches.
 #[utoipa::path(
     get,
@@ -976,6 +1020,7 @@ impl utoipa::Modify for SecurityAddon {
         pause_acquisition,
         resume_acquisition,
         get_replica,
+        get_status,
     ),
     components(schemas(
         HealthOut,
@@ -989,6 +1034,7 @@ impl utoipa::Modify for SecurityAddon {
         AddWantedOut,
         AcquisitionOut,
         ReplicaOut,
+        StatusOut,
     )),
     modifiers(&SecurityAddon),
     info(
@@ -1054,6 +1100,7 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
             post(pause_acquisition).delete(resume_acquisition),
         )
         .route("/api/replica", get(get_replica))
+        .route("/api/status", get(get_status))
         .route("/api/events", get(stream_events));
     if auth_enabled {
         // require_csrf is inner: runs only when require_session passes.
@@ -1394,6 +1441,7 @@ mod tests {
             ("DELETE", "/api/acquisition/pause"),
             ("GET", "/api/replica"),
             ("GET", "/api/events"),
+            ("GET", "/api/status"),
         ];
 
         for (method, path) in cases {
