@@ -213,6 +213,20 @@ impl BeetsLibrary {
             .await?;
         Ok(row.get(0))
     }
+
+    /// Verify connectivity and return the round-trip latency.
+    ///
+    /// Counting albums (rather than SELECT 1) confirms the `albums` table
+    /// exists and is reachable, which is the check that actually matters.
+    /// Job handlers call this before doing work so a library outage is
+    /// recorded as a transient error rather than a data-not-found result.
+    pub async fn ping(&self) -> Result<std::time::Duration, Error> {
+        let start = std::time::Instant::now();
+        sqlx::query("SELECT count(*) FROM albums")
+            .execute(&self.pool)
+            .await?;
+        Ok(start.elapsed())
+    }
 }
 
 async fn retry_busy<T, F, Fut>(mut f: F) -> Result<T, sqlx::Error>
