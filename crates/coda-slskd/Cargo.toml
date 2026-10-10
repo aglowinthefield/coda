@@ -12,6 +12,9 @@ name = "coda-capture"
 path = "src/bin/capture.rs"
 
 [dependencies]
+coda-core = { path = "../coda-core" }
+sqlx     = { workspace = true }
+thiserror = { workspace = true }
 anyhow   = { workspace = true }
 clap     = { workspace = true }
 dotenvy  = { workspace = true }

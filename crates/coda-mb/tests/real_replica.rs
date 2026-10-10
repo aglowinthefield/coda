@@ -250,6 +250,70 @@ async fn batched_hydration_agrees_and_preserves_order() {
     assert!(mb.release_groups_by_mbids(&[]).await.unwrap().is_empty());
 }
 
+/// Artist watch: release groups where Boards of Canada is the lead credit.
+/// Verified by hand in psql: 11 groups under the default filter (official_only,
+/// exclude compilations/live/remix/DJ-mix). The count excludes 2 groups that
+/// have no Official release and 3 compilation/live appearances.
+#[tokio::test]
+async fn artist_release_groups_match_hand_verified_count() {
+    let mb = replica!();
+    // MBID: 69158f97-4c07-4c4e-baf8-4e4ab1ed666e (Boards of Canada, the
+    // primary one with 13 groups before official_only filtering)
+    let artist = id("69158f97-4c07-4c4e-baf8-4e4ab1ed666e");
+    let f = TypeFilter::default();
+    let got = mb
+        .artist_release_groups(artist, &f)
+        .await
+        .expect("artist query");
+    assert_eq!(
+        got.len(),
+        11,
+        "Boards of Canada release-group count under default filter"
+    );
+    assert!(
+        got.iter().all(|g| g.primary_type.is_some()),
+        "artist watch must exclude null-typed groups (inner join on primary type)"
+    );
+    assert!(
+        got.iter()
+            .all(|g| matches!(g.primary_type.as_deref(), Some("Album") | Some("EP"))),
+        "only the requested primary types may appear"
+    );
+}
+
+/// Without official_only the count rises, confirming the filter actually runs.
+/// Verified in psql: 13 groups total, 11 with official_only=true.
+#[tokio::test]
+async fn artist_official_only_filter_actually_filters() {
+    let mb = replica!();
+    let artist = id("69158f97-4c07-4c4e-baf8-4e4ab1ed666e");
+
+    let with_official = mb
+        .artist_release_groups(artist, &TypeFilter::default())
+        .await
+        .expect("query")
+        .len();
+
+    let without_official = mb
+        .artist_release_groups(
+            artist,
+            &TypeFilter {
+                official_only: false,
+                ..TypeFilter::default()
+            },
+        )
+        .await
+        .expect("query")
+        .len();
+
+    assert_eq!(with_official, 11);
+    assert_eq!(without_official, 13);
+    assert!(
+        without_official > with_official,
+        "disabling official_only must widen the list"
+    );
+}
+
 #[tokio::test]
 async fn null_typed_groups_are_excluded() {
     let mb = replica!();

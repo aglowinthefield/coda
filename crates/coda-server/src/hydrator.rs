@@ -7,7 +7,8 @@
 //! or `BeetsLibrary`, so a handler that calls `hydrate_page` per row cannot
 //! compile without re-implementing what is already here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use coda_beets::{BeetsLibrary, OwnedBy};
 use coda_mb::{MbReplica, ReleaseGroupRef};
@@ -22,14 +23,6 @@ pub struct Hydrated {
     /// True when beets reports the album as owned. Asked at request time, never
     /// cached: a cache is a stale window, and a stale window is the bug.
     pub owned: bool,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error(transparent)]
-    Mb(#[from] coda_mb::Error),
-    #[error(transparent)]
-    Beets(#[from] coda_beets::Error),
 }
 
 pub struct MbHydrator {
@@ -50,29 +43,58 @@ impl MbHydrator {
     ///
     /// Unknown MBIDs appear in the map with `meta: None, owned: false`. An
     /// empty input returns an empty map without touching either database.
-    pub async fn hydrate_page(&self, rg_mbids: &[Uuid]) -> Result<HashMap<Uuid, Hydrated>, Error> {
+    ///
+    /// Each source degrades on its own: an unreachable replica leaves `meta`
+    /// empty and an unreachable beets reports nothing as owned, rather than
+    /// failing the page. The UI banner (driven by /api/health) says why. A
+    /// false "not owned" on a list view is acceptable; decisions re-check.
+    pub async fn hydrate_page(&self, rg_mbids: &[Uuid]) -> HashMap<Uuid, Hydrated> {
         if rg_mbids.is_empty() {
-            return Ok(HashMap::new());
+            return HashMap::new();
         }
 
         // One MB query for all metadata on this page.
-        let meta_list = self.mb.release_groups_by_mbids(rg_mbids).await?;
+        let meta_list = self
+            .mb
+            .release_groups_by_mbids(rg_mbids)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "MB replica unavailable; page returned without metadata");
+                vec![]
+            });
 
         // One beets query for all ownership on this page.
         let id_strings: Vec<String> = rg_mbids.iter().map(|u| u.to_string()).collect();
-        let owned_set = self.beets.owned_release_groups(&id_strings).await?;
+        let owned_set = self
+            .beets
+            .owned_release_groups(&id_strings)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "beets library unavailable; ownership check skipped");
+                HashSet::new()
+            });
 
         let meta_map: HashMap<Uuid, ReleaseGroupRef> =
             meta_list.into_iter().map(|g| (g.mbid, g)).collect();
 
-        Ok(rg_mbids
+        rg_mbids
             .iter()
             .map(|id| {
                 let meta = meta_map.get(id).cloned();
                 let owned = owned_set.contains(&id.to_string());
                 (*id, Hydrated { meta, owned })
             })
-            .collect())
+            .collect()
+    }
+
+    /// Round-trip latency to the replica and to beets, measured concurrently.
+    pub async fn ping(
+        &self,
+    ) -> (
+        Result<Duration, coda_mb::Error>,
+        Result<Duration, coda_beets::Error>,
+    ) {
+        tokio::join!(self.mb.ping(), self.beets.ping())
     }
 
     /// Resolve a single release group MBID. Used on mutation paths (e.g.
@@ -88,6 +110,16 @@ impl MbHydrator {
             .await?
             .into_iter()
             .next())
+    }
+
+    /// Canonical name of a label, series, artist or release group, or `None`
+    /// when the MBID is not in the replica. Used to validate new watches.
+    pub async fn entity_name(
+        &self,
+        kind: &str,
+        mbid: Uuid,
+    ) -> Result<Option<String>, coda_mb::Error> {
+        self.mb.entity_name(kind, mbid).await
     }
 
     /// Which monthly snapshot the replica holds, and how old it is.
