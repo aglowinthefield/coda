@@ -1,0 +1,229 @@
+use super::Store;
+use crate::Error;
+use crate::disk_space;
+
+/// The `setting` table key for the global acquisition kill switch.
+///
+/// When the stored value is `"true"`, `WriteGate::try_acquire` in `coda-slskd`
+/// refuses to issue any write call to slskd. Search sweeps also check this key
+/// via `WriteGate::is_paused` before submitting jobs.
+pub const ACQUISITION_PAUSED_KEY: &str = "acquisition.paused";
+
+impl Store {
+    /// Minimum free bytes to keep on the download volume.
+    ///
+    /// Reads `grab.disk_floor_bytes` from the setting table; falls back to
+    /// [`disk_space::DISK_FLOOR_DEFAULT`] (50 GiB) when the key is absent or
+    /// the stored value is not a valid u64.
+    pub async fn disk_floor_bytes(&self) -> Result<u64, Error> {
+        let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(v.and_then(|s| s.parse().ok())
+            .unwrap_or(disk_space::DISK_FLOOR_DEFAULT))
+    }
+
+    /// Whether auto-grab is currently paused, and why.
+    ///
+    /// Returns `None` when auto-grab is running normally, `Some(reason)` when
+    /// it has been paused (typically by the disk-space guard).
+    pub async fn auto_paused_reason(&self) -> Result<Option<String>, Error> {
+        let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(disk_space::AUTO_PAUSED_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(v)
+    }
+
+    /// Pause auto-grab, recording `reason` so the UI can show why.
+    ///
+    /// Idempotent: calling it twice with different reasons updates the reason.
+    pub async fn set_auto_paused(&self, reason: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )
+        .bind(disk_space::AUTO_PAUSED_KEY)
+        .bind(reason)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Resume auto-grab by removing the pause flag.
+    pub async fn clear_auto_paused(&self) -> Result<(), Error> {
+        sqlx::query("DELETE FROM setting WHERE key = ?1")
+            .bind(disk_space::AUTO_PAUSED_KEY)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Read a value from the `setting` table. Returns `None` when absent.
+    pub async fn get_setting(&self, key: &str) -> Result<Option<String>, Error> {
+        let val: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
+            .bind(key)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(val)
+    }
+
+    /// Write a value to the `setting` table, inserting or overwriting.
+    pub async fn set_setting(&self, key: &str, value: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO setting (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = ?2",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Return `true` when `acquisition.paused` is set to `"true"`.
+    pub async fn is_acquisition_paused(&self) -> Result<bool, Error> {
+        Ok(self.get_setting(ACQUISITION_PAUSED_KEY).await?.as_deref() == Some("true"))
+    }
+
+    /// Set or clear the global acquisition kill switch.
+    ///
+    /// When `paused` is `true` the next `WriteGate::try_acquire` call will
+    /// refuse with a recorded reason. Search sweeps check `WriteGate::is_paused`
+    /// which reads the same row.
+    pub async fn set_acquisition_paused(&self, paused: bool) -> Result<(), Error> {
+        self.set_setting(
+            ACQUISITION_PAUSED_KEY,
+            if paused { "true" } else { "false" },
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::test_store;
+
+    // ----------------------------------------------------- disk-space guard
+
+    #[tokio::test]
+    async fn disk_floor_defaults_to_50_gib_when_key_absent() {
+        let s = test_store().await;
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            disk_space::DISK_FLOOR_DEFAULT,
+            "absent key must return the 50 GiB default"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_floor_reads_value_from_setting() {
+        let s = test_store().await;
+        sqlx::query("INSERT INTO setting (key, value) VALUES (?1, ?2)")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .bind("123456789")
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            123_456_789,
+            "should read the stored value, not the default"
+        );
+    }
+
+    #[tokio::test]
+    async fn disk_floor_falls_back_to_default_when_stored_value_is_invalid() {
+        let s = test_store().await;
+        sqlx::query("INSERT INTO setting (key, value) VALUES (?1, ?2)")
+            .bind(disk_space::DISK_FLOOR_KEY)
+            .bind("not-a-number")
+            .execute(s.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            s.disk_floor_bytes().await.unwrap(),
+            disk_space::DISK_FLOOR_DEFAULT,
+            "parse failure must fall back to default, not crash"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_paused_starts_clear() {
+        let s = test_store().await;
+        assert!(
+            s.auto_paused_reason().await.unwrap().is_none(),
+            "fresh store must not be paused"
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_paused_round_trips_reason() {
+        let s = test_store().await;
+        s.set_auto_paused("disk full: 10 B free, need 50 GiB")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.auto_paused_reason().await.unwrap().as_deref(),
+            Some("disk full: 10 B free, need 50 GiB"),
+            "reason must survive the round-trip"
+        );
+    }
+
+    #[tokio::test]
+    async fn set_auto_paused_updates_reason_on_repeat_call() {
+        let s = test_store().await;
+        s.set_auto_paused("first reason").await.unwrap();
+        s.set_auto_paused("updated reason").await.unwrap();
+        assert_eq!(
+            s.auto_paused_reason().await.unwrap().as_deref(),
+            Some("updated reason"),
+            "second call must overwrite, not duplicate"
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_auto_paused_removes_the_flag() {
+        let s = test_store().await;
+        s.set_auto_paused("some reason").await.unwrap();
+        s.clear_auto_paused().await.unwrap();
+        assert!(
+            s.auto_paused_reason().await.unwrap().is_none(),
+            "clear must remove the pause flag"
+        );
+    }
+
+    #[tokio::test]
+    async fn setting_round_trips() {
+        let s = test_store().await;
+        assert_eq!(s.get_setting("some.key").await.unwrap(), None);
+        s.set_setting("some.key", "hello").await.unwrap();
+        assert_eq!(
+            s.get_setting("some.key").await.unwrap(),
+            Some("hello".into())
+        );
+        // Overwrite.
+        s.set_setting("some.key", "world").await.unwrap();
+        assert_eq!(
+            s.get_setting("some.key").await.unwrap(),
+            Some("world".into())
+        );
+    }
+
+    #[tokio::test]
+    async fn acquisition_paused_defaults_to_false() {
+        let s = test_store().await;
+        assert!(!s.is_acquisition_paused().await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn acquisition_paused_toggle() {
+        let s = test_store().await;
+        s.set_acquisition_paused(true).await.unwrap();
+        assert!(s.is_acquisition_paused().await.unwrap());
+        s.set_acquisition_paused(false).await.unwrap();
+        assert!(!s.is_acquisition_paused().await.unwrap());
+    }
+}
