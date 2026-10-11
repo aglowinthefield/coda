@@ -180,6 +180,16 @@ async fn main() -> Result<()> {
     let beets = BeetsLibrary::open(&beets_db)
         .await
         .context("opening the beets library")?;
+    // Informational only: coda never changes the mode itself (ADR 0005).
+    match beets.journal_mode().await {
+        Ok(mode) if mode == "wal" => tracing::info!("beets library.db journal_mode=wal"),
+        Ok(mode) => tracing::info!(
+            journal_mode = %mode,
+            "beets library.db is not in WAL mode, so betanin imports can block ownership \
+             checks; to opt in, run scripts/beets-wal.sh enable while no import is running"
+        ),
+        Err(e) => tracing::warn!(error = %e, "could not read beets library.db journal_mode"),
+    }
 
     let jobs = JobQueue::new(store.clone());
     let event_tx = jobs.event_sender();

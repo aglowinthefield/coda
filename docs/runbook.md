@@ -37,6 +37,22 @@ ownership from beets' `library.db`.
 Do not put `coda.db` on the ZFS kura pool. That pool sits on the Thunderbolt enclosure throwing
 ~3k correctable PCIe errors/day with mirror-0 at 98.9% full.
 
+## beets library.db journal mode
+
+coda reads beets' `library.db` read-only and never changes it. In beets' default
+`journal_mode=delete`, a betanin import commit blocks coda's ownership checks. WAL mode removes
+that blocking (ADR 0005). It was enabled on this host on 2026-10-11.
+
+    scripts/beets-wal.sh status                 # print the mode
+    scripts/beets-wal.sh enable                 # back up, check the copy, switch to WAL
+    scripts/beets-wal.sh disable                # back to delete; stop betanin first
+
+The path defaults to `$CODA_BEETS_DB`, then `~/.config/beets/library.db`; pass another as the
+second argument. Run `enable` while no import is running. coda-server logs the mode at start-up.
+
+In WAL mode, back up the library with `sqlite3 library.db ".backup <dest>"`. A `cp` of
+`library.db` alone misses commits still in `library.db-wal`.
+
 ## Pausing acquisition
 
 To pause everything without stopping the service, disable every watch via the API:
