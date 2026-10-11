@@ -46,6 +46,10 @@ password-hash = { version = "0.5", features = ["getrandom"] }
 rust-embed = "8"
 mime_guess = "2"
 secrecy.workspace = true
+# Each feature module returns an OpenApiRouter, so routes and spec entries are
+# registered together and no central list collects them (ADR 0004). Pinned to
+# 0.2: 0.3 requires utoipa 6, which would change the generated spec.
+utoipa-axum = "0.2"
 
 [dev-dependencies]
 # ServiceExt::oneshot for router integration tests.

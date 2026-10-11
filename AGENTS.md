@@ -42,8 +42,23 @@ Done means `cargo fmt`, `cargo clippy --workspace --all-targets` with zero warni
 and `cargo test --workspace` green, with the acceptance proof from the card or
 `docs/plan.md` §Verification shown in your hand-off.
 
+## Layout
+
+Parallel PRs are the norm, so code is laid out so they touch different files
+(ADR 0004):
+
+- An endpoint lives in `coda-server/src/routes/<feature>.rs`, registered with
+  `routes!(...)` in that module's `router()`. Don't add central lists.
+- `Store` queries live in `coda-core/src/store/<table>.rs`, tests alongside.
+- `ui/openapi.json`, `ui/src/api-schema.d.ts` and `Cargo.lock` are generated.
+  Resolve a conflict in them by regenerating (`coda-server --dump-openapi >
+  ui/openapi.json && npm --prefix ui run generate`, `cargo check`), never by
+  hand.
+
 ## Migrations
 
+- **Name new migrations with a timestamp** (`sqlx migrate add <name>`, giving
+  `YYYYMMDDHHMMSS_<name>.sql`), so parallel PRs cannot collide on a number.
 - **Never edit an applied migration.** sqlx checksums every migration; changing one
   that has already run causes a start-up failure. Fix forward with a new migration.
 - **Before any deploy that includes a new migration, run `scripts/test-migration.sh`.**
