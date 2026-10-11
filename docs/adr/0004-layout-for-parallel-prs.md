@@ -17,7 +17,7 @@ lists that every feature had to append to:
 
 - **One module per feature.** `coda-server/src/routes/<feature>.rs` returns a
   `utoipa_axum::router::OpenApiRouter`. `routes!(handler, ...)` registers the
-  route and its spec entry together, and utoipa 5 collects the schemas a path
+  route and its spec entry together, and utoipa collects the schemas a path
   references, so no central list of paths or schemas exists. `routes/mod.rs`
   merges the feature routers into `public()` and `protected()`.
 - **The 401 test reads the spec.** It checks every operation in `protected()`'s
@@ -41,8 +41,8 @@ lists that every feature had to append to:
   one `.merge(...)` line. A new table adds one file under `store/`.
 - **Positive:** the spec is unchanged by the move: `--dump-openapi` output is
   byte-identical before and after.
-- **Negative:** utoipa-axum is pinned to 0.2, because 0.3 requires utoipa 6.
-  Upgrading both is a separate change that will alter the spec.
+- utoipa moved from 5 to 6, because utoipa-axum 0.3 requires it (0.2 depends
+  on the unmaintained `paste`). The spec output is identical under both.
 - **Negative:** two timestamped migrations from parallel PRs can apply in a
   different order on different databases. Parallel cards must not write
   migrations that depend on each other; a dependent migration waits for its
