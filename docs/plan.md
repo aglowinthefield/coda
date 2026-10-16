@@ -52,7 +52,7 @@ something coda grabbed perfectly, that is still not coda's job.
 - nvme: **429 GB free** on ext4. `postgres:17` already in use (paperless) — same image, new container.
 - ZFS `kura` has a 98.9%-full mirror vdev on external Thunderbolt with ~3k correctable PCIe
   errors/day. **All databases go on the nvme.**
-- `requestrr` (:4545) **is** wired to Lidarr — this integration dies at cutover. See Open questions.
+- `requestrr` (:4545) **is** wired to Lidarr — this integration dies at cutover. Deferred; see Open questions.
 
 ## Three corrections to the original premise
 
@@ -454,7 +454,8 @@ grabs only** — then lower as confidence grows.
 path. Compare grabs. Then stop soularr → stop soulport → coda alone for a week → stop Lidarr.
 
 **Deferred:** torznab/usenet (keep the `Source` trait honest, implement only Soulseek) · multi-user ·
-Lidarr API shim · migration tooling · fingerprinting (`rusty-chromaprint` is a stale port not
+Lidarr API shim (including requestrr, which reaches coda only through one; issue #9) ·
+migration tooling · fingerprinting (`rusty-chromaprint` is a stale port not
 documented as producing AcoustID-submittable output; shell to `fpcalc` if ever needed) · incremental
 MB replication · cover art · anything touching audio files.
 
@@ -520,6 +521,10 @@ MB replication · cover art · anything touching audio files.
 1. **requestrr dies at cutover.** Confirmed wired to Lidarr (`mochis/requestrr/settings.json`).
    Either accept losing music requests, or add a small `POST /api/wanted` endpoint — cheap now,
    annoying to retrofit.
+   **Decided 2026-10-11: deferred** (issue #9). `POST /api/wanted` shipped in M2, so the
+   endpoint half is done. Wiring requestrr to it (requestrr speaks the Lidarr API, so this
+   means a shim) waits until much later in development and is not an M2–M5 deliverable.
+   Until then, music requests through requestrr stop when Lidarr stops at M5 cutover.
 2. **The 1,790-item wanted list.** "No migration tooling" was the right call for *tooling*, but
    re-adding 32 labels is the easy part; the wanted list is the expensive part, and most of it came
    from artist monitoring that label watches will not regenerate. A one-off read-only `sqlite3` query
