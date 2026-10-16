@@ -245,7 +245,8 @@ have imported meanwhile.
 
 **Concurrency:** `library.db` is `journal_mode=delete` and betanin-slsk writes it with 12 parallel
 jobs. Open `mode=ro`, `busy_timeout=3000`, never hold a transaction across an await, retry
-`SQLITE_BUSY` twice.
+`SQLITE_BUSY` twice. WAL mode removes the blocking; the user opts in with
+`scripts/beets-wal.sh` (ADR 0005).
 
 ### Be honest about what this buys
 
@@ -527,3 +528,5 @@ MB replication · cover art · anything touching audio files.
 3. **`PRAGMA journal_mode=WAL` on beets `library.db`** would eliminate reader/writer blocking and is
    a strict improvement for betanin too — but it mutates the user's beets DB. Explicit opt-in with a
    backup first; coda must never do this on its own.
+   **Decided (ADR 0005):** opt-in via `scripts/beets-wal.sh enable`, which backs up first. Enabled
+   on this host 2026-10-11.

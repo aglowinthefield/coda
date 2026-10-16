@@ -6,9 +6,12 @@
 //! Lidarr/soularr setup. The query is ~6ms against 20,516 albums, so it is
 //! cheap enough to ask at every decision point.
 //!
-//! Concurrency: `library.db` runs in `journal_mode=delete` and betanin writes
-//! to it with 12 parallel import jobs, so readers and writers block each other.
-//! We open read-only with a busy timeout and retry a couple of times.
+//! Concurrency: beets defaults to `journal_mode=delete`, where betanin's 12
+//! parallel import jobs and this reader block each other. We open read-only
+//! with a busy timeout and retry a couple of times. WAL mode removes that
+//! blocking, but switching to it writes to the user's database, so coda never
+//! does it: the user runs `scripts/beets-wal.sh` (ADR 0005). This module only
+//! reads the mode, to say so at start-up.
 
 use std::path::Path;
 
@@ -226,6 +229,21 @@ impl BeetsLibrary {
             .fetch_one(&self.pool)
             .await?;
         Ok(row.get(0))
+    }
+
+    /// The library's journal mode, lower-cased (`delete`, `wal`, ...).
+    ///
+    /// The bare `PRAGMA journal_mode` form only reads the mode. Never add an
+    /// `=`: assigning it rewrites the database header, and that is the user's
+    /// call, made through `scripts/beets-wal.sh`.
+    pub async fn journal_mode(&self) -> Result<String, Error> {
+        let row = retry_busy(|| async {
+            sqlx::query("PRAGMA journal_mode")
+                .fetch_one(&self.pool)
+                .await
+        })
+        .await?;
+        Ok(row.get::<String, _>(0).to_ascii_lowercase())
     }
 
     /// Verify connectivity and return the round-trip latency.
