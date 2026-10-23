@@ -67,6 +67,14 @@ Parallel PRs are the norm, so code is laid out so they touch different files
 
 ## Records
 
+- At session start and after a PR merges, run
+  `python3 scripts/clean-worktrees.py --apply` from the main checkout.
+  It removes only clean worktrees merged into local
+  `main`, preserving locked worktrees and those with active processes or local changes.
+  Update local `main` before cleanup when it is behind. Use `git worktree lock` for
+  an idle worktree that must stay available. Keep worktrees under `.worktrees/` or
+  `.claude/worktrees/`; both directories are ignored.
+
 - Decisions with a lasting "why" become an ADR in `docs/adr/`, numbered in sequence.
 - Kanban cards on the Hermes `coda` board mirror GitHub issues on
   `aglowinthefield/coda`; each card body links its issue. PRs say `Closes #<n>`.

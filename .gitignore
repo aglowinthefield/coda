@@ -4,6 +4,7 @@
 
 # Hermes kanban worktrees (<repo>/.worktrees/<task-id>)
 /.worktrees/
+/.claude/worktrees/
 
 # Secrets
 .env
