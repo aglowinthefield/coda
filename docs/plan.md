@@ -51,7 +51,9 @@ something coda grabbed perfectly, that is still not coda's job.
 - Library `/media/sakura`: 6,463 artists / 20,447 album dirs / 4.28 TiB. Heavy CJK and one dir named `=`.
 - nvme: **429 GB free** on ext4. `postgres:17` already in use (paperless) — same image, new container.
 - ZFS `kura` has a 98.9%-full mirror vdev on external Thunderbolt with ~3k correctable PCIe
-  errors/day. **All databases go on the nvme.**
+  errors/day. The original decision put all databases on NVMe. As of 2026-10-14,
+  the reproducible MB mirror and import files live on kura to free NVMe space;
+  `coda.db` stays on NVMe. See ADR 0006.
 - `requestrr` (:4545) **is** wired to Lidarr — this integration dies at cutover. Deferred; see Open questions.
 
 ## Three corrections to the original premise

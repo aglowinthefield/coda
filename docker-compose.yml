@@ -8,10 +8,8 @@
 # Bound to 127.0.0.1 only. There is no firewall on this host, so a 0.0.0.0 bind
 # is a LAN-wide bind -- same convention as healthchecks/glance/parcels.
 #
-# The named volume lives under /var/lib/docker/volumes on the root nvme (ext4).
-# It must NOT go on the kura ZFS pool: that pool is on an external Thunderbolt
-# enclosure throwing ~3k correctable PCIe errors/day, with mirror-0 at 98.9%
-# full. Postgres on COW+flaky is the wrong place for this.
+# The reproducible mirror and its import files live on kura to spare NVMe space.
+# See docs/adr/0006-musicbrainz-storage-on-kura.md. coda.db stays on NVMe.
 
 services:
   coda-mb:
@@ -46,16 +44,22 @@ services:
       - -c
       - full_page_writes=off
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - type: bind
+        source: /kura/coda/pgdata
+        target: /var/lib/postgresql/data
+        bind:
+          create_host_path: false
       # Read-only: \copy streams client-side, but a bind mount lets us use
       # server-side COPY for the large tables if load time demands it.
-      - ./data/mb:/dumps:ro
+      - type: bind
+        source: /kura/coda/mb
+        target: /dumps
+        read_only: true
+        bind:
+          create_host_path: false
     shm_size: 1gb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U coda -d coda_mb"]
       interval: 10s
       timeout: 5s
       retries: 5
-
-volumes:
-  pgdata:
