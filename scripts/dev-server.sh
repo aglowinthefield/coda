@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 # rust-embed needs ui/dist at compile time.
+[ -d ui/node_modules ] || npm --prefix ui ci
 [ -d ui/dist ] || npm --prefix ui run build
 
 # A worktree gets a snapshot of the main checkout's coda.db, not the file
