@@ -25,6 +25,9 @@ pub const SEARCH_RATE_SECONDS_KEY: &str = "search.rate_seconds";
 pub const SEARCH_BURST_KEY: &str = "search.burst";
 
 const DEFAULT_RATE: Duration = Duration::from_secs(20);
+/// A sub-second rate rounds towards a bucket that is always full, i.e. no
+/// governor; an hour per search is already a stop.
+const RATE_RANGE_SECS: std::ops::RangeInclusive<f64> = 1.0..=3600.0;
 const DEFAULT_BURST: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,14 +71,20 @@ impl Default for GovernorConfig {
 }
 
 impl GovernorConfig {
-    /// Read the config; absent or invalid values fall back to the defaults.
+    /// Read the config; absent or invalid values fall back to the defaults,
+    /// and a valid rate is clamped to [`RATE_RANGE_SECS`].
     pub async fn load(store: &Store) -> Result<Self, Error> {
         let rate = store
             .get_setting(SEARCH_RATE_SECONDS_KEY)
             .await?
             .and_then(|s| s.parse::<f64>().ok())
             .filter(|s| s.is_finite() && *s > 0.0)
-            .map_or(DEFAULT_RATE, Duration::from_secs_f64);
+            .map(|s| s.clamp(*RATE_RANGE_SECS.start(), *RATE_RANGE_SECS.end()))
+            // `from_secs_f64` panics on overflow, which would take down both
+            // `acquire` and `GET /api/status`; the clamp makes this
+            // infallible, `try_` keeps it so if the range ever changes.
+            .and_then(|s| Duration::try_from_secs_f64(s).ok())
+            .unwrap_or(DEFAULT_RATE);
         let burst = store
             .get_setting(SEARCH_BURST_KEY)
             .await?
@@ -187,20 +196,35 @@ impl SearchGovernor {
 
 /// Counts an interactive caller as waiting until it is served or dropped, so a
 /// cancelled request does not starve background forever.
-struct InteractiveWaiting(Arc<Mutex<Option<Bucket>>>);
+struct InteractiveWaiting {
+    bucket: Arc<Mutex<Option<Bucket>>>,
+    /// Whether `new` incremented, so `drop` never decrements a count it did
+    /// not add (a `usize` underflow).
+    counted: bool,
+}
 
 impl InteractiveWaiting {
     fn new(bucket: &Arc<Mutex<Option<Bucket>>>) -> Self {
-        if let Some(b) = bucket.lock().unwrap().as_mut() {
-            b.interactive_waiting += 1;
+        let counted = match bucket.lock().unwrap().as_mut() {
+            Some(b) => {
+                b.interactive_waiting += 1;
+                true
+            }
+            None => false,
+        };
+        Self {
+            bucket: bucket.clone(),
+            counted,
         }
-        Self(bucket.clone())
     }
 }
 
 impl Drop for InteractiveWaiting {
     fn drop(&mut self) {
-        if let Some(b) = self.0.lock().unwrap().as_mut() {
+        if !self.counted {
+            return;
+        }
+        if let Some(b) = self.bucket.lock().unwrap().as_mut() {
             b.interactive_waiting -= 1;
         }
     }
@@ -305,6 +329,41 @@ mod tests {
         assert_eq!(
             GovernorConfig::load(&s).await.unwrap(),
             GovernorConfig::default()
+        );
+        for garbage in ["NaN", "inf", "-5"] {
+            s.set_setting(SEARCH_RATE_SECONDS_KEY, garbage)
+                .await
+                .unwrap();
+            let rate = GovernorConfig::load(&s).await.unwrap().rate;
+            assert_eq!(rate, DEFAULT_RATE, "{garbage}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rate_is_clamped_to_a_second_and_an_hour() {
+        let s = test_store().await;
+        // 1e20 used to panic in from_secs_f64; 1e-12 rounded to zero and
+        // turned the governor off.
+        for (setting, want) in [("1e20", SECS(3600)), ("1e-12", SECS(1)), ("0.5", SECS(1))] {
+            s.set_setting(SEARCH_RATE_SECONDS_KEY, setting)
+                .await
+                .unwrap();
+            let rate = GovernorConfig::load(&s).await.unwrap().rate;
+            assert_eq!(rate, want, "{setting}");
+        }
+    }
+
+    #[test]
+    fn uncounted_waiter_does_not_underflow_on_drop() {
+        let empty = Arc::new(Mutex::new(None));
+        let w = InteractiveWaiting::new(&empty);
+        // The bucket appears between `new` and `drop`.
+        let (_, bucket, _) = defaults();
+        *empty.lock().unwrap() = Some(bucket);
+        drop(w);
+        assert_eq!(
+            empty.lock().unwrap().as_ref().unwrap().interactive_waiting,
+            0
         );
     }
 
