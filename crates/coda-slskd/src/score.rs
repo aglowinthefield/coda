@@ -352,7 +352,10 @@ impl ReleaseFit<'_> {
     }
 }
 
-/// Greedy best-first assignment of files to MB tracks within tolerance.
+/// Optimal assignment of files to MB tracks within tolerance: the most
+/// matches, then the smallest total |Δ|.  Greedy best-first lost matches on
+/// albums of similar-length tracks (ambient, suites): with tracks 200/204 s
+/// and files 202/198 s it paired 200↔202 and stranded the rest.
 /// `None` when the release has too few known lengths to be evidence.
 fn fit_release<'a>(
     files: &[SlskdFile],
@@ -367,32 +370,60 @@ fn fit_release<'a>(
     }
 
     let tol = cfg.duration_tolerance_s;
-    let mut pairs = Vec::new();
-    for (ti, ms) in tracks.iter().enumerate() {
-        let Some(ms) = ms else { continue };
-        for (fi, f) in files.iter().enumerate() {
-            let Some(s) = f.length else { continue };
-            let d = s as f64 - *ms as f64 / 1000.0;
+    let track_ix: Vec<(usize, f64)> = tracks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, ms)| ms.map(|ms| (i, ms as f64 / 1000.0)))
+        .collect();
+    let file_ix: Vec<(usize, f64)> = files
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| f.length.map(|s| (i, s as f64)))
+        .collect();
+    let mut matches = Vec::new();
+    if !file_ix.is_empty() {
+        // A pair outside tolerance costs more than every in-tolerance pair
+        // together, so the minimum cost first maximises the match count.
+        let outside = tol * (track_ix.len().min(file_ix.len()) + 1) as f64 + 1.0;
+        let cost = |t: f64, f: f64| {
+            let d = (f - t).abs();
+            if d <= tol { d } else { outside }
+        };
+        // The solver wants rows ≤ columns; put the shorter side in rows.
+        let tracks_are_rows = track_ix.len() <= file_ix.len();
+        let (rows, cols) = if tracks_are_rows {
+            (&track_ix, &file_ix)
+        } else {
+            (&file_ix, &track_ix)
+        };
+        let matrix: Vec<Vec<f64>> = rows
+            .iter()
+            .map(|r| cols.iter().map(|c| cost(r.1, c.1)).collect())
+            .collect();
+        for (r, c) in min_cost_assignment(&matrix).into_iter().enumerate() {
+            let (t, f) = if tracks_are_rows {
+                (track_ix[r], file_ix[c])
+            } else {
+                (track_ix[c], file_ix[r])
+            };
+            let d = f.1 - t.1;
             if d.abs() <= tol {
-                pairs.push((ti, fi, d));
+                matches.push((t.0, f.0, d));
             }
         }
-    }
-    pairs.sort_by(|a, b| a.2.abs().total_cmp(&b.2.abs()));
-    let (mut used_t, mut used_f) = (vec![false; tracks.len()], vec![false; files.len()]);
-    let mut matches = Vec::new();
-    for (ti, fi, d) in pairs {
-        if !used_t[ti] && !used_f[fi] {
-            used_t[ti] = true;
-            used_f[fi] = true;
-            matches.push((ti, fi, d));
-        }
+        matches.sort_by_key(|m| m.0);
     }
 
-    // Surplus files count against the fit too, so a 14-file deluxe folder
-    // does not tie the 10-track standard release.
-    let files_with_length = files.iter().filter(|f| f.length.is_some()).count();
-    let coverage = matches.len() as f64 / known.max(files_with_length) as f64;
+    // A NULL MB length or a file without one is no data, not a mismatch, so
+    // coverage counts only pairs that could have matched.  Surplus files
+    // (a 14-file deluxe folder against the 10-track standard release) and
+    // missing ones are a separate factor on the plain counts.
+    let coverage = if matches.is_empty() {
+        0.0
+    } else {
+        matches.len() as f64 / known.min(file_ix.len()) as f64
+    };
+    let count_fit = tracks.len().min(files.len()) as f64 / tracks.len().max(files.len()) as f64;
     // 17 tracks within 1s beat 17 within 4.9s: the mean delta costs up to 20%.
     let mean = if matches.is_empty() {
         0.0
@@ -401,7 +432,7 @@ fn fit_release<'a>(
     };
     Some(ReleaseFit {
         release: r,
-        value: coverage * (1.0 - 0.2 * mean / tol),
+        value: coverage * count_fit * (1.0 - 0.2 * mean / tol),
         matches,
         tracks: tracks.len(),
     })
@@ -422,10 +453,14 @@ fn duration_part<'a>(
         );
         return (Part::insufficient(name, W_DURATION, code, detail), None);
     }
-    let best = t
+    let fits: Vec<_> = t
         .releases
         .iter()
         .filter_map(|r| fit_release(files, r, cfg))
+        .collect();
+    let skipped = t.releases.len() - fits.len();
+    let best = fits
+        .into_iter()
         // First release wins ties, so the order MB lists them is stable.
         .reduce(|a, b| if b.value > a.value { b } else { a });
     let Some(best) = best else {
@@ -436,6 +471,17 @@ fn duration_part<'a>(
         );
         return (Part::insufficient(name, W_DURATION, code, detail), None);
     };
+    if best.matches.is_empty() && skipped > 0 {
+        // The release without lengths may be the one this folder is; a miss
+        // against the others says nothing, so it must not reject.
+        let detail = format!(
+            "no file within {}s of any track on {} MB releases with lengths; \
+             {skipped} more lack lengths",
+            cfg.duration_tolerance_s,
+            t.releases.len() - skipped,
+        );
+        return (Part::insufficient(name, W_DURATION, code, detail), None);
+    }
     if best.matches.is_empty() {
         let detail = format!(
             "no file within {}s of any track on {} MB releases",
@@ -459,6 +505,71 @@ fn duration_part<'a>(
     );
     let part = Part::ok(name, W_DURATION, best.value, "duration_match", detail);
     (part, Some(best))
+}
+
+/// Minimum-cost assignment (Hungarian algorithm, O(rows² · cols)) for a
+/// `rows × cols` matrix with rows ≤ cols.  Returns each row's column.  At
+/// ~100 tracks this is well under a millisecond, and keeps the crate free of
+/// a solver dependency.
+fn min_cost_assignment(cost: &[Vec<f64>]) -> Vec<usize> {
+    let n = cost.len();
+    let m = cost.first().map_or(0, Vec::len);
+    assert!(n <= m, "rows must not outnumber columns");
+    // 1-based potentials; column 0 is the virtual start of each search.
+    let (mut u, mut v) = (vec![0.0; n + 1], vec![0.0; m + 1]);
+    // `row_of[j]`: 1-based row assigned to column j, 0 for none.
+    let mut row_of = vec![0usize; m + 1];
+    let mut way = vec![0usize; m + 1];
+    for i in 1..=n {
+        row_of[0] = i;
+        let mut j0 = 0;
+        let mut minv = vec![f64::INFINITY; m + 1];
+        let mut used = vec![false; m + 1];
+        loop {
+            used[j0] = true;
+            let i0 = row_of[j0];
+            let (mut delta, mut j1) = (f64::INFINITY, 0);
+            for j in 1..=m {
+                if used[j] {
+                    continue;
+                }
+                let cur = cost[i0 - 1][j - 1] - u[i0] - v[j];
+                if cur < minv[j] {
+                    minv[j] = cur;
+                    way[j] = j0;
+                }
+                if minv[j] < delta {
+                    delta = minv[j];
+                    j1 = j;
+                }
+            }
+            for j in 0..=m {
+                if used[j] {
+                    u[row_of[j]] += delta;
+                    v[j] -= delta;
+                } else {
+                    minv[j] -= delta;
+                }
+            }
+            j0 = j1;
+            if row_of[j0] == 0 {
+                break;
+            }
+        }
+        // Flip the augmenting path.
+        while j0 != 0 {
+            let j1 = way[j0];
+            row_of[j0] = row_of[j1];
+            j0 = j1;
+        }
+    }
+    let mut col_of = vec![0; n];
+    for j in 1..=m {
+        if row_of[j] != 0 {
+            col_of[row_of[j] - 1] = j - 1;
+        }
+    }
+    col_of
 }
 
 // ─────────────────────────── 2. Track count ─────────────────────────────────
@@ -990,6 +1101,97 @@ mod tests {
             &ScoreConfig::default(),
         );
         assert_eq!(component(&card, ComponentName::Title).value, 1.0);
+    }
+
+    #[test]
+    fn similar_lengths_are_all_matched() {
+        // Greedy took A↔x first and left B and y unmatched: 1/2.
+        let t = target(vec![release("r", &some(&[200, 204]))]);
+        let c = folder(r"a\Artist\Album", &[Some(202), Some(198)], "flac");
+        let card = score_candidate(&c, &t, &ScoreConfig::default());
+        let m: Vec<_> = card
+            .track_matches
+            .iter()
+            .map(|m| (m.filename.as_deref(), m.delta_s))
+            .collect();
+        assert_eq!(
+            m,
+            [
+                (Some("02 t.flac"), Some(-2.0)),
+                (Some("01 t.flac"), Some(-2.0))
+            ]
+        );
+        assert!(codes(&card).contains(&"duration_match"));
+        let d = component(&card, ComponentName::Duration).value;
+        assert!((d - 0.92).abs() < 1e-9, "2/2 at mean 2s: {d}");
+    }
+
+    #[test]
+    fn assignment_prefers_the_smaller_total_delta() {
+        // Row 0 alone would take column 0 (cost 1), but 0→2 plus 1→1 totals
+        // 1 against 0→0 plus 1→1's 2.
+        assert_eq!(
+            min_cost_assignment(&[vec![1.0, 3.0, 0.0], vec![3.0, 1.0, 4.0]]),
+            [2, 1]
+        );
+        // Taking the cheapest cell first (0) would force 9: 0+9 > 2+2.
+        assert_eq!(
+            min_cost_assignment(&[vec![0.0, 2.0], vec![2.0, 9.0]]),
+            [1, 0]
+        );
+    }
+
+    fn fit_value(lengths: &[Option<i32>], mb: &[Option<u32>]) -> f64 {
+        let c = folder(r"a\Album", lengths, "flac");
+        fit_release(&c.files, &release("r", mb), &ScoreConfig::default())
+            .unwrap()
+            .value
+    }
+
+    #[test]
+    fn missing_lengths_are_no_data_but_surplus_files_cost() {
+        let ten: Vec<u32> = (0..10).map(|i| 200 + 10 * i).collect();
+        let files: Vec<_> = ten.iter().map(|&l| Some(l as i32)).collect();
+        // Two NULL MB lengths: was capped at 8/10.
+        let mut mb = some(&ten);
+        mb[3] = None;
+        mb[7] = None;
+        assert_eq!(fit_value(&files, &mb), 1.0);
+        // Four files without a length: was capped at 6/10.
+        let mut sparse = files.clone();
+        for i in [0, 2, 4, 6] {
+            sparse[i] = None;
+        }
+        assert_eq!(fit_value(&sparse, &some(&ten)), 1.0);
+        // Four surplus files on a 10-track release.
+        let mut deluxe = files.clone();
+        deluxe.extend([Some(999), Some(1999), Some(2999), Some(3999)]);
+        assert!((fit_value(&deluxe, &some(&ten)) - 10.0 / 14.0).abs() < 1e-9);
+        // Four files short of the release.
+        assert!((fit_value(&files[..6], &some(&ten)) - 0.6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn release_without_lengths_keeps_duration_from_rejecting() {
+        // The folder is the release MB has no lengths for; the one release
+        // with lengths is a different edition.
+        let t = target(vec![
+            release("other", &some(&[400, 120, 330, 90])),
+            release("real", &[None; 4]),
+        ]);
+        let lengths: Vec<_> = LENGTHS.iter().map(|&l| Some(l as i32)).collect();
+        let card = score_candidate(
+            &folder(r"a\Artist\Album", &lengths, "flac"),
+            &t,
+            &ScoreConfig::default(),
+        );
+        let d = component(&card, ComponentName::Duration);
+        assert_eq!(d.status, ComponentStatus::InsufficientData);
+        assert_eq!(
+            card.reasons[0].detail,
+            "no file within 5s of any track on 1 MB releases with lengths; 1 more lack lengths"
+        );
+        assert_ne!(card.verdict, Verdict::Rejected);
     }
 
     #[test]

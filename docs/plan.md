@@ -314,9 +314,12 @@ contents — search results are routinely a subset, and enqueueing the subset is
 
 ### Score card — a breakdown, never a boolean
 
-1. **Duration vector (dominant).** Per MB release in the group, greedily match candidate file
-   durations against `track.length` at ±5s, best-first; score = matched/total; keep the best-fitting
-   release in `matched_release_mbid`. Three refinements over the Lidarr plugin: if `track.length` is
+1. **Duration vector (dominant).** Per MB release in the group, match candidate file durations
+   against `track.length` at ±5s with an optimal assignment (most matches, then least total |Δ|;
+   greedy best-first strands tracks of similar length); score = matched/comparable, where tracks
+   or files without a length are no data, times a count factor for surplus or missing files; a
+   miss against the other releases never rejects while one is skipped for missing lengths; keep
+   the best-fitting release in `matched_release_mbid`. Three refinements over the Lidarr plugin: if `track.length` is
    NULL for >30% of a release mark the component **`insufficient_data`** and fall back — do not
    reject (we have MB locally and can distinguish "no data" from "mismatch"); same when peers report
    no `Length`; and score the *distribution* of deltas — 17 tracks within 1s is stronger than 17
