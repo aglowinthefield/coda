@@ -146,7 +146,9 @@ const WANTED_NOT_OWNED: &[&str] = &[
     "ff1763b1-ca5b-493e-bbe3-bfa5f7da7042",
     "04f17a32-7eba-4e5c-9b9d-2c67febec746",
     "a4ee2a92-d1ac-48ac-a9ea-542835af0bac",
-    "5e3a087b-8d9a-4b7d-b914-d552b55c7057",
+    // Replaced 5e3a087b (Henning Schmiedt - Schlafen) on 2026-10-25: it was
+    // acquired, so it is owned now. This list drifts as the library grows.
+    "fa7f41b9-d475-4ab3-950c-0737c3d28b36",
     "2380ee33-4ffc-4d3e-b57c-8bb493c2b89f",
     "27450be9-1312-4999-b30c-236d336f4526",
     "45e0a1f6-e6b0-416b-a564-1ced7f90ed8c",
