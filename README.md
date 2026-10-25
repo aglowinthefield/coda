@@ -59,6 +59,7 @@ slskd's HTTP API — coda speaks to slskd, never to the Soulseek protocol direct
 
 ```sh
 cp .env.example .env          # then set CODA_DBPASS
+mkdir -p /kura/coda/pgdata /kura/coda/mb # kura must be mounted first
 docker compose up -d coda-mb  # MusicBrainz replica, 127.0.0.1:5433
 ./scripts/import-mb.sh        # ~7.5GB download, 2-4h unattended, resumable
 ```
@@ -66,6 +67,11 @@ docker compose up -d coda-mb  # MusicBrainz replica, 127.0.0.1:5433
 `import-mb.sh` loads only the 39 tables coda queries (~19 GB) rather than the
 ~350 GB full musicbrainz-docker stack. It is idempotent: re-run it any time, and
 `--force-stage <stage>` redoes one stage and everything after it.
+
+The replica lives at `/kura/coda/pgdata`; dumps and resumable import state live
+at `/kura/coda/mb`. Mount kura before starting the container or importing.
+Compose requires both directories to exist. `coda.db` remains on NVMe.
+See [the storage decision](docs/adr/0006-musicbrainz-storage-on-kura.md).
 
 Refreshing is a re-import into a new versioned schema followed by one statement:
 

@@ -15,7 +15,7 @@
 set -euo pipefail
 
 BASE_URL=${BASE_URL:-https://data.metabrainz.org/pub/musicbrainz/data/fullexport}
-DATA_DIR=${DATA_DIR:-/home/redbean/var/coda/data/mb}
+DATA_DIR=${DATA_DIR:-/kura/coda/mb}
 PGHOST=${PGHOST:-localhost}
 PGPORT=${PGPORT:-5433}
 PGUSER=${PGUSER:-coda}
