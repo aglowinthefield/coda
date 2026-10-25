@@ -10,6 +10,7 @@
 pub mod client;
 pub mod gate;
 pub mod grouper;
+pub mod score;
 pub mod types;
 
 pub use gate::{ACQUISITION_PAUSED_KEY, SlskdWriter, WriteGate, WriteGateError};

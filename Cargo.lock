@@ -468,8 +468,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "strsim",
  "thiserror",
  "tokio",
+ "unicode-normalization",
  "uuid",
 ]
 
