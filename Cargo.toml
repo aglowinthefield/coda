@@ -45,3 +45,11 @@ secrecy = "0.10"
 
 # Property-based testing. Dev only -- never in production binaries.
 proptest = "1"
+
+# Faster links and a smaller target/: file:line backtraces stay, full
+# variable-level debuginfo goes (add it back locally when stepping in a debugger).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

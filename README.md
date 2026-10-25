@@ -84,8 +84,14 @@ statement with the previous schema name.
 
 ### Development
 
-Run these in two panes from the checkout or worktree you want to watch
-(`cargo install --locked watchexec-cli` once):
+Tools, once: `cargo install --locked watchexec-cli sccache cargo-nextest`, then
+put `[build] rustc-wrapper = "sccache"` in `~/.cargo/config.toml` so every
+worktree shares compiled dependencies instead of rebuilding them.
+
+`npm test` runs the suite under nextest (about 1.5 s warm, versus about 5 s for
+`cargo test`) plus the doctests.
+
+Run these in two panes from the checkout or worktree you want to watch:
 
 ```sh
 npm run server   # coda-server on 127.0.0.1:8770, rebuilt and restarted on Rust/SQL changes

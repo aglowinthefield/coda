@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # Branch pushes are covered by their PR; running on both doubled every run.
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -26,11 +28,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.98.1
         with:
           components: rustfmt, clippy
+      # Without a cache every run compiled all dependencies (~8 min jobs).
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@nextest
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo nextest run --workspace
         env:
           CODA_SKIP_LIVE: "1"
+      # nextest does not run doctests.
+      - run: cargo test --workspace --doc
       # Verify the committed openapi.json and api-schema.d.ts are up to date.
       # Any handler change that adds or removes a field must regenerate both.
       - name: Check OpenAPI spec and TS types are up to date
