@@ -1,7 +1,15 @@
-import { Link, Outlet } from '@tanstack/react-router'
+import { Outlet, useRouterState } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useState } from 'react'
-import { api, type DepHealth, type ReplicaInfo } from '../api'
+import { TriangleAlertIcon } from 'lucide-react'
+import { api, type DepHealth } from '@/api'
+import { AppSidebar } from '@/components/app-sidebar'
+import { SearchPalette } from '@/components/search-palette'
+import { ThemeToggle } from '@/components/theme-toggle'
+import { Badge } from '@/components/ui/badge'
+import { Separator } from '@/components/ui/separator'
+import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
 
 const DEP_LABELS: Record<string, string> = {
   mb: 'MusicBrainz replica',
@@ -10,10 +18,35 @@ const DEP_LABELS: Record<string, string> = {
   betanin: 'betanin',
 }
 
+/** MusicBrainz snapshot date and age from GET /api/replica. */
+function ReplicaInfo() {
+  const replica = useQuery({
+    queryKey: ['replica'],
+    queryFn: api.replica,
+    retry: false,
+    staleTime: Infinity,
+  })
+
+  if (replica.isError) {
+    return <span className="text-xs text-destructive">Replica unreachable</span>
+  }
+  if (!replica.data) return null
+  const r = replica.data
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span className={cn('text-xs', r.stale ? 'text-destructive' : 'text-muted-foreground')}>
+          MB {r.snapshot_date} ({r.age_days}d){r.stale && ' stale'}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>Schema {r.schema_name}</TooltipContent>
+    </Tooltip>
+  )
+}
+
 /**
- * Polls GET /api/status and shows searches/hr and kill-switch state in the
- * nav bar. Returns null while loading or if the request fails (e.g. on the
- * login page where the endpoint returns 401).
+ * Polls GET /api/status and shows searches/hr and kill-switch state.
+ * Renders nothing while loading or if the request fails.
  */
 function StatusBar() {
   const { data } = useQuery({
@@ -26,24 +59,26 @@ function StatusBar() {
   if (!data) return null
 
   return (
-    <div className="flex items-center gap-4 text-xs" style={{ color: 'var(--text-muted)' }}>
-      <span title="Search attempts in the last hour">
-        {data.searches_last_hour}/hr
-      </span>
+    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span>{data.searches_last_hour}/hr</span>
+        </TooltipTrigger>
+        <TooltipContent>Search attempts in the last hour</TooltipContent>
+      </Tooltip>
       {data.kill_switch_active && (
-        <span
-          className="rounded px-2 py-0.5 font-medium"
-          style={{ background: '#7f1d1d', color: '#fca5a5' }}
-          title="Acquisition is paused — use POST /api/acquisition/pause to resume"
-        >
-          Kill switch on
-        </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Badge variant="destructive">Kill switch on</Badge>
+          </TooltipTrigger>
+          <TooltipContent>Acquisition is paused. Use POST /api/acquisition/pause to resume.</TooltipContent>
+        </Tooltip>
       )}
     </div>
   )
 }
 
-export function RootLayout() {
+function DependencyBanner() {
   const health = useQuery({
     queryKey: ['health'],
     queryFn: api.health,
@@ -59,71 +94,43 @@ export function RootLayout() {
         .map(([name]) => DEP_LABELS[name] ?? name)
     : []
 
-  const [replica, setReplica] = useState<ReplicaInfo | null>(null)
-  const [replicaErr, setReplicaErr] = useState<string | null>(null)
+  if (depsDown.length === 0) return null
+  return (
+    <div
+      role="alert"
+      className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-6 py-2 text-sm text-destructive"
+    >
+      <TriangleAlertIcon className="size-4 shrink-0" />
+      {depsDown.join(', ')} unavailable. Jobs are paused until the connection is restored.
+    </div>
+  )
+}
 
-  useEffect(() => {
-    api.replica()
-      .then(setReplica)
-      .catch((e: Error) => setReplicaErr(e.message))
-  }, [])
+export function RootLayout() {
+  const pathname = useRouterState({ select: (s) => s.location.pathname })
+
+  // The login page stands alone; the shell's queries would only 401 there.
+  if (pathname === '/login') return <Outlet />
 
   return (
-    <div className="min-h-screen flex flex-col">
-      <nav
-        className="border-b px-6 py-3 flex items-center gap-6 text-sm"
-        style={{ borderColor: 'var(--border)', background: 'var(--bg-subtle)' }}
-      >
-        <span className="font-semibold" style={{ color: 'var(--accent)' }}>coda</span>
-        <Link
-          to="/watches"
-          className="hover:underline"
-          style={{ color: 'var(--text-muted)' }}
-          activeProps={{ style: { color: 'var(--accent)' } }}
-        >
-          Watches
-        </Link>
-        <Link
-          to="/wanted"
-          className="hover:underline"
-          style={{ color: 'var(--text-muted)' }}
-          activeProps={{ style: { color: 'var(--accent)' } }}
-        >
-          Wanted
-        </Link>
-        <div className="ml-auto flex items-center gap-4">
-          <div className="flex items-center gap-2">
-            {replicaErr && (
-              <span className="text-xs" style={{ color: 'var(--error)' }}>
-                replica unreachable
-              </span>
-            )}
-            {replica && (
-              <span
-                className="text-xs"
-                style={{
-                  color: replica.stale ? 'var(--error)' : 'var(--text-muted)',
-                }}
-                title={`schema ${replica.schema_name}`}
-              >
-                MB {replica.snapshot_date} ({replica.age_days}d)
-                {replica.stale && ' stale'}
-              </span>
-            )}
+    <SidebarProvider>
+      <AppSidebar />
+      <SidebarInset>
+        <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-3 border-b bg-background/85 px-4 backdrop-blur">
+          <SidebarTrigger className="-ml-1" />
+          <Separator orientation="vertical" className="h-4! self-center!" />
+          <SearchPalette />
+          <div className="ml-auto flex items-center gap-4">
+            <ReplicaInfo />
+            <StatusBar />
+            <ThemeToggle />
           </div>
-          <StatusBar />
+        </header>
+        <DependencyBanner />
+        <div className="flex-1 px-6 py-8 lg:px-10">
+          <Outlet />
         </div>
-      </nav>
-      {depsDown.length > 0 && (
-        <div
-          role="alert"
-          className="px-6 py-2 text-sm"
-          style={{ background: '#7c2d12', color: '#fed7aa' }}
-        >
-          Dependency unavailable: {depsDown.join(', ')} — jobs are paused until connectivity is restored.
-        </div>
-      )}
-      <main className="flex-1 p-6"><Outlet /></main>
-    </div>
+      </SidebarInset>
+    </SidebarProvider>
   )
 }

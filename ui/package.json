@@ -11,10 +11,19 @@
     "generate": "openapi-typescript openapi.json -o src/api-schema.d.ts"
   },
   "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
+    "@fontsource-variable/instrument-sans": "^5.3.0",
     "@tanstack/react-query": "^5.83.0",
     "@tanstack/react-router": "^1.127.4",
+    "class-variance-authority": "^0.7.1",
+    "cmdk": "^1.1.1",
+    "cn": "^0.5.0",
+    "lucide-react": "^1.61.0",
+    "radix-ui": "^1.8.1",
     "react": "^19.2.8",
-    "react-dom": "^19.2.8"
+    "react-dom": "^19.2.8",
+    "sonner": "^2.0.8",
+    "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.64.0",
@@ -25,6 +34,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "openapi-typescript": "^7.13.0",
     "oxlint": "^1.81.0",
+    "shadcn": "^4.22.1",
     "tailwindcss": "^4.1.11",
     "typescript": "~6.0.2",
     "vite": "^8.3.0"
