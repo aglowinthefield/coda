@@ -10,6 +10,7 @@ pub(crate) mod auth;
 mod events;
 mod health;
 mod replica;
+mod search;
 mod status;
 mod wanted;
 mod watches;
@@ -40,6 +41,7 @@ fn protected() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .merge(watches::router())
         .merge(wanted::router())
+        .merge(search::router())
         .merge(acquisition::router())
         .merge(replica::router())
         .merge(status::router())

@@ -316,6 +316,111 @@
         ]
       }
     },
+    "/api/wanted/{id}": {
+      "get": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Everything the album page needs about one wanted item.",
+        "operationId": "wanted_detail",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Wanted item id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "attempts",
+            "in": "query",
+            "description": "How many of the latest attempts to include. Default 3.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Album detail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WantedDetailOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "No such wanted item"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/wanted/{id}/search": {
+      "post": {
+        "tags": [
+          "search"
+        ],
+        "summary": "Queue an interactive search for one wanted item.",
+        "description": "The search runs in the job runner; progress arrives on `/api/events` as\n`job.progress` events and the result on `GET /api/wanted/{id}`.",
+        "operationId": "start_search",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Wanted item id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Search queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchQueuedOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "No such wanted item"
+          },
+          "409": {
+            "description": "Paused, already searching, or not searchable in its state"
+          },
+          "503": {
+            "description": "slskd is not configured"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/watches": {
       "get": {
         "tags": [
@@ -515,6 +620,171 @@
           }
         }
       },
+      "AttemptOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "started_at",
+          "queries",
+          "slskd_search_ids",
+          "candidates"
+        ],
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CandidateOut"
+            },
+            "description": "Every candidate, rejected ones included, best score first."
+          },
+          "file_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "grabbed | candidates | no_results | all_rejected | error; null while running."
+          },
+          "queries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ladder queries actually issued, in order."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "response_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "slskd_search_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "started_at": {
+            "type": "string"
+          }
+        }
+      },
+      "CandidateOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "username",
+          "remote_folder",
+          "files",
+          "score",
+          "verdict",
+          "components",
+          "reasons",
+          "track_matches"
+        ],
+        "properties": {
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ComponentOut"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileOut"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "matched_release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReasonOut"
+            }
+          },
+          "remote_folder": {
+            "type": "string",
+            "description": "Verbatim Soulseek path, `\\`-separated."
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
+          },
+          "track_matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackMatchOut"
+            }
+          },
+          "username": {
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "description": "auto_grab | below_floor | rejected"
+          }
+        }
+      },
+      "ComponentOut": {
+        "type": "object",
+        "required": [
+          "name",
+          "value",
+          "weight",
+          "status"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "duration | track_count | format | peer | title | negative_tokens"
+          },
+          "status": {
+            "type": "string",
+            "description": "ok | insufficient_data"
+          },
+          "value": {
+            "type": "number",
+            "format": "double"
+          },
+          "weight": {
+            "type": "number",
+            "format": "double",
+            "description": "Effective weight; `value * weight` is the contribution."
+          }
+        }
+      },
       "DepHealth": {
         "type": "object",
         "required": [
@@ -549,6 +819,52 @@
           "not_configured"
         ]
       },
+      "FileOut": {
+        "type": "object",
+        "required": [
+          "filename",
+          "size"
+        ],
+        "properties": {
+          "bit_depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "bit_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "filename": {
+            "type": "string",
+            "description": "Full verbatim Soulseek path."
+          },
+          "length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Seconds."
+          },
+          "sample_rate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "HealthOut": {
         "type": "object",
         "required": [
@@ -571,6 +887,35 @@
           "slskd": {
             "$ref": "#/components/schemas/DepHealth",
             "description": "slskd connectivity -- reported once the URL is configured (M4)."
+          }
+        }
+      },
+      "HistoryOut": {
+        "type": "object",
+        "required": [
+          "to_state",
+          "reason",
+          "actor",
+          "at"
+        ],
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "from_state": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "to_state": {
+            "type": "string"
           }
         }
       },
@@ -598,6 +943,82 @@
           }
         }
       },
+      "ReasonOut": {
+        "type": "object",
+        "required": [
+          "code",
+          "detail",
+          "delta"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "delta": {
+            "type": "number",
+            "format": "double"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      },
+      "ReleaseOut": {
+        "type": "object",
+        "required": [
+          "release_mbid",
+          "title",
+          "formats",
+          "media"
+        ],
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              }
+            },
+            "description": "Per medium, per track: length in milliseconds, null where MB has none."
+          },
+          "release_mbid": {
+            "type": "string"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "ReplicaOut": {
         "type": "object",
         "description": "MusicBrainz replica snapshot freshness.",
@@ -620,6 +1041,18 @@
           },
           "stale": {
             "type": "boolean"
+          }
+        }
+      },
+      "SearchQueuedOut": {
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "properties": {
+          "job_id": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -657,6 +1090,135 @@
             "type": "integer",
             "format": "int64",
             "description": "slskd searches issued in the last hour (not attempts)."
+          }
+        }
+      },
+      "TrackMatchOut": {
+        "type": "object",
+        "required": [
+          "medium",
+          "position"
+        ],
+        "properties": {
+          "delta_s": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "file_length_s": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mb_length_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "medium": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "WantedDetailOut": {
+        "type": "object",
+        "description": "One wanted album: MB metadata and tracklists, ownership, state history and\nthe latest attempts with every candidate considered.",
+        "required": [
+          "id",
+          "rg_mbid",
+          "state",
+          "source",
+          "added_at",
+          "owned",
+          "releases",
+          "history",
+          "attempts"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "string"
+          },
+          "artist_credit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttemptOut"
+            },
+            "description": "Newest first."
+          },
+          "first_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryOut"
+            },
+            "description": "Newest first."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "owned": {
+            "type": "boolean",
+            "description": "Asked of beets at request time."
+          },
+          "primary_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseOut"
+            }
+          },
+          "rg_mbid": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

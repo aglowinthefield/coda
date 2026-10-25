@@ -137,7 +137,10 @@ impl MbReplica {
     /// auth-layer tests can build the real router without a live Postgres
     /// instance. Do not use in production code.
     pub fn for_testing() -> Self {
+        // Nothing listens there: fail in a second, not the default 30 s of
+        // reconnect attempts, so handler tests that degrade past MB stay fast.
         let pool = PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(1))
             .connect_lazy("postgresql://localhost/coda_test")
             .expect("URL parses for lazy pool");
         Self { pool }
