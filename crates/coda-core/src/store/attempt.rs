@@ -205,7 +205,12 @@ impl Store {
                     score_breakdown, reasons, matched_release_mbid, verdict
              FROM candidate
              WHERE attempt_id IN (SELECT value FROM json_each(?1))
-             ORDER BY attempt_id, score DESC, id",
+             -- Verdict before score; mirrors coda-server's search::rank.
+             ORDER BY attempt_id,
+                      CASE verdict WHEN 'auto_grab' THEN 0 WHEN 'manual_grab' THEN 0
+                                   WHEN 'below_floor' THEN 1 WHEN 'superseded' THEN 2
+                                   ELSE 3 END,
+                      score DESC, id",
         )
         .bind(ids)
         .fetch_all(&self.pool)

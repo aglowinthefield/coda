@@ -400,9 +400,24 @@ impl From<Priority> for SearchPriority {
     }
 }
 
-/// Best first; a stable sort keeps grouping order among equal scores.
+/// Verdict first, then score, so an auto-grabbable folder never ranks under
+/// one that scored higher only because missing durations shifted weight onto
+/// the other components. A stable sort keeps grouping order among ties.
 fn rank(scored: &mut [(CandidateFolder, ScoreCard)]) {
-    scored.sort_by(|a, b| b.1.score.total_cmp(&a.1.score));
+    scored.sort_by(|a, b| {
+        verdict_rank(a.1.verdict)
+            .cmp(&verdict_rank(b.1.verdict))
+            .then(b.1.score.total_cmp(&a.1.score))
+    });
+}
+
+/// Keep in step with the ORDER BY in `Store::candidates_for_attempts`.
+fn verdict_rank(v: Verdict) -> u8 {
+    match v {
+        Verdict::AutoGrab => 0,
+        Verdict::BelowFloor => 1,
+        Verdict::Rejected => 2,
+    }
 }
 
 fn to_new_candidate((c, card): &(CandidateFolder, ScoreCard)) -> NewCandidate {
@@ -732,18 +747,17 @@ pub(crate) mod tests {
                 )
             })
             .collect();
-        // Ranked by score alone: carol's missing durations hand their weight
-        // to the other components, so she outscores alice yet cannot auto-grab.
+        // Verdict first: alice auto-grabs, carol has no duration evidence.
         assert_eq!(
             got,
             [
-                ("carol", r"@@c\Some Artist\Big Album", "below_floor", 3),
                 (
                     "alice",
                     r"@@a\Music\Some Artist - Big Album",
                     "auto_grab",
                     3
                 ),
+                ("carol", r"@@c\Some Artist\Big Album", "below_floor", 3),
                 ("bob", r"@@b\Big Album", "rejected", 1),
             ]
         );
@@ -755,29 +769,29 @@ pub(crate) mod tests {
                 .collect()
         };
         assert!(
-            codes(0).contains(&"no_duration_evidence".into()),
+            codes(1).contains(&"no_duration_evidence".into()),
             "{:?}",
-            codes(0)
+            codes(1)
         );
-        assert_eq!(codes(0).last().unwrap(), "directory_unavailable");
-        assert_eq!(codes(1).last().unwrap(), "directory_enumerated");
+        assert_eq!(codes(1).last().unwrap(), "directory_unavailable");
+        assert_eq!(codes(0).last().unwrap(), "directory_enumerated");
         assert!(
             codes(2).contains(&"track_count_out_of_range".into()),
             "{:?}",
             codes(2)
         );
         assert!(!codes(2).iter().any(|c| c.starts_with("directory_")));
-        let carol: Vec<Value> = serde_json::from_str(&stored[0].candidate.reasons).unwrap();
+        let carol: Vec<Value> = serde_json::from_str(&stored[1].candidate.reasons).unwrap();
         assert_eq!(
             carol.last().unwrap()["detail"],
             r"peer offline listing @@c\Some Artist\Big Album; scored on the search-result files"
         );
 
-        let alice = &stored[1].candidate;
+        let alice = &stored[0].candidate;
         // Listings carry no lengths (live slskd), so the listed-only third
-        // track adds count evidence but no duration: the two timed files fit
-        // the standard edition best.
-        assert_eq!(alice.matched_release_mbid.as_deref(), Some(STANDARD));
+        // track adds count evidence but no duration. A file without a length
+        // is no data, not a mismatch, so the 3-file count picks the deluxe.
+        assert_eq!(alice.matched_release_mbid.as_deref(), Some(RELEASE));
         let reasons: Vec<Value> = serde_json::from_str(&alice.reasons).unwrap();
         assert_eq!(
             reasons.last().unwrap()["detail"],
@@ -791,7 +805,10 @@ pub(crate) mod tests {
                 .any(|f| f.filename == r"@@a\Music\Some Artist - Big Album\CD2\02 Three.flac")
         );
         let breakdown: Value = serde_json::from_str(&alice.score_breakdown).unwrap();
-        assert_eq!(breakdown["track_matches"].as_array().unwrap().len(), 2);
+        // One row per deluxe track; the listed-only third has no length to pair.
+        let tm = breakdown["track_matches"].as_array().unwrap();
+        let paired: Vec<_> = tm.iter().map(|t| t["delta_s"].is_number()).collect();
+        assert_eq!(paired, [true, true, false]);
         assert_eq!(breakdown["components"][0]["name"], "duration");
 
         assert_eq!(state_of(&s, id).await, "candidates");
