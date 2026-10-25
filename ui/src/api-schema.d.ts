@@ -147,6 +147,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/wanted/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Everything the album page needs about one wanted item. */
+        get: operations["wanted_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/wanted/{id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Queue an interactive search for one wanted item.
+         * @description The search runs in the job runner; progress arrives on `/api/events` as
+         *     `job.progress` events and the result on `GET /api/wanted/{id}`.
+         */
+        post: operations["start_search"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/watches": {
         parameters: {
             query?: never;
@@ -222,6 +260,53 @@ export interface components {
             id: number;
             name: string;
         };
+        AttemptOut: {
+            /** @description Every candidate, rejected ones included, best score first. */
+            candidates: components["schemas"]["CandidateOut"][];
+            /** Format: int64 */
+            file_count?: number | null;
+            finished_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            /** @description grabbed | candidates | no_results | all_rejected | error; null while running. */
+            outcome?: string | null;
+            /** @description The ladder queries actually issued, in order. */
+            queries: string[];
+            reason?: string | null;
+            /** Format: int64 */
+            response_count?: number | null;
+            slskd_search_ids: string[];
+            started_at: string;
+        };
+        CandidateOut: {
+            components: components["schemas"]["ComponentOut"][];
+            files: components["schemas"]["FileOut"][];
+            /** Format: int64 */
+            id: number;
+            matched_release_mbid?: string | null;
+            reasons: components["schemas"]["ReasonOut"][];
+            /** @description Verbatim Soulseek path, `\`-separated. */
+            remote_folder: string;
+            /** Format: double */
+            score: number;
+            track_matches: components["schemas"]["TrackMatchOut"][];
+            username: string;
+            /** @description auto_grab | below_floor | rejected */
+            verdict: string;
+        };
+        ComponentOut: {
+            /** @description duration | track_count | format | peer | title | negative_tokens */
+            name: string;
+            /** @description ok | insufficient_data */
+            status: string;
+            /** Format: double */
+            value: number;
+            /**
+             * Format: double
+             * @description Effective weight; `value * weight` is the contribution.
+             */
+            weight: number;
+        };
         DepHealth: {
             error?: string | null;
             /** Format: int64 */
@@ -234,6 +319,23 @@ export interface components {
          * @enum {string}
          */
         DepStatus: "ok" | "down" | "not_configured";
+        FileOut: {
+            /** Format: int32 */
+            bit_depth?: number | null;
+            /** Format: int32 */
+            bit_rate?: number | null;
+            /** @description Full verbatim Soulseek path. */
+            filename: string;
+            /**
+             * Format: int32
+             * @description Seconds.
+             */
+            length?: number | null;
+            /** Format: int32 */
+            sample_rate?: number | null;
+            /** Format: int64 */
+            size: number;
+        };
         HealthOut: {
             beets: components["schemas"]["DepHealth"];
             /** @description betanin connectivity -- reported once the URL is configured (M4). */
@@ -241,6 +343,13 @@ export interface components {
             mb: components["schemas"]["DepHealth"];
             /** @description slskd connectivity -- reported once the URL is configured (M4). */
             slskd: components["schemas"]["DepHealth"];
+        };
+        HistoryOut: {
+            actor: string;
+            at: string;
+            from_state?: string | null;
+            reason: string;
+            to_state: string;
         };
         /** @description POST body for login. */
         LoginBody: {
@@ -250,6 +359,22 @@ export interface components {
         LoginOk: {
             ok: boolean;
         };
+        ReasonOut: {
+            code: string;
+            /** Format: double */
+            delta: number;
+            detail: string;
+        };
+        ReleaseOut: {
+            country?: string | null;
+            date?: string | null;
+            formats: string[];
+            /** @description Per medium, per track: length in milliseconds, null where MB has none. */
+            media: (number | null)[][];
+            release_mbid: string;
+            status?: string | null;
+            title: string;
+        };
         /** @description MusicBrainz replica snapshot freshness. */
         ReplicaOut: {
             /** Format: int64 */
@@ -257,6 +382,10 @@ export interface components {
             schema_name: string;
             snapshot_date: string;
             stale: boolean;
+        };
+        SearchQueuedOut: {
+            /** Format: int64 */
+            job_id: number;
         };
         /**
          * @description Snapshot of search-budget consumption and the global kill switch.
@@ -285,6 +414,43 @@ export interface components {
              * @description slskd searches issued in the last hour (not attempts).
              */
             searches_last_hour: number;
+        };
+        TrackMatchOut: {
+            /** Format: double */
+            delta_s?: number | null;
+            /** Format: int32 */
+            file_length_s?: number | null;
+            filename?: string | null;
+            /** Format: int32 */
+            mb_length_ms?: number | null;
+            /** Format: int32 */
+            medium: number;
+            /** Format: int32 */
+            position: number;
+        };
+        /**
+         * @description One wanted album: MB metadata and tracklists, ownership, state history and
+         *     the latest attempts with every candidate considered.
+         */
+        WantedDetailOut: {
+            added_at: string;
+            artist_credit?: string | null;
+            /** @description Newest first. */
+            attempts: components["schemas"]["AttemptOut"][];
+            /** Format: int32 */
+            first_year?: number | null;
+            /** @description Newest first. */
+            history: components["schemas"]["HistoryOut"][];
+            /** Format: int64 */
+            id: number;
+            /** @description Asked of beets at request time. */
+            owned: boolean;
+            primary_type?: string | null;
+            releases: components["schemas"]["ReleaseOut"][];
+            rg_mbid: string;
+            source: string;
+            state: string;
+            title?: string | null;
         };
         /** @description A wanted release group with MusicBrainz metadata hydrated at request time. */
         WantedOut: {
@@ -587,6 +753,97 @@ export interface operations {
             };
             /** @description MBID not in replica */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    wanted_detail: {
+        parameters: {
+            query?: {
+                /** @description How many of the latest attempts to include. Default 3. */
+                attempts?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Wanted item id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Album detail */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WantedDetailOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such wanted item */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    start_search: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Wanted item id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Search queued */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SearchQueuedOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such wanted item */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Paused, already searching, or not searchable in its state */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description slskd is not configured */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

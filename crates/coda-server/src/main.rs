@@ -19,6 +19,7 @@ mod error;
 mod hydrator;
 mod jobs;
 mod routes;
+mod search;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -31,7 +32,7 @@ use coda_core::Store;
 use coda_core::job::{JobEvent, JobQueue, JobRunner, JobRunnerConfig};
 use coda_mb::MbReplica;
 use hydrator::MbHydrator;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 
 /// An API key for an external service.
 ///
@@ -42,8 +43,6 @@ use secrecy::SecretString;
 /// call site that constructs the HTTP request.
 #[derive(Clone)]
 struct ApiKey {
-    /// Exposed to callers in M4 via `secrecy::ExposeSecret`.
-    #[expect(dead_code, reason = "wired to HTTP clients in M4")]
     secret: SecretString,
 }
 
@@ -83,7 +82,12 @@ struct Args {
     #[arg(long, env = "CODA_PASSWORD")]
     password: Option<String>,
 
-    /// API key for slskd. Never stored in coda.db.
+    /// slskd base URL.
+    #[arg(long, env = "CODA_SLSKD_URL", default_value = "http://localhost:5030")]
+    slskd_url: String,
+
+    /// API key for slskd. Never stored in coda.db. Without it, searching is
+    /// off and the search endpoints answer 503.
     #[arg(long, env = "CODA_SLSKD_API_KEY")]
     slskd_api_key: Option<ApiKey>,
 
@@ -127,9 +131,11 @@ struct AppState {
     /// Broadcast sender for SSE subscribers. Each `GET /api/events` call
     /// calls `.subscribe()` to get its own receiver.
     event_tx: tokio::sync::broadcast::Sender<JobEvent>,
-    /// slskd API key. Wired to the HTTP client in M4.
-    #[expect(dead_code, reason = "used by the slskd client in M4")]
-    slskd_api_key: Option<ApiKey>,
+    /// The runner's own queue, so an enqueue wakes it at once.
+    jobs: JobQueue,
+    /// None when CODA_SLSKD_API_KEY is unset. The search itself runs in the
+    /// job runner; handlers only need to know whether it can.
+    slskd: Option<coda_slskd::SlskdClient>,
     /// betanin API key. Wired to the hand-off call in M4.
     #[expect(dead_code, reason = "used by the betanin hand-off in M4")]
     betanin_api_key: Option<ApiKey>,
@@ -201,14 +207,30 @@ async fn main() -> Result<()> {
 
     jobs::seed(&jobs, backup_config.as_ref()).await?;
 
+    // The key leaves its wrapper here and only into the client's header.
+    let slskd = args
+        .slskd_api_key
+        .map(|key| coda_slskd::SlskdClient::new(&args.slskd_url, key.secret.expose_secret()));
+    if slskd.is_none() {
+        tracing::warn!("CODA_SLSKD_API_KEY not set; searching is disabled");
+    }
+    let hydrator = MbHydrator::new(mb.clone(), beets.clone());
     let handler = jobs::CodaJobHandler {
         queue: jobs.clone(),
-        mb: mb.clone(),
-        beets: beets.clone(),
+        mb,
+        beets,
         backup_config,
+        searcher: slskd.clone().map(|slskd| search::Searcher {
+            store: store.clone(),
+            // One governor for every search: its bucket is in memory.
+            governor: coda_core::governor::SearchGovernor::new(store.clone()),
+            slskd,
+            catalog: hydrator.clone(),
+            events: event_tx.clone(),
+        }),
     };
     let runner = JobRunner::new(
-        jobs,
+        jobs.clone(),
         handler,
         JobRunnerConfig {
             healthcheck_url: args.hc_ping_url,
@@ -218,12 +240,12 @@ async fn main() -> Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
 
-    let hydrator = MbHydrator::new(mb, beets);
     let state: Shared = Arc::new(AppState {
         store,
         hydrator,
         event_tx,
-        slskd_api_key: args.slskd_api_key,
+        jobs,
+        slskd,
         betanin_api_key: args.betanin_api_key,
         throttle: Arc::new(Mutex::new(HashMap::new())),
     });
@@ -256,7 +278,8 @@ pub(crate) async fn test_state() -> Shared {
     let store = coda_core::Store::open(dir.join("coda.db"))
         .await
         .expect("open test store");
-    let event_tx = JobQueue::new(store.clone()).event_sender();
+    let jobs = JobQueue::new(store.clone());
+    let event_tx = jobs.event_sender();
     Arc::new(AppState {
         store,
         hydrator: MbHydrator::new(
@@ -264,7 +287,8 @@ pub(crate) async fn test_state() -> Shared {
             coda_beets::BeetsLibrary::for_testing().await,
         ),
         event_tx,
-        slskd_api_key: None,
+        jobs,
+        slskd: None,
         betanin_api_key: None,
         throttle: Arc::new(Mutex::new(HashMap::new())),
     })

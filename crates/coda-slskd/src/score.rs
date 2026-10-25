@@ -239,7 +239,8 @@ pub fn score_candidate(c: &CandidateFolder, t: &MatchTarget, cfg: &ScoreConfig) 
     let (count, count_rejects) = track_count_part(c.files.len(), t, best.as_ref());
     // Sufficient data and not one track fits any release: a different
     // release, not a worse copy of this one.
-    let duration_rejects = duration.status == ComponentStatus::Ok && duration.value == 0.0;
+    let duration_ok = duration.status == ComponentStatus::Ok;
+    let duration_rejects = duration_ok && duration.value == 0.0;
     let parts = [
         duration,
         count,
@@ -288,8 +289,17 @@ pub fn score_candidate(c: &CandidateFolder, t: &MatchTarget, cfg: &ScoreConfig) 
     });
     reasons.extend(token_reasons);
 
+    // Track lengths are the only evidence that a folder is this release and
+    // not a same-named other one, so without them no score earns AutoGrab.
     let verdict = if count_rejects || duration_rejects {
         Verdict::Rejected
+    } else if !duration_ok {
+        reasons.push(Reason {
+            code: "no_duration_evidence".into(),
+            detail: "no usable track lengths; a person decides".into(),
+            delta: 0.0,
+        });
+        Verdict::BelowFloor
     } else if score >= cfg.auto_grab_floor {
         Verdict::AutoGrab
     } else {
@@ -731,7 +741,7 @@ fn negative_token_reasons(folder: &str, t: &MatchTarget) -> Vec<Reason> {
 fn title_part(folder: &str, t: &MatchTarget, cfg: &ScoreConfig) -> Part {
     let mut parts: Vec<&str> = folder.rsplit('\\').collect();
     // A `CD1` directory names a disc, not the album; look one level up.
-    if parts.len() > 1 && is_disc_dir(parts[0]) {
+    if parts.len() > 1 && crate::grouper::is_disc_folder(parts[0]) {
         parts.remove(0);
     }
     let name = norm(&strip_brackets(parts[0]));
@@ -764,14 +774,6 @@ fn title_part(folder: &str, t: &MatchTarget, cfg: &ScoreConfig) -> Part {
     };
     let detail = format!("folder \"{name}\" vs \"{artist_title}\": similarity {sim:.2}");
     Part::ok(ComponentName::Title, W_TITLE, sim, code, detail)
-}
-
-fn is_disc_dir(s: &str) -> bool {
-    let n = norm(s).replace(' ', "");
-    ["cd", "disc", "disk"].iter().any(|p| {
-        n.strip_prefix(p)
-            .is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
-    })
 }
 
 /// Drops `[...]`, `(...)` and `{...}`: release tags like `[WEB FLAC]` or
@@ -998,7 +1000,14 @@ mod tests {
         assert_eq!(d.status, ComponentStatus::InsufficientData);
         assert_eq!(d.weight, 0.0);
         assert_eq!(codes(&card)[0], "duration_insufficient_data");
-        assert_ne!(card.verdict, Verdict::Rejected);
+        // Everything else matches, so only the missing evidence holds it back.
+        assert!(
+            card.score >= ScoreConfig::default().auto_grab_floor,
+            "{}",
+            card.score
+        );
+        assert_eq!(card.verdict, Verdict::BelowFloor);
+        assert_eq!(codes(&card).last(), Some(&"no_duration_evidence"));
         assert_eq!(card.matched_release_mbid, None);
         // The other components' weights are renormalised to 1.
         let w: f64 = card.components[..5].iter().map(|c| c.weight).sum();
@@ -1015,7 +1024,8 @@ mod tests {
         );
         let d = component(&card, ComponentName::Duration);
         assert_eq!(d.status, ComponentStatus::InsufficientData);
-        assert_ne!(card.verdict, Verdict::Rejected);
+        assert_eq!(card.verdict, Verdict::BelowFloor);
+        assert_eq!(codes(&card).last(), Some(&"no_duration_evidence"));
     }
 
     #[test]

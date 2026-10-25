@@ -437,6 +437,7 @@ dependencies = [
  "coda-beets",
  "coda-core",
  "coda-mb",
+ "coda-slskd",
  "dotenvy",
  "mime_guess",
  "password-hash",

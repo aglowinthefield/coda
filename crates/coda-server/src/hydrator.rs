@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use coda_beets::{BeetsLibrary, OwnedBy};
-use coda_mb::{MbReplica, ReleaseGroupRef};
+use coda_mb::{MatchSubject, MbReplica, ReleaseGroupRef};
 use uuid::Uuid;
 
 /// Metadata and ownership for one release group, as needed by list views.
@@ -25,6 +25,8 @@ pub struct Hydrated {
     pub owned: bool,
 }
 
+/// Clone is cheap: both handles are pooled connections.
+#[derive(Clone)]
 pub struct MbHydrator {
     mb: MbReplica,
     beets: BeetsLibrary,
@@ -139,6 +141,23 @@ impl MbHydrator {
         release_mbids: &[String],
     ) -> Result<Option<OwnedBy>, coda_beets::Error> {
         self.beets.owns_release_group(rg_mbid, release_mbids).await
+    }
+
+    /// Decision-time ownership with the release-level fallback, which costs
+    /// an MB query only when the release-group id is absent from beets.
+    pub async fn owned_at_decision(&self, rg: Uuid) -> anyhow::Result<Option<OwnedBy>> {
+        let rg_str = rg.to_string();
+        if let Some(by) = self.beets.owns_release_group(&rg_str, &[]).await? {
+            return Ok(Some(by));
+        }
+        let releases = self.mb.release_mbids(rg).await?;
+        Ok(self.beets.owns_release_group(&rg_str, &releases).await?)
+    }
+
+    /// Everything the scorer and search ladder need about one release group,
+    /// or `None` when the replica does not have it.
+    pub async fn match_subject(&self, rg: Uuid) -> Result<Option<MatchSubject>, coda_mb::Error> {
+        self.mb.match_subject(rg).await
     }
 }
 

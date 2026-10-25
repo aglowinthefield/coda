@@ -13,6 +13,7 @@ mod settings;
 mod wanted;
 mod watch;
 
+pub use attempt::{AttemptResult, AttemptRow, CandidateRow, NewCandidate};
 pub use grab::{Grab, Handoff};
 pub use settings::ACQUISITION_PAUSED_KEY;
 pub use wanted::{WantedItem, WantedSource, WantedState, WantedStateHistoryRow};
