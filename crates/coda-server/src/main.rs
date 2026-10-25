@@ -96,7 +96,8 @@ struct Args {
     betanin_api_key: Option<ApiKey>,
 
     /// Disable session authentication. Use only on a trusted network.
-    #[arg(long)]
+    /// `CODA_NO_AUTH=1` in `.env` turns it on for dev without editing scripts.
+    #[arg(long, env = "CODA_NO_AUTH", value_parser = clap::builder::BoolishValueParser::new())]
     no_auth: bool,
 
     /// Directory for nightly `VACUUM INTO` snapshots.
