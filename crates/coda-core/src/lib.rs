@@ -17,8 +17,8 @@ pub mod pipeline;
 mod store;
 
 pub use store::{
-    ACQUISITION_PAUSED_KEY, Grab, Handoff, Store, WantedItem, WantedSource, WantedState,
-    WantedStateHistoryRow, Watch, WatchKind,
+    ACQUISITION_PAUSED_KEY, AttemptResult, AttemptRow, CandidateRow, Grab, Handoff, NewCandidate,
+    Store, WantedItem, WantedSource, WantedState, WantedStateHistoryRow, Watch, WatchKind,
 };
 
 #[derive(Debug, thiserror::Error)]

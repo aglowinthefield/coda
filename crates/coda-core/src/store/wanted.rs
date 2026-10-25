@@ -218,6 +218,37 @@ impl Store {
             .collect())
     }
 
+    pub async fn get_wanted(&self, id: i64) -> Result<Option<WantedItem>, Error> {
+        let row = sqlx::query(
+            "SELECT id, rg_mbid, source, state, priority, added_at FROM wanted WHERE id = ?1",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| WantedItem {
+            id: r.get("id"),
+            rg_mbid: r.get("rg_mbid"),
+            source: r.get("source"),
+            state: r.get("state"),
+            priority: r.get("priority"),
+            added_at: r.get("added_at"),
+        }))
+    }
+
+    /// Stamp a search start: `last_searched_at` and `search_attempts` feed the
+    /// background scheduler's backoff, so they move whenever a search runs.
+    pub async fn mark_searched(&self, id: i64) -> Result<(), Error> {
+        sqlx::query(
+            "UPDATE wanted SET last_searched_at = ?2, search_attempts = search_attempts + 1
+             WHERE id = ?1",
+        )
+        .bind(id)
+        .bind(self.now_iso())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn count_wanted_by_state(&self) -> Result<Vec<(String, i64)>, Error> {
         let rows =
             sqlx::query("SELECT state, count(*) AS n FROM wanted GROUP BY state ORDER BY n DESC")

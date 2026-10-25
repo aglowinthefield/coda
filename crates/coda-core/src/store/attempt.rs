@@ -4,6 +4,82 @@ use super::Store;
 use crate::Error;
 use crate::clock::to_iso;
 
+/// How an attempt ended.  `outcome` is one of the attempt.outcome CHECK
+/// values; `reason` says why when the outcome alone does not.
+#[derive(Debug, Clone, Default)]
+pub struct AttemptResult {
+    pub outcome: String,
+    pub reason: Option<String>,
+    /// The ladder queries actually issued, in order.
+    pub queries: Vec<String>,
+    pub slskd_search_ids: Vec<String>,
+    pub response_count: i64,
+    pub file_count: i64,
+}
+
+/// One candidate folder as scored.  The JSON columns are opaque to the store:
+/// the scorer owns their shape, and the store keeps them verbatim.
+#[derive(Debug, Clone)]
+pub struct NewCandidate {
+    pub username: String,
+    pub remote_folder: String,
+    /// JSON array of the files scored.
+    pub files: String,
+    pub score: f64,
+    /// JSON object: score components and per-track matches.
+    pub score_breakdown: String,
+    /// JSON array of reasons.
+    pub reasons: String,
+    pub matched_release_mbid: Option<String>,
+    pub verdict: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct AttemptRow {
+    pub id: i64,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub queries: Vec<String>,
+    pub slskd_search_ids: Vec<String>,
+    pub response_count: Option<i64>,
+    pub file_count: Option<i64>,
+    pub outcome: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CandidateRow {
+    pub id: i64,
+    pub attempt_id: i64,
+    pub candidate: NewCandidate,
+}
+
+async fn insert_candidate(
+    conn: &mut sqlx::SqliteConnection,
+    attempt_id: i64,
+    c: &NewCandidate,
+) -> Result<i64, Error> {
+    let row = sqlx::query(
+        "INSERT INTO candidate
+            (attempt_id, username, remote_folder, files, score, score_breakdown,
+             reasons, matched_release_mbid, verdict)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         RETURNING id",
+    )
+    .bind(attempt_id)
+    .bind(&c.username)
+    .bind(&c.remote_folder)
+    .bind(&c.files)
+    .bind(c.score)
+    .bind(&c.score_breakdown)
+    .bind(&c.reasons)
+    .bind(&c.matched_release_mbid)
+    .bind(&c.verdict)
+    .fetch_one(conn)
+    .await?;
+    Ok(row.get(0))
+}
+
 impl Store {
     /// Count slskd searches issued by attempts started in the last hour.
     ///
@@ -36,60 +112,121 @@ impl Store {
         Ok(row.get(0))
     }
 
-    /// Close out an attempt with its outcome.
+    /// Close out an attempt and store every candidate it considered, in one
+    /// transaction: a crash mid-write must not leave an attempt that claims
+    /// an outcome but lost some of the candidates behind it.
     pub async fn finish_attempt(
         &self,
         id: i64,
         finished_at: &str,
-        outcome: &str,
-        response_count: i64,
-        file_count: i64,
+        result: &AttemptResult,
+        candidates: &[NewCandidate],
     ) -> Result<(), Error> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE attempt
                 SET finished_at = ?2,
                     outcome = ?3,
-                    response_count = ?4,
-                    file_count = ?5
+                    reason = ?4,
+                    queries = ?5,
+                    slskd_search_ids = ?6,
+                    response_count = ?7,
+                    file_count = ?8
               WHERE id = ?1",
         )
         .bind(id)
         .bind(finished_at)
-        .bind(outcome)
-        .bind(response_count)
-        .bind(file_count)
-        .execute(&self.pool)
+        .bind(&result.outcome)
+        .bind(&result.reason)
+        .bind(serde_json::to_string(&result.queries).expect("strings serialize"))
+        .bind(serde_json::to_string(&result.slskd_search_ids).expect("strings serialize"))
+        .bind(result.response_count)
+        .bind(result.file_count)
+        .execute(&mut *tx)
         .await?;
+        for c in candidates {
+            insert_candidate(&mut tx, id, c).await?;
+        }
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// The latest `limit` attempts for a wanted item, newest first.
+    pub async fn latest_attempts(
+        &self,
+        wanted_id: i64,
+        limit: i64,
+    ) -> Result<Vec<AttemptRow>, Error> {
+        let rows = sqlx::query(
+            "SELECT id, started_at, finished_at, queries, slskd_search_ids,
+                    response_count, file_count, outcome, reason
+             FROM attempt WHERE wanted_id = ?1
+             ORDER BY started_at DESC, id DESC
+             LIMIT ?2",
+        )
+        .bind(wanted_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        // Both JSON columns are written only by finish_attempt from Vec<String>.
+        let strings = |s: String| serde_json::from_str(&s).unwrap_or_default();
+        Ok(rows
+            .into_iter()
+            .map(|r| AttemptRow {
+                id: r.get("id"),
+                started_at: r.get("started_at"),
+                finished_at: r.get("finished_at"),
+                queries: strings(r.get("queries")),
+                slskd_search_ids: strings(r.get("slskd_search_ids")),
+                response_count: r.get("response_count"),
+                file_count: r.get("file_count"),
+                outcome: r.get("outcome"),
+                reason: r.get("reason"),
+            })
+            .collect())
     }
 
     // -------------------------------------------------------------- candidate
 
-    /// Record a candidate considered during an attempt.
-    pub async fn add_candidate(
+    /// Record one candidate considered during an attempt.
+    pub async fn add_candidate(&self, attempt_id: i64, c: &NewCandidate) -> Result<i64, Error> {
+        let mut conn = self.pool.acquire().await?;
+        insert_candidate(&mut conn, attempt_id, c).await
+    }
+
+    /// Every candidate of the given attempts, best score first within each.
+    pub async fn candidates_for_attempts(
         &self,
-        attempt_id: i64,
-        username: &str,
-        remote_folder: &str,
-        files: &str,
-        score: f64,
-        verdict: &str,
-    ) -> Result<i64, Error> {
-        let row = sqlx::query(
-            "INSERT INTO candidate
-                (attempt_id, username, remote_folder, files, score, verdict)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             RETURNING id",
+        attempt_ids: &[i64],
+    ) -> Result<Vec<CandidateRow>, Error> {
+        let ids = serde_json::to_string(attempt_ids).expect("ints serialize");
+        let rows = sqlx::query(
+            "SELECT id, attempt_id, username, remote_folder, files, score,
+                    score_breakdown, reasons, matched_release_mbid, verdict
+             FROM candidate
+             WHERE attempt_id IN (SELECT value FROM json_each(?1))
+             ORDER BY attempt_id, score DESC, id",
         )
-        .bind(attempt_id)
-        .bind(username)
-        .bind(remote_folder)
-        .bind(files)
-        .bind(score)
-        .bind(verdict)
-        .fetch_one(&self.pool)
+        .bind(ids)
+        .fetch_all(&self.pool)
         .await?;
-        Ok(row.get(0))
+        Ok(rows
+            .into_iter()
+            .map(|r| CandidateRow {
+                id: r.get("id"),
+                attempt_id: r.get("attempt_id"),
+                candidate: NewCandidate {
+                    username: r.get("username"),
+                    remote_folder: r.get("remote_folder"),
+                    files: r.get("files"),
+                    score: r.get("score"),
+                    score_breakdown: r.get("score_breakdown"),
+                    reasons: r.get("reasons"),
+                    matched_release_mbid: r.get("matched_release_mbid"),
+                    verdict: r.get("verdict"),
+                },
+            })
+            .collect())
     }
 
     // ------------------------------------------------------------------ prune
@@ -184,6 +321,69 @@ mod tests {
         );
     }
 
+    fn candidate(username: &str, score: f64, verdict: &str) -> NewCandidate {
+        NewCandidate {
+            username: username.into(),
+            remote_folder: r"@@x\Album".into(),
+            files: "[]".into(),
+            score,
+            score_breakdown: r#"{"components":[]}"#.into(),
+            reasons: r#"[{"code":"title_match"}]"#.into(),
+            matched_release_mbid: Some("rel-1".into()),
+            verdict: verdict.into(),
+        }
+    }
+
+    /// The candidates and the attempt's facts round-trip verbatim, and the
+    /// new `candidates` outcome is accepted by the rebuilt CHECK.
+    #[tokio::test]
+    async fn finish_attempt_stores_result_and_every_candidate() {
+        let s = test_store().await;
+        s.add_wanted("rg-finish", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let wanted_id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
+        let id = s
+            .add_attempt(wanted_id, "2026-01-01T00:00:00Z")
+            .await
+            .unwrap();
+        let result = AttemptResult {
+            outcome: "candidates".into(),
+            reason: Some("2 acceptable".into()),
+            queries: vec!["a b".into(), "b".into()],
+            slskd_search_ids: vec!["id-1".into(), "id-2".into()],
+            response_count: 7,
+            file_count: 30,
+        };
+        let cands = [
+            candidate("low", 0.2, "rejected"),
+            candidate("high", 0.9, "auto_grab"),
+        ];
+        s.finish_attempt(id, "2026-01-01T00:01:00Z", &result, &cands)
+            .await
+            .unwrap();
+
+        let a = &s.latest_attempts(wanted_id, 3).await.unwrap()[0];
+        assert_eq!(a.id, id);
+        assert_eq!(a.outcome.as_deref(), Some("candidates"));
+        assert_eq!(a.reason.as_deref(), Some("2 acceptable"));
+        assert_eq!(a.queries, ["a b", "b"]);
+        assert_eq!(a.slskd_search_ids, ["id-1", "id-2"]);
+        assert_eq!((a.response_count, a.file_count), (Some(7), Some(30)));
+
+        let stored = s.candidates_for_attempts(&[id]).await.unwrap();
+        let got: Vec<_> = stored
+            .iter()
+            .map(|c| (c.candidate.username.as_str(), c.candidate.verdict.as_str()))
+            .collect();
+        assert_eq!(got, [("high", "auto_grab"), ("low", "rejected")]);
+        let c = &stored[0].candidate;
+        assert_eq!(c.score_breakdown, r#"{"components":[]}"#);
+        assert_eq!(c.reasons, r#"[{"code":"title_match"}]"#);
+        assert_eq!(c.matched_release_mbid.as_deref(), Some("rel-1"));
+        assert_eq!(c.remote_folder, r"@@x\Album");
+    }
+
     // ------------------------------------------------------- prune tests
 
     async fn seed_attempt(
@@ -195,12 +395,16 @@ mod tests {
     ) -> i64 {
         let attempt_id = s.add_attempt(wanted_id, started_at).await.unwrap();
         if let Some(ts) = finished_at {
-            s.finish_attempt(attempt_id, ts, "no_results", 0, 0)
+            let result = AttemptResult {
+                outcome: "no_results".into(),
+                ..Default::default()
+            };
+            s.finish_attempt(attempt_id, ts, &result, &[])
                 .await
                 .unwrap();
         }
         if with_candidate {
-            s.add_candidate(attempt_id, "peer", "/folder", "[]", 0.5, "rejected")
+            s.add_candidate(attempt_id, &candidate("peer", 0.5, "rejected"))
                 .await
                 .unwrap();
         }

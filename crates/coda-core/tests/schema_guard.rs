@@ -112,6 +112,11 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
         "aggregate coda measured at scoring time, not polled live",
     ),
     ("attempt", "outcome", "coda's verdict on the attempt"),
+    (
+        "attempt",
+        "reason",
+        "why the attempt ended as it did — coda's decision record",
+    ),
     // ── candidate ───────────────────────────────────────────────────────────
     // Every folder considered, including rejected ones. The anti-black-box table.
     ("candidate", "id", "coda pk"),
