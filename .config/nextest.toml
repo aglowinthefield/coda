@@ -1,0 +1,4 @@
+[profile.default]
+# Live tests hit the real replica and beets library; a hang there should
+# fail loudly, not stall the run.
+slow-timeout = { period = "30s", terminate-after = 4 }
