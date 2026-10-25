@@ -266,13 +266,24 @@ export interface components {
          *     `acquisition.paused`; the canonical management endpoint is
          *     `POST /api/acquisition/pause` (implemented in the acquisition gate PR).
          *
-         *     `governor_tokens_available` is null until the rate-limiter is wired in M4.
+         *     `kill_switch_active` also stops searching: the search governor refuses
+         *     every token while it is on. `search_rate_seconds` and `search_burst` are
+         *     the governor's configured limits (`search.rate_seconds`, `search.burst`).
+         *
+         *     `governor_tokens_available` is null until the governor lives in app state.
          */
         StatusOut: {
             /** Format: int32 */
             governor_tokens_available?: number | null;
             kill_switch_active: boolean;
-            /** Format: int64 */
+            /** Format: int32 */
+            search_burst: number;
+            /** Format: double */
+            search_rate_seconds: number;
+            /**
+             * Format: int64
+             * @description slskd searches issued in the last hour (not attempts).
+             */
             searches_last_hour: number;
         };
         /** @description A wanted release group with MusicBrainz metadata hydrated at request time. */

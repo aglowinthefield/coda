@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::State;
+use coda_core::governor::GovernorConfig;
 use serde::Serialize;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -20,11 +21,18 @@ pub(crate) fn router() -> OpenApiRouter<Shared> {
 /// `acquisition.paused`; the canonical management endpoint is
 /// `POST /api/acquisition/pause` (implemented in the acquisition gate PR).
 ///
-/// `governor_tokens_available` is null until the rate-limiter is wired in M4.
+/// `kill_switch_active` also stops searching: the search governor refuses
+/// every token while it is on. `search_rate_seconds` and `search_burst` are
+/// the governor's configured limits (`search.rate_seconds`, `search.burst`).
+///
+/// `governor_tokens_available` is null until the governor lives in app state.
 #[derive(Serialize, utoipa::ToSchema)]
 struct StatusOut {
+    /// slskd searches issued in the last hour (not attempts).
     searches_last_hour: i64,
     kill_switch_active: bool,
+    search_rate_seconds: f64,
+    search_burst: u32,
     governor_tokens_available: Option<u32>,
 }
 
@@ -41,16 +49,13 @@ struct StatusOut {
 )]
 async fn get_status(State(state): State<Shared>) -> ApiResult<Json<StatusOut>> {
     let searches_last_hour = state.store.searches_last_hour().await?;
-    // Read the kill-switch directly; the write path belongs to the acquisition
-    // gate (POST /api/acquisition/pause). Use the same key so both views agree.
-    let paused_val: Option<String> =
-        sqlx::query_scalar("SELECT value FROM setting WHERE key = 'acquisition.paused'")
-            .fetch_optional(state.store.pool())
-            .await?;
-    let kill_switch_active = paused_val.as_deref() == Some("true");
+    let kill_switch_active = state.store.is_acquisition_paused().await?;
+    let governor = GovernorConfig::load(&state.store).await?;
     Ok(Json(StatusOut {
         searches_last_hour,
         kill_switch_active,
+        search_rate_seconds: governor.rate.as_secs_f64(),
+        search_burst: governor.burst,
         governor_tokens_available: None,
     }))
 }

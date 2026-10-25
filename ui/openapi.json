@@ -625,10 +625,12 @@
       },
       "StatusOut": {
         "type": "object",
-        "description": "Snapshot of search-budget consumption and the global kill switch.\n\nSearches per hour is the primary signal that coda is not misbehaving on\nthe Soulseek network. The kill switch is read from the `setting` table key\n`acquisition.paused`; the canonical management endpoint is\n`POST /api/acquisition/pause` (implemented in the acquisition gate PR).\n\n`governor_tokens_available` is null until the rate-limiter is wired in M4.",
+        "description": "Snapshot of search-budget consumption and the global kill switch.\n\nSearches per hour is the primary signal that coda is not misbehaving on\nthe Soulseek network. The kill switch is read from the `setting` table key\n`acquisition.paused`; the canonical management endpoint is\n`POST /api/acquisition/pause` (implemented in the acquisition gate PR).\n\n`kill_switch_active` also stops searching: the search governor refuses\nevery token while it is on. `search_rate_seconds` and `search_burst` are\nthe governor's configured limits (`search.rate_seconds`, `search.burst`).\n\n`governor_tokens_available` is null until the governor lives in app state.",
         "required": [
           "searches_last_hour",
-          "kill_switch_active"
+          "kill_switch_active",
+          "search_rate_seconds",
+          "search_burst"
         ],
         "properties": {
           "governor_tokens_available": {
@@ -642,9 +644,19 @@
           "kill_switch_active": {
             "type": "boolean"
           },
+          "search_burst": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "search_rate_seconds": {
+            "type": "number",
+            "format": "double"
+          },
           "searches_last_hour": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "slskd searches issued in the last hour (not attempts)."
           }
         }
       },
