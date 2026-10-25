@@ -10,16 +10,20 @@ use coda_core::job::{HandlerFuture, Job, JobHandler, JobQueue};
 use coda_mb::MbReplica;
 
 use crate::discovery;
+use crate::hydrator::MbHydrator;
 use crate::routes::auth;
+use crate::search::{self, Searcher};
 
 ///
-/// Clone is cheap: all three inner types are reference-counted.
+/// Clone is cheap: every inner type is reference-counted.
 #[derive(Clone)]
 pub(crate) struct CodaJobHandler {
     pub(crate) queue: JobQueue,
     pub(crate) mb: MbReplica,
     pub(crate) beets: BeetsLibrary,
     pub(crate) backup_config: Option<coda_core::backup::BackupConfig>,
+    /// None when slskd is not configured.
+    pub(crate) searcher: Option<Searcher<MbHydrator>>,
 }
 
 impl JobHandler for CodaJobHandler {
@@ -28,6 +32,7 @@ impl JobHandler for CodaJobHandler {
         let mb = self.mb.clone();
         let beets = self.beets.clone();
         let backup_config = self.backup_config.clone();
+        let searcher = self.searcher.clone();
         Box::pin(async move {
             match job.kind.as_str() {
                 "prune_attempts" => prune_attempts(&queue).await,
@@ -42,6 +47,10 @@ impl JobHandler for CodaJobHandler {
                     queue.enqueue_at("backup", "{}", &next_str).await?;
                     Ok(())
                 }
+                search::JOB_KIND => match searcher {
+                    Some(s) => s.handle(job).await,
+                    None => anyhow::bail!("search job queued but CODA_SLSKD_API_KEY is not set"),
+                },
                 _ => discovery::handle_job(&queue, &mb, &beets, job).await,
             }
         })
