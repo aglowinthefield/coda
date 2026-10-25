@@ -82,6 +82,20 @@ ALTER ROLE coda SET search_path = mb_20260912, public;
 The app never names a schema, so that is the only switch — and rollback is the same
 statement with the previous schema name.
 
+### Development
+
+Run these in two panes from the checkout or worktree you want to watch
+(`cargo install --locked watchexec-cli` once):
+
+```sh
+npm run server   # coda-server on 127.0.0.1:8770, rebuilt and restarted on Rust/SQL changes
+npm run ui       # Vite on 127.0.0.1:5173 with hot reload, /api proxied to :8770
+```
+
+`server` builds `ui/dist` first if it is missing, because rust-embed needs the
+folder at compile time. In a worktree it also copies the main checkout's `coda.db`
+on first run, so an unmerged migration never touches the real one.
+
 ## Status
 
 M1 (MusicBrainz replica + CLI) done; M2 (server + UI) in progress. The staged plan is

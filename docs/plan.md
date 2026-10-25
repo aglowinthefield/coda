@@ -282,8 +282,11 @@ counted in `attempt` and shown on the dashboard.
 
 1. `{artist} {album}`
 2. `{artist} {album-brackets-stripped}`
-3. `{album}` alone — **skip if single word**
-4. `{romanised artist alias} {album}` — from local `artist_alias`
+3. `{album}` alone — **skip if single word** (counted with brackets stripped)
+4. `{romanised artist alias} {album-brackets-stripped}` — from local `artist_alias`
+
+A title that is empty once brackets are stripped (`[Untitled]`) gets no ladder: every step would
+be the artist alone.
 
 **Step 4 is where the local replica pays for itself, and it is not an edge case.** For 深草彰 /
 鈴木昭男 / 王菲, step 1 will mostly return nothing — peer filenames are overwhelmingly Latin.
@@ -313,9 +316,12 @@ contents — search results are routinely a subset, and enqueueing the subset is
 
 ### Score card — a breakdown, never a boolean
 
-1. **Duration vector (dominant).** Per MB release in the group, greedily match candidate file
-   durations against `track.length` at ±5s, best-first; score = matched/total; keep the best-fitting
-   release in `matched_release_mbid`. Three refinements over the Lidarr plugin: if `track.length` is
+1. **Duration vector (dominant).** Per MB release in the group, match candidate file durations
+   against `track.length` at ±5s with an optimal assignment (most matches, then least total |Δ|;
+   greedy best-first strands tracks of similar length); score = matched/comparable, where tracks
+   or files without a length are no data, times a count factor for surplus or missing files; a
+   miss against the other releases never rejects while one is skipped for missing lengths; keep
+   the best-fitting release in `matched_release_mbid`. Three refinements over the Lidarr plugin: if `track.length` is
    NULL for >30% of a release mark the component **`insufficient_data`** and fall back — do not
    reject (we have MB locally and can distinguish "no data" from "mismatch"); same when peers report
    no `Length`; and score the *distribution* of deltas — 17 tracks within 1s is stronger than 17
@@ -327,7 +333,7 @@ contents — search results are routinely a subset, and enqueueing the subset is
    Preference, **never a hard filter** — a lone mp3 rip of a Cosmic Winnetou cassette is worth having.
 4. **Peer health** — `HasFreeUploadSlot` (+), `QueueLength` (−), `UploadSpeed` (+). Ranking only.
 5. **Negative tokens** — `live`/`remix`/`karaoke`/`instrumental`/`radio` in the folder name but not
-   the RG title → penalty.
+   the RG title → penalty. (Not `cover`: in folder names it means artwork, "[FLAC+Covers]".)
 6. **Title/artist plausibility** — Jaro-Winkler ~0.87 floor. Weak signal; matters only when durations
    are unavailable.
 

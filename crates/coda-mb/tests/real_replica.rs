@@ -5,6 +5,10 @@
 //! is re-imported from a newer dump -- that is expected, and a small drift is
 //! the signal to re-verify rather than to widen the assertion.
 //!
+//! Re-verified against the 2026-10-24 dump: Constellation Tatsu 108 -> 111 and
+//! 12th Isle 24 -> 25, Posh Isolation 144 -> 145, each matching an independent
+//! hand-written count.
+//!
 //! Fails when the replica is unreachable. A skip reports success, and a suite
 //! that passes without touching the data is how ADR 0002's wrong turns
 //! looked green. Set CODA_SKIP_LIVE=1 to skip deliberately.
@@ -59,11 +63,11 @@ async fn label_counts_match_hand_verified_sql() {
     let mb = replica!();
     let f = TypeFilter::default();
     for (label, name, expected) in [
-        (CONSTELLATION_TATSU, "Constellation Tatsu", 108),
-        (TWELFTH_ISLE, "12th Isle", 24),
+        (CONSTELLATION_TATSU, "Constellation Tatsu", 111),
+        (TWELFTH_ISLE, "12th Isle", 25),
         (COSMIC_WINNETOU, "Cosmic Winnetou", 33),
         (RECITAL, "Recital", 44),
-        (POSH_ISOLATION, "Posh Isolation", 144),
+        (POSH_ISOLATION, "Posh Isolation", 145),
     ] {
         let got = mb.label_release_groups(id(label), &f).await.expect("query");
         assert_eq!(got.len(), expected, "{name} release-group count");
@@ -161,7 +165,7 @@ async fn first_year_is_populated() {
         .label_release_groups(id(TWELFTH_ISLE), &TypeFilter::default())
         .await
         .expect("query");
-    assert_eq!(got.len(), 24);
+    assert_eq!(got.len(), 25);
 
     let dated = got.iter().filter(|g| g.first_year.is_some()).count();
     assert_eq!(
@@ -211,7 +215,7 @@ async fn batched_hydration_agrees_and_preserves_order() {
         .label_release_groups(id(TWELFTH_ISLE), &TypeFilter::default())
         .await
         .expect("query");
-    assert_eq!(groups.len(), 24);
+    assert_eq!(groups.len(), 25);
 
     // Reversed, so passing the caller's order through is actually tested rather
     // than coincidentally satisfied by the database's own ordering.

@@ -44,6 +44,8 @@ pub enum JobEventKind {
     Started,
     Completed,
     Failed,
+    /// A running job reporting a step, e.g. each query of a search.
+    Progress,
 }
 
 impl JobEventKind {
@@ -53,6 +55,7 @@ impl JobEventKind {
             Self::Started => "job.started",
             Self::Completed => "job.completed",
             Self::Failed => "job.failed",
+            Self::Progress => "job.progress",
         }
     }
 }
@@ -75,6 +78,9 @@ pub struct JobEvent {
     /// `true` when a failure exhausts the retry budget.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_terminal: Option<bool>,
+    /// Job-specific payload of a `Progress` event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +250,7 @@ impl JobQueue {
             attempt: None,
             error: None,
             is_terminal: None,
+            detail: None,
         });
         self.notify.notify_one();
         Ok(id)
@@ -319,6 +326,7 @@ impl JobQueue {
                 attempt: Some(c.job.attempts),
                 error: None,
                 is_terminal: None,
+                detail: None,
             });
         }
         Ok(claimed)
@@ -357,6 +365,7 @@ impl JobQueue {
                 attempt: Some(claim.job.attempts),
                 error: None,
                 is_terminal: None,
+                detail: None,
             });
         }
         Ok(result.rows_affected() == 1)
@@ -403,6 +412,7 @@ impl JobQueue {
                 attempt: Some(claim.job.attempts),
                 error: Some(message.to_owned()),
                 is_terminal: Some(terminal),
+                detail: None,
             });
         }
         Ok(result.rows_affected() == 1)

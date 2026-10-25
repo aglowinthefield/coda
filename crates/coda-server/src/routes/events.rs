@@ -20,7 +20,7 @@ pub(crate) fn router() -> OpenApiRouter<Shared> {
 /// Stream job state-change events as Server-Sent Events.
 ///
 /// Each `event:` field names the transition ("job.queued", "job.started",
-/// "job.completed", "job.failed"). `data:` is JSON with `id`, `job_kind`,
+/// "job.completed", "job.failed", "job.progress"). `data:` is JSON with `id`, `job_kind`,
 /// and any fields relevant to the event kind. A 15-second keepalive comment
 /// fires between events so proxies and browsers do not close idle connections.
 ///

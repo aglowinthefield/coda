@@ -8,6 +8,9 @@ export default defineConfig({
   // During `npm run dev` proxy API calls to the Rust server; in production the
   // SPA is embedded and served from the same origin so no proxy is needed.
   server: {
+    // Vite rejects unknown Host headers; dev is reached over Tailscale serve
+    // (https://<host>.<tailnet>.ts.net:5173).
+    allowedHosts: ['.ts.net'],
     proxy: {
       '/api': 'http://localhost:8770',
     },
