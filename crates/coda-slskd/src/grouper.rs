@@ -4,6 +4,11 @@
 //! Splitting on `\` only -- as required by the plan -- is the load-bearing
 //! part of this module: Soulseek paths are Windows-style regardless of the
 //! sharing peer's OS.  Splitting on `/` would silently mis-group them.
+//!
+//! Disc subfolders (`Album\CD1`, `Album\Disc 2 - Live`) fold into their
+//! parent so a multi-disc release is one candidate, not one per disc.  Only
+//! the grouping key changes: every file keeps its original filename verbatim,
+//! because enqueueing later needs the exact path the peer shares.
 
 use std::collections::HashMap;
 
@@ -14,7 +19,7 @@ use crate::types::{SlskdFile, SlskdSearchResponse};
 pub struct CandidateFolder {
     pub username: String,
     /// Windows-style folder path (all but the last `\`-separated component of
-    /// any file in this group).
+    /// any file in this group, minus a trailing disc folder).
     pub folder: String,
     /// Files inside this folder from the search response.
     pub files: Vec<SlskdFile>,
@@ -36,6 +41,38 @@ pub fn parent_folder(filename: &str) -> &str {
     }
 }
 
+/// True when one path component names a disc of a multi-disc release:
+/// `CD1`, `CD 2`, `Disc 1`, `Disk2`, `DVD1`, optionally followed by a title
+/// (`CD1 - Live`).  A digit must follow the prefix, so `Discography` and
+/// `CDs` stay ordinary folders.
+pub fn is_disc_folder(component: &str) -> bool {
+    let lower = component.trim().to_ascii_lowercase();
+    let Some(rest) = ["disc", "disk", "dvd", "cd"]
+        .iter()
+        .find_map(|p| lower.strip_prefix(p))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start_matches([' ', '_', '.', '-']);
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    // `CD1x` is not a disc folder; `CD1 - Title` and `CD1 (Live)` are.
+    digits > 0
+        && rest[digits..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric())
+}
+
+/// The folder a file groups under: its parent, or its grandparent when the
+/// parent is a disc folder.
+fn group_folder(filename: &str) -> &str {
+    let folder = parent_folder(filename);
+    match folder.rfind('\\') {
+        Some(pos) if is_disc_folder(&folder[pos + 1..]) => &folder[..pos],
+        _ => folder,
+    }
+}
+
 type FolderEntry = (Vec<SlskdFile>, bool, i32, i32);
 
 /// Groups all files from `responses` into `(username, folder)` candidates.
@@ -52,7 +89,7 @@ pub fn group_candidates(responses: &[SlskdSearchResponse]) -> Vec<CandidateFolde
             if !is_audio(&file.filename, file.extension.as_deref()) {
                 continue;
             }
-            let folder = parent_folder(&file.filename).to_string();
+            let folder = group_folder(&file.filename).to_string();
             let entry = map
                 .entry((resp.username.clone(), folder))
                 .or_insert_with(|| {
@@ -215,5 +252,114 @@ mod tests {
         ];
         let candidates = group_candidates(&responses);
         assert_eq!(candidates.len(), 2, "alice and bob are separate candidates");
+    }
+
+    fn flac(filename: &str) -> SlskdFile {
+        SlskdFile {
+            code: 1,
+            filename: filename.into(),
+            size: 1,
+            extension: Some("flac".into()),
+            attribute_count: 0,
+            attributes: vec![],
+            bit_rate: None,
+            length: Some(200),
+            is_variable_bit_rate: None,
+            sample_rate: None,
+            bit_depth: None,
+        }
+    }
+
+    fn response(files: &[&str]) -> SlskdSearchResponse {
+        SlskdSearchResponse {
+            username: "peer".into(),
+            token: 1,
+            has_free_upload_slot: true,
+            upload_speed: 1,
+            queue_length: 0,
+            file_count: files.len() as i32,
+            locked_file_count: 0,
+            files: files.iter().map(|f| flac(f)).collect(),
+            locked_files: vec![],
+        }
+    }
+
+    fn sorted(mut c: Vec<CandidateFolder>) -> Vec<(String, Vec<String>)> {
+        c.sort_by(|a, b| a.folder.cmp(&b.folder));
+        c.into_iter()
+            .map(|c| {
+                let mut f: Vec<_> = c.files.into_iter().map(|f| f.filename).collect();
+                f.sort();
+                (c.folder, f)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn disc_folder_names() {
+        for yes in [
+            "CD1",
+            "cd 2",
+            "Disc 1",
+            "DISK2",
+            "DVD1",
+            "CD1 - Title",
+            "Disc 2 (Live)",
+            "CD_3",
+        ] {
+            assert!(is_disc_folder(yes), "{yes}");
+        }
+        for no in [
+            "Bonus",
+            "Discography",
+            "CDs",
+            "CD",
+            "Disc One",
+            "CD1x",
+            "Album",
+        ] {
+            assert!(!is_disc_folder(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn disc_subfolders_merge_under_parent_with_filenames_verbatim() {
+        let got = sorted(group_candidates(&[response(&[
+            r"@@peer\Music\Album\CD1\01 A.flac",
+            r"@@peer\Music\Album\CD 2 - Live\01 B.flac",
+            r"@@peer\Music\Album\Disc 3\01 C.flac",
+        ])]));
+        assert_eq!(
+            got,
+            vec![(
+                r"@@peer\Music\Album".to_string(),
+                vec![
+                    r"@@peer\Music\Album\CD 2 - Live\01 B.flac".to_string(),
+                    r"@@peer\Music\Album\CD1\01 A.flac".to_string(),
+                    r"@@peer\Music\Album\Disc 3\01 C.flac".to_string(),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn bonus_subfolder_is_not_merged() {
+        let got = sorted(group_candidates(&[response(&[
+            r"@@peer\Music\Album\01 A.flac",
+            r"@@peer\Music\Album\Bonus\01 B.flac",
+        ])]));
+        assert_eq!(
+            got,
+            vec![
+                (
+                    r"@@peer\Music\Album".to_string(),
+                    vec![r"@@peer\Music\Album\01 A.flac".to_string()]
+                ),
+                (
+                    r"@@peer\Music\Album\Bonus".to_string(),
+                    vec![r"@@peer\Music\Album\Bonus\01 B.flac".to_string()]
+                ),
+            ]
+        );
     }
 }
