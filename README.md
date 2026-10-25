@@ -95,8 +95,17 @@ Run these in two panes from the checkout or worktree you want to watch:
 
 ```sh
 npm run server   # coda-server on 127.0.0.1:8770, rebuilt and restarted on Rust/SQL changes
-npm run ui       # Vite on 127.0.0.1:5173 with hot reload, /api proxied to :8770
+npm run ui       # Vite on 127.0.0.1:5180 with hot reload, /api proxied to :8770
 ```
+
+On a headless host, publish both on the tailnet once (they persist):
+
+```sh
+tailscale serve --bg --https 5173 http://127.0.0.1:5180   # dev UI, hot reload
+tailscale serve --bg --https 8770 http://127.0.0.1:8770   # coda-server, built UI
+```
+
+then open `https://<host>.<tailnet>.ts.net:5173`.
 
 `server` builds `ui/dist` first if it is missing, because rust-embed needs the
 folder at compile time. In a worktree it also copies the main checkout's `coda.db`

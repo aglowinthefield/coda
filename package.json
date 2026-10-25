@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "ui": "test -d ui/node_modules || npm --prefix ui ci; npm --prefix ui run dev -- --host 127.0.0.1 --port 5173",
+    "ui": "test -d ui/node_modules || npm --prefix ui ci; npm --prefix ui run dev",
     "server": "scripts/dev-server.sh",
     "test": "cargo nextest run --workspace && cargo test --workspace --doc -q"
   }

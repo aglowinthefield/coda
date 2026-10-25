@@ -7,12 +7,22 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   // During `npm run dev` proxy API calls to the Rust server; in production the
   // SPA is embedded and served from the same origin so no proxy is needed.
+  //
+  // Dev is reached over Tailscale serve: https://<host>.<tailnet>.ts.net:5173
+  // proxies to Vite on 127.0.0.1:5180. Vite can't share 5173 with tailscaled,
+  // whose listener on the tailnet IP makes Vite's port probe pick another port.
   server: {
-    // Vite rejects unknown Host headers; dev is reached over Tailscale serve
-    // (https://<host>.<tailnet>.ts.net:5173).
+    host: '127.0.0.1',
+    port: 5180,
+    strictPort: true,
+    // Vite rejects unknown Host headers.
     allowedHosts: ['.ts.net'],
+    // The browser opens the HMR socket on the port it sees (Tailscale's).
+    hmr: { clientPort: 5173 },
     proxy: {
-      '/api': 'http://localhost:8770',
+      // 127.0.0.1, not localhost: Node may resolve localhost to ::1, where
+      // coda-server isn't listening.
+      '/api': 'http://127.0.0.1:8770',
     },
   },
   build: {
