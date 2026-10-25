@@ -43,8 +43,9 @@ pub fn parent_folder(filename: &str) -> &str {
 
 /// True when one path component names a disc of a multi-disc release:
 /// `CD1`, `CD 2`, `Disc 1`, `Disk2`, `DVD1`, optionally followed by a title
-/// (`CD1 - Live`).  A digit must follow the prefix, so `Discography` and
-/// `CDs` stay ordinary folders.
+/// (`CD1 - Live`).  Roman numerals count too: live peers share `CD I` and
+/// `CD II`.  A number must follow the prefix, so `Discography`, `CDs` and
+/// `Disc Image` stay ordinary folders.
 pub fn is_disc_folder(component: &str) -> bool {
     let lower = component.trim().to_ascii_lowercase();
     let Some(rest) = ["disc", "disk", "dvd", "cd"]
@@ -55,9 +56,14 @@ pub fn is_disc_folder(component: &str) -> bool {
     };
     let rest = rest.trim_start_matches([' ', '_', '.', '-']);
     let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let number = if digits > 0 {
+        digits
+    } else {
+        rest.chars().take_while(|c| matches!(c, 'i' | 'v' | 'x')).count()
+    };
     // `CD1x` is not a disc folder; `CD1 - Title` and `CD1 (Live)` are.
-    digits > 0
-        && rest[digits..]
+    number > 0
+        && rest[number..]
             .chars()
             .next()
             .is_none_or(|c| !c.is_alphanumeric())
