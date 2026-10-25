@@ -87,8 +87,12 @@ pub struct ServerState {
 
 // ─────────────────────────── File attribute ─────────────────────────────────
 
+/// `attr_type` for any attribute outside Soulseek.NET's enum.
+pub const ATTR_TYPE_UNKNOWN: u8 = u8::MAX;
+
 /// FileAttributeType integers from Soulseek.NET's FileAttributeType enum.
-/// 0=BitRate, 1=Length(s), 2=VariableBitRate, 4=SampleRate, 5=BitDepth.
+/// 0=BitRate, 1=Length(s), 2=VariableBitRate, 3=Encoder, 4=SampleRate,
+/// 5=BitDepth; [`ATTR_TYPE_UNKNOWN`] for anything else.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileAttribute {
     /// Integer from the FileAttributeType enum.
@@ -99,34 +103,50 @@ pub struct FileAttribute {
 
 /// slskd serialises enums by name (the spec's `FileAttributeType` is a string
 /// enum, as `state` is on the wire), while the golden fixtures were generated
-/// with the integers.  Accept both; store the integer.
+/// with the integers.  Accept both; store the integer.  Never errors: the
+/// type is a peer-supplied `uint`, and .NET writes values outside the enum
+/// as bare numbers, so one odd peer would otherwise fail the whole page.
 fn attr_type_from_wire<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Wire {
-        Int(u8),
+        Int(i64),
         Name(String),
+        Other(serde::de::IgnoredAny),
     }
-    match Wire::deserialize(d)? {
-        Wire::Int(n) => Ok(n),
+    Ok(match Wire::deserialize(d)? {
+        Wire::Int(n @ 0..=5) => n as u8,
         Wire::Name(name) => match name.as_str() {
-            "BitRate" => Ok(0),
-            "Length" => Ok(1),
-            "VariableBitRate" => Ok(2),
-            "SampleRate" => Ok(4),
-            "BitDepth" => Ok(5),
-            other => Err(serde::de::Error::unknown_variant(
-                other,
-                &[
-                    "BitRate",
-                    "Length",
-                    "VariableBitRate",
-                    "SampleRate",
-                    "BitDepth",
-                ],
-            )),
+            "BitRate" => 0,
+            "Length" => 1,
+            "VariableBitRate" => 2,
+            "Encoder" => 3,
+            "SampleRate" => 4,
+            "BitDepth" => 5,
+            _ => ATTR_TYPE_UNKNOWN,
         },
+        Wire::Int(_) | Wire::Other(_) => ATTR_TYPE_UNKNOWN,
+    })
+}
+
+/// Attributes are informational (slskd already derives `length` and friends),
+/// so an entry that still fails to parse, e.g. a `value` beyond `i32`, is
+/// dropped rather than failing the page.  `null` is an empty list.
+fn lenient_attributes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<FileAttribute>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Ok(FileAttribute),
+        Bad(serde::de::IgnoredAny),
     }
+    let entries = Option::<Vec<Entry>>::deserialize(d)?.unwrap_or_default();
+    Ok(entries
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Ok(a) => Some(a),
+            Entry::Bad(_) => None,
+        })
+        .collect())
 }
 
 // ─────────────────────────── File ───────────────────────────────────────────
@@ -149,7 +169,7 @@ pub struct SlskdFile {
     pub extension: Option<String>,
     #[serde(default)]
     pub attribute_count: i32,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "lenient_attributes")]
     pub attributes: Vec<FileAttribute>,
     // Convenience fields derived from attributes by slskd.
     #[serde(default)]

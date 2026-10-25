@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use coda_slskd::types::ATTR_TYPE_UNKNOWN;
 use coda_slskd::{
     DirectoryListing, GoldenFixture, SearchRequest, SlskdFile, SlskdSearch, SlskdSearchResponse,
 };
@@ -84,10 +85,37 @@ fn attribute_types_parse_by_name_and_nulls_become_empty() {
 }
 
 #[test]
-fn unknown_attribute_type_is_an_error() {
-    let file = json!({"code": 1, "filename": "a", "size": 1,
-                      "attributes": [{"type": "Colour", "value": 1}]});
-    assert!(serde_json::from_value::<SlskdFile>(file).is_err());
+fn odd_attributes_never_fail_the_page() {
+    // Peers send arbitrary attribute types; one of them must not fail every
+    // response in the search.
+    let file = |attrs: Value| json!({"code": 1, "filename": "a", "size": 1, "attributes": attrs});
+    let resp = json!({
+        "username": "p", "token": 1, "hasFreeUploadSlot": true,
+        "uploadSpeed": 1, "queueLength": 0,
+        "files": [
+            file(json!([
+                {"type": "Encoder", "value": 1},
+                {"type": "Colour", "value": 2},
+                {"type": 999, "value": 3},
+                {"type": -1, "value": 4},
+                {"type": 1.5, "value": 5},
+                {"type": 1, "value": 241}
+            ])),
+            // A value beyond i32 drops just that attribute.
+            file(json!([{"type": 0, "value": 5_000_000_000_i64}, {"type": 4, "value": 44100}])),
+        ]
+    });
+    let resp: SlskdSearchResponse = serde_json::from_value(resp).unwrap();
+    let attrs = |i: usize| -> Vec<(u8, i32)> {
+        resp.files[i]
+            .attributes
+            .iter()
+            .map(|a| (a.attr_type, a.value))
+            .collect()
+    };
+    let u = ATTR_TYPE_UNKNOWN;
+    assert_eq!(attrs(0), [(3, 1), (u, 2), (u, 3), (u, 4), (u, 5), (1, 241)]);
+    assert_eq!(attrs(1), [(4, 44100)]);
 }
 
 #[test]
