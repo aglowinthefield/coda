@@ -15,6 +15,10 @@
 
 use std::path::Path;
 
+mod album;
+
+pub use album::BeetsAlbum;
+
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use unicode_normalization::UnicodeNormalization;

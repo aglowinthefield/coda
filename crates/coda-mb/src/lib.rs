@@ -27,9 +27,11 @@ use chrono::NaiveDate;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use uuid::Uuid;
 
+mod album;
 mod ladder;
 mod subject;
 
+pub use album::{Album, AlbumRelease, AlbumTrack, CreditedArtist, ReleaseLabel, format_summary};
 pub use ladder::{max_track_count, min_track_count, search_ladder};
 pub use subject::{ArtistAlias, MatchSubject, ReleaseTracklist};
 

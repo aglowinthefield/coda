@@ -18,7 +18,8 @@ mod store;
 
 pub use store::{
     ACQUISITION_PAUSED_KEY, AttemptResult, AttemptRow, CandidateRow, Grab, Handoff, NewCandidate,
-    Store, WantedItem, WantedSource, WantedState, WantedStateHistoryRow, Watch, WatchKind,
+    Store, WantedItem, WantedRecord, WantedSource, WantedState, WantedStateHistoryRow, Watch,
+    WatchKind,
 };
 
 #[derive(Debug, thiserror::Error)]

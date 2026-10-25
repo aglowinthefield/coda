@@ -96,6 +96,80 @@
         ]
       }
     },
+    "/api/albums/{rg_mbid}": {
+      "get": {
+        "tags": [
+          "albums"
+        ],
+        "summary": "One release group with its releases, a tracklist, beets ownership and\ncoda's wanted state.",
+        "description": "Works for any group in the replica, wanted or not; `wanted` is null for\none coda does not track. Monitor with `POST /api/wanted`, unmonitor with\n`PATCH /api/wanted/{id}`.",
+        "operationId": "album_detail",
+        "parameters": [
+          {
+            "name": "rg_mbid",
+            "in": "path",
+            "description": "MusicBrainz release group id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "release",
+            "in": "query",
+            "description": "Show this release's tracklist instead of the representative one. Must\nbelong to the group.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "attempts",
+            "in": "query",
+            "description": "How many recent search attempts to include, 1 to 50.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Album page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlbumOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`release` is not in this group"
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "Release group not in the replica"
+          },
+          "503": {
+            "description": "MusicBrainz replica unavailable"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
@@ -368,6 +442,65 @@
             "cookieAuth": []
           }
         ]
+      },
+      "patch": {
+        "tags": [
+          "wanted"
+        ],
+        "summary": "Monitor or unmonitor a wanted item.",
+        "description": "`{\"state\":\"paused\"}` unmonitors; `{\"state\":\"wanted\"}` monitors a paused item\nagain. Rows are never deleted, so attempt and candidate history survives.\nSetting the current state is a no-op. Pausing mid-search or mid-grab is\nrefused: the running job would otherwise overwrite the pause.",
+        "operationId": "patch_wanted",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Wanted item id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchWantedBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "State after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WantedRowOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Body is not {state: paused|wanted}"
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "No such wanted item"
+          },
+          "409": {
+            "description": "Transition not allowed from the current state"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
       }
     },
     "/api/wanted/{id}/search": {
@@ -578,6 +711,14 @@
           "artist": {
             "type": "string"
           },
+          "id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The wanted row's id, new or existing. Null only when nothing was\ntracked because beets already holds the album."
+          },
           "reason": {
             "type": "string"
           },
@@ -617,6 +758,174 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "AlbumOut": {
+        "type": "object",
+        "description": "One release group as the album page shows it.",
+        "required": [
+          "rg_mbid",
+          "title",
+          "artist_credit",
+          "artists",
+          "secondary_types",
+          "releases",
+          "tracklist",
+          "owned",
+          "library",
+          "history",
+          "attempts"
+        ],
+        "properties": {
+          "artist_credit": {
+            "type": "string",
+            "description": "Display string with MusicBrainz join phrases, e.g. \"Artist A & Artist B\"."
+          },
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CreditedArtistOut"
+            }
+          },
+          "attempts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AttemptOut"
+            },
+            "description": "The newest search attempts with scored candidates, newest first.\nEmpty when unwanted or never searched."
+          },
+          "first_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HistoryOut"
+            },
+            "description": "The wanted row's state transitions, newest first. Empty when unwanted."
+          },
+          "library": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryAlbumOut"
+            },
+            "description": "The beets albums that matched, by group id or by release id."
+          },
+          "owned": {
+            "type": "boolean",
+            "description": "True when beets holds any release of the group. Asked now, not cached."
+          },
+          "primary_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "releases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlbumReleaseOut"
+            },
+            "description": "Every release in the group, earliest first; undated last."
+          },
+          "rg_mbid": {
+            "type": "string"
+          },
+          "secondary_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "tracklist": {
+            "$ref": "#/components/schemas/TracklistOut"
+          },
+          "wanted": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WantedRowOut",
+                "description": "coda's wanted row; null when the group is not monitored."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AlbumReleaseOut": {
+        "type": "object",
+        "required": [
+          "mbid",
+          "title",
+          "formats",
+          "labels",
+          "in_library"
+        ],
+        "properties": {
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "\"YYYY\", \"YYYY-MM\" or \"YYYY-MM-DD\", as precise as MusicBrainz knows."
+          },
+          "format": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Medium formats summarised, e.g. \"2×CD\" or \"CD + DVD\"."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "One entry per medium, in medium order."
+          },
+          "in_library": {
+            "type": "boolean",
+            "description": "True when beets has this exact release."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReleaseLabelOut"
+            }
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "track_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -785,6 +1094,32 @@
           }
         }
       },
+      "CreditedArtistOut": {
+        "type": "object",
+        "required": [
+          "mbid",
+          "name",
+          "credited_as",
+          "join_phrase"
+        ],
+        "properties": {
+          "credited_as": {
+            "type": "string",
+            "description": "The name as printed on this credit."
+          },
+          "join_phrase": {
+            "type": "string",
+            "description": "Text after this artist in the credit, e.g. \" & \"."
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "The artist's canonical name."
+          }
+        }
+      },
       "DepHealth": {
         "type": "object",
         "required": [
@@ -919,6 +1254,83 @@
           }
         }
       },
+      "LibraryAlbumOut": {
+        "type": "object",
+        "required": [
+          "beets_id",
+          "albumartist",
+          "album",
+          "track_count",
+          "formats"
+        ],
+        "properties": {
+          "album": {
+            "type": "string"
+          },
+          "albumartist": {
+            "type": "string"
+          },
+          "beets_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "beets' album id."
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Distinct track formats, e.g. [\"FLAC\"]."
+          },
+          "max_bitdepth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_bitrate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "max_samplerate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "min_bitrate": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Track bitrate range in bits per second."
+          },
+          "path": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Directory of the album's tracks as beets stores it."
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The MB release beets tagged it as."
+          },
+          "track_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "LoginBody": {
         "type": "object",
         "description": "POST body for login.",
@@ -943,6 +1355,25 @@
           }
         }
       },
+      "MonitorState": {
+        "type": "string",
+        "enum": [
+          "paused",
+          "wanted"
+        ]
+      },
+      "PatchWantedBody": {
+        "type": "object",
+        "description": "PATCH body: the only states a user sets directly. `paused` unmonitors\n(searches and discovery leave it alone), `wanted` monitors again.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "state": {
+            "$ref": "#/components/schemas/MonitorState"
+          }
+        }
+      },
       "ReasonOut": {
         "type": "object",
         "required": [
@@ -960,6 +1391,29 @@
           },
           "detail": {
             "type": "string"
+          }
+        }
+      },
+      "ReleaseLabelOut": {
+        "type": "object",
+        "properties": {
+          "catalog_number": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -1140,6 +1594,78 @@
           }
         }
       },
+      "TrackOut": {
+        "type": "object",
+        "required": [
+          "medium",
+          "medium_format",
+          "medium_title",
+          "position",
+          "number",
+          "title",
+          "artist_credit"
+        ],
+        "properties": {
+          "artist_credit": {
+            "type": "string"
+          },
+          "length_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "medium": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "medium_format": {
+            "type": "string"
+          },
+          "medium_title": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string",
+            "description": "Printed track number, e.g. \"A1\" on vinyl."
+          },
+          "position": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "TracklistOut": {
+        "type": "object",
+        "required": [
+          "chosen_by",
+          "tracks"
+        ],
+        "properties": {
+          "chosen_by": {
+            "type": "string",
+            "description": "\"requested\" when chosen by `?release=`; otherwise \"representative\":\nthe earliest Official release (else the earliest of any status), the\nsame release the matcher lists first."
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null only when the group has no releases."
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackOut"
+            }
+          }
+        }
+      },
       "WantedDetailOut": {
         "type": "object",
         "description": "One wanted album: MB metadata and tracklists, ownership, state history and\nthe latest attempts with every candidate considered.",
@@ -1274,6 +1800,63 @@
             "type": "string"
           },
           "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "WantedRowOut": {
+        "type": "object",
+        "description": "A wanted row as coda stores it: its own decisions only, no MB or beets\nfacts. `watch_name` is coda's own label for the watch that added it.",
+        "required": [
+          "id",
+          "rg_mbid",
+          "state",
+          "source",
+          "added_at",
+          "state_changed_at",
+          "search_attempts"
+        ],
+        "properties": {
+          "added_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_searched_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rg_mbid": {
+            "type": "string"
+          },
+          "search_attempts": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "source": {
+            "type": "string"
+          },
+          "source_watch_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
+          },
+          "state_changed_at": {
+            "type": "string"
+          },
+          "watch_name": {
             "type": [
               "string",
               "null"

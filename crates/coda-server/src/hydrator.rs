@@ -159,6 +159,32 @@ impl MbHydrator {
     pub async fn match_subject(&self, rg: Uuid) -> Result<Option<MatchSubject>, coda_mb::Error> {
         self.mb.match_subject(rg).await
     }
+
+    /// Album-page header and release list (two MB queries), or `None` when
+    /// the replica does not have the group.
+    pub async fn album(&self, rg: Uuid) -> Result<Option<coda_mb::Album>, coda_mb::Error> {
+        self.mb.album(rg).await
+    }
+
+    /// Tracklist of one release (one MB query).
+    pub async fn release_tracks(
+        &self,
+        release: Uuid,
+    ) -> Result<Vec<coda_mb::AlbumTrack>, coda_mb::Error> {
+        self.mb.release_tracks(release).await
+    }
+
+    /// beets albums holding a group, matched by group id or any of its
+    /// release ids (one beets query).
+    pub async fn beets_albums(
+        &self,
+        rg_mbid: &str,
+        release_mbids: &[String],
+    ) -> Result<Vec<coda_beets::BeetsAlbum>, coda_beets::Error> {
+        self.beets
+            .albums_for_release_group(rg_mbid, release_mbids)
+            .await
+    }
 }
 
 #[cfg(test)]
