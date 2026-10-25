@@ -5,13 +5,16 @@ use crate::Error;
 use crate::clock::to_iso;
 
 impl Store {
-    /// Count search attempts started in the last hour.
+    /// Count slskd searches issued by attempts started in the last hour.
     ///
     /// Used by `GET /api/status` to show the search budget burn rate. Derived
-    /// from the `attempt` table at request time — no counter to go stale.
+    /// from the `attempt` table at request time — no counter to go stale. One
+    /// attempt escalates through up to four queries, so this sums the length
+    /// of `slskd_search_ids` rather than counting rows: the Soulseek server
+    /// sees searches, not attempts.
     pub async fn searches_last_hour(&self) -> Result<i64, Error> {
         sqlx::query_scalar(
-            "SELECT count(*) FROM attempt
+            "SELECT coalesce(sum(json_array_length(slskd_search_ids)), 0) FROM attempt
              WHERE started_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour')",
         )
         .fetch_one(&self.pool)
@@ -147,52 +150,36 @@ mod tests {
     use crate::store::test_store;
 
     #[tokio::test]
-    async fn searches_last_hour_counts_recent_attempts() {
+    async fn searches_last_hour_sums_slskd_searches_not_attempts() {
         let s = test_store().await;
-
-        // No attempts yet.
         assert_eq!(s.searches_last_hour().await.unwrap(), 0);
 
-        // Insert one attempt started now.
-        sqlx::query(
-            "INSERT INTO wanted (rg_mbid, source, added_at, state_changed_at)
-             VALUES ('rg-count-test', 'manual', strftime('%Y-%m-%dT%H:%M:%fZ','now'),
-                     strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-        )
-        .execute(s.pool())
-        .await
-        .unwrap();
+        s.add_wanted("rg-count-test", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let wanted_id = s.list_wanted("wanted", 10).await.unwrap()[0].id;
+        let insert = |started: &'static str, ids: &'static str| {
+            sqlx::query(
+                "INSERT INTO attempt (wanted_id, started_at, queries, slskd_search_ids)
+                 VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now',?2), '[]', ?3)",
+            )
+            .bind(wanted_id)
+            .bind(started)
+            .bind(ids)
+            .execute(s.pool())
+        };
+        // A fully escalated attempt issued three searches; one that never got
+        // as far as searching issued none.
+        insert("-1 minute", r#"["a","b","c"]"#).await.unwrap();
+        insert("-2 minutes", "[]").await.unwrap();
+        insert("-3 minutes", r#"["d"]"#).await.unwrap();
+        assert_eq!(s.searches_last_hour().await.unwrap(), 4);
 
-        let wanted_id: i64 =
-            sqlx::query_scalar("SELECT id FROM wanted WHERE rg_mbid = 'rg-count-test'")
-                .fetch_one(s.pool())
-                .await
-                .unwrap();
-
-        sqlx::query(
-            "INSERT INTO attempt (wanted_id, started_at, queries, slskd_search_ids)
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now'), '[]', '[]')",
-        )
-        .bind(wanted_id)
-        .execute(s.pool())
-        .await
-        .unwrap();
-
-        assert_eq!(s.searches_last_hour().await.unwrap(), 1);
-
-        // An attempt from two hours ago is outside the window.
-        sqlx::query(
-            "INSERT INTO attempt (wanted_id, started_at, queries, slskd_search_ids)
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours'), '[]', '[]')",
-        )
-        .bind(wanted_id)
-        .execute(s.pool())
-        .await
-        .unwrap();
-
+        // Two hours ago is outside the window.
+        insert("-2 hours", r#"["e","f"]"#).await.unwrap();
         assert_eq!(
             s.searches_last_hour().await.unwrap(),
-            1,
+            4,
             "old attempt must not be counted"
         );
     }

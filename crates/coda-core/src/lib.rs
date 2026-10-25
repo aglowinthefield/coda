@@ -10,6 +10,7 @@
 pub mod backup;
 pub mod clock;
 pub mod disk_space;
+pub mod governor;
 pub mod job;
 pub mod path;
 pub mod pipeline;
