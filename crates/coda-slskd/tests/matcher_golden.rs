@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use coda_slskd::grouper::{CandidateFolder, group_candidates};
+use coda_slskd::grouper::{CandidateFolder, group_candidates, is_disc_folder, parent_folder};
 use coda_slskd::score::{MatchTarget, ScoreConfig, TargetRelease, score_candidate};
 use coda_slskd::types::GoldenFixture;
 use serde::Deserialize;
@@ -45,6 +45,19 @@ fn top_candidate<'a>(
             .then_with(|| a.folder.cmp(&b.folder))
     });
     scored.first().map(|(_, c)| *c)
+}
+
+/// The candidate folder an annotation names.  Annotations predate disc
+/// merging and may name one disc folder; the grouper now offers its parent,
+/// which holds every disc.
+fn grouped(folder: &str) -> &str {
+    let parent = parent_folder(folder);
+    let last = &folder[folder.rfind('\\').map_or(0, |i| i + 1)..];
+    if is_disc_folder(last) && !parent.is_empty() {
+        parent
+    } else {
+        folder
+    }
 }
 
 fn load_fixtures(dir: &Path) -> Vec<(GoldenFixture, FixtureExtra)> {
@@ -89,6 +102,7 @@ fn precision_at_1_golden_50() {
     let mut misses = Vec::<String>::new();
 
     for (fixture, extra) in &fixtures {
+        let correct = grouped(&fixture.correct.folder);
         // Group all files from all peer responses into candidate folders.
         let candidates = group_candidates(&fixture.responses);
 
@@ -103,15 +117,11 @@ fn precision_at_1_golden_50() {
         // Verify the annotated correct folder is in the candidate set.
         let correct_in_set = candidates
             .iter()
-            .any(|c| c.username == fixture.correct.username && c.folder == fixture.correct.folder);
+            .any(|c| c.username == fixture.correct.username && c.folder == correct);
         assert!(
             correct_in_set,
             "correct folder '{}' by '{}' not in candidates for {} ({} - {})",
-            fixture.correct.folder,
-            fixture.correct.username,
-            fixture.rg_mbid,
-            fixture.artist,
-            fixture.album,
+            correct, fixture.correct.username, fixture.rg_mbid, fixture.artist, fixture.album,
         );
 
         // Score and pick the top candidate.
@@ -122,7 +132,7 @@ fn precision_at_1_golden_50() {
         };
         let top = top_candidate(&candidates, &target).expect("non-empty set");
 
-        if top.username == fixture.correct.username && top.folder == fixture.correct.folder {
+        if top.username == fixture.correct.username && top.folder == correct {
             hits += 1;
         } else {
             misses.push(format!(
@@ -131,7 +141,7 @@ fn precision_at_1_golden_50() {
                 fixture.album,
                 top.folder,
                 top.username,
-                fixture.correct.folder,
+                correct,
                 fixture.correct.username,
             ));
         }
