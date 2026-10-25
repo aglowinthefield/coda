@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use crate::types::{SlskdFile, SlskdSearchResponse};
+use crate::types::{DirectoryListing, SlskdFile, SlskdSearchResponse};
 
 /// A candidate release: one peer offering one folder worth of audio files.
 #[derive(Debug, Clone)]
@@ -59,7 +59,9 @@ pub fn is_disc_folder(component: &str) -> bool {
     let number = if digits > 0 {
         digits
     } else {
-        rest.chars().take_while(|c| matches!(c, 'i' | 'v' | 'x')).count()
+        rest.chars()
+            .take_while(|c| matches!(c, 'i' | 'v' | 'x'))
+            .count()
     };
     // `CD1x` is not a disc folder; `CD1 - Title` and `CD1 (Live)` are.
     number > 0
@@ -123,6 +125,60 @@ pub fn group_candidates(responses: &[SlskdSearchResponse]) -> Vec<CandidateFolde
             },
         )
         .collect()
+}
+
+/// The folders to list for a candidate: its own, plus each disc subfolder its
+/// files came from.  A Soulseek folder listing is not recursive: against live
+/// slskd, listing an album folder whose tracks sit in `CD I` and `CD II`
+/// returned that one folder with zero files and no subfolders.
+pub fn listing_folders(c: &CandidateFolder) -> Vec<String> {
+    let mut folders = vec![c.folder.clone()];
+    for f in &c.files {
+        let parent = parent_folder(&f.filename);
+        if !folders.iter().any(|d| d == parent) {
+            folders.push(parent.to_string());
+        }
+    }
+    folders
+}
+
+/// A candidate's audio files after listing its folders: every listed audio
+/// file that groups under the candidate's folder, so a listed `Bonus`
+/// subfolder stays out exactly as it does in search grouping.
+///
+/// Listed filenames are bare (`01 Track.flac`) and carry no attributes (live
+/// listings report `attributeCount: 0` and no length), so the full path is
+/// rebuilt from the directory name, and a file the search response also
+/// returned keeps the search copy with its length, the scorer's strongest
+/// evidence.  Search files missing from the listing are kept: they were seen.
+pub fn merge_listing(c: &CandidateFolder, listings: &[DirectoryListing]) -> Vec<SlskdFile> {
+    let mut files: Vec<SlskdFile> = Vec::new();
+    for dir in listings {
+        for f in &dir.files {
+            let full = if f.filename.contains('\\') {
+                f.filename.clone()
+            } else {
+                format!("{}\\{}", dir.name, f.filename)
+            };
+            if !is_audio(&full, f.extension.as_deref())
+                || group_folder(&full) != c.folder
+                || files.iter().any(|x| x.filename == full)
+            {
+                continue;
+            }
+            let seen = c.files.iter().find(|s| s.filename == full);
+            files.push(seen.cloned().unwrap_or_else(|| SlskdFile {
+                filename: full,
+                ..f.clone()
+            }));
+        }
+    }
+    for s in &c.files {
+        if !files.iter().any(|f| f.filename == s.filename) {
+            files.push(s.clone());
+        }
+    }
+    files
 }
 
 /// Returns true when the filename looks like an audio file.
@@ -365,6 +421,58 @@ mod tests {
                     r"@@peer\Music\Album\Bonus".to_string(),
                     vec![r"@@peer\Music\Album\Bonus\01 B.flac".to_string()]
                 ),
+            ]
+        );
+    }
+
+    #[test]
+    fn listing_merges_disc_folders_and_keeps_search_lengths() {
+        let c = &group_candidates(&[response(&[
+            r"@@peer\Album\CD I\01 A.flac",
+            r"@@peer\Album\CD II\01 B.flac",
+        ])])[0];
+        let mut folders = listing_folders(c);
+        folders[1..].sort();
+        assert_eq!(
+            folders,
+            [r"@@peer\Album", r"@@peer\Album\CD I", r"@@peer\Album\CD II"]
+        );
+        // As live listings send them: bare name, empty extension, no length.
+        let bare = |name: &str| SlskdFile {
+            length: None,
+            extension: Some(String::new()),
+            ..flac(name)
+        };
+        let listings = [
+            DirectoryListing {
+                name: r"@@peer\Album".into(),
+                file_count: 1,
+                files: vec![bare("cover.jpg")],
+            },
+            DirectoryListing {
+                name: r"@@peer\Album\CD I".into(),
+                file_count: 2,
+                files: vec![bare("01 A.flac"), bare("02 C.flac")],
+            },
+            DirectoryListing {
+                name: r"@@peer\Album\Bonus".into(),
+                file_count: 1,
+                files: vec![bare("01 X.flac")],
+            },
+        ];
+        let got: Vec<_> = merge_listing(c, &listings)
+            .into_iter()
+            .map(|f| (f.filename, f.length))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                // Seen in the search: keeps its length.
+                (r"@@peer\Album\CD I\01 A.flac".to_string(), Some(200)),
+                // Only in the listing: full path rebuilt, no length.
+                (r"@@peer\Album\CD I\02 C.flac".to_string(), None),
+                // Not listed here, but seen in the search: kept.
+                (r"@@peer\Album\CD II\01 B.flac".to_string(), Some(200)),
             ]
         );
     }
