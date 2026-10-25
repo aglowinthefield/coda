@@ -10,6 +10,7 @@
 pub mod client;
 pub mod gate;
 pub mod grouper;
+pub mod score;
 pub mod types;
 
 pub use client::{RetryPolicy, SearchError, SlskdClient};
