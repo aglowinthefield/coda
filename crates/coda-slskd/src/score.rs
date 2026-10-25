@@ -30,13 +30,15 @@ const NEGATIVE_TOKEN_PENALTY: f64 = 0.25;
 const MAX_NEGATIVE_PENALTY: f64 = 0.5;
 
 /// Wrong-version tokens, from yoink's WRONG_VERSION_TOKENS
-/// (docs/salvage/yoink-token-lists.txt) plus `radio` from the plan.
+/// (docs/salvage/yoink-token-lists.txt) plus `radio` from the plan.  yoink's
+/// `cover` is left out: in folder names it is far more often the artwork
+/// ("[FLAC+Covers]", "with covers") than a cover version, and a covers album
+/// by another artist is caught by `tribute` or fails the durations anyway.
 const NEGATIVE_TOKENS: &[&str] = &[
     "8d",
     "acapella",
     "acoustic",
     "bootleg",
-    "cover",
     "demo",
     "instrumental",
     "karaoke",
@@ -293,11 +295,21 @@ pub fn score_candidate(c: &CandidateFolder, t: &MatchTarget, cfg: &ScoreConfig) 
     } else {
         Verdict::BelowFloor
     };
+    // Penalties can push a weak card below 0.  Say so with a compensating
+    // reason, so the deltas still add up to the score the UI shows.
+    if verdict != Verdict::Rejected && score < 0.0 {
+        reasons.push(Reason {
+            code: "score_clamped".into(),
+            detail: format!("score {score:.2} floored at 0"),
+            delta: -score,
+        });
+        score = 0.0;
+    }
     ScoreCard {
         score: if verdict == Verdict::Rejected {
             0.0
         } else {
-            score.clamp(0.0, 1.0)
+            score.min(1.0)
         },
         components,
         reasons,
@@ -614,6 +626,18 @@ fn title_part(folder: &str, t: &MatchTarget, cfg: &ScoreConfig) -> Part {
     let name = norm(&strip_brackets(parts[0]));
     let parent = norm(&strip_brackets(parts.get(1).copied().unwrap_or("")));
     let title = norm(&strip_brackets(&t.title));
+    // jaro_winkler("", "") is 1.0: a "[FLAC]" folder would fully match an
+    // all-bracket title like "[Untitled]".
+    if name.is_empty() || title.is_empty() {
+        let detail =
+            format!("folder \"{name}\" or title \"{title}\" is empty once brackets are stripped");
+        return Part::insufficient(
+            ComponentName::Title,
+            W_TITLE,
+            "title_insufficient_data",
+            detail,
+        );
+    }
     let artist_title = format!("{} {title}", norm(&t.artist));
     let sim = [
         strsim::jaro_winkler(&name, &title),
@@ -966,6 +990,57 @@ mod tests {
             &ScoreConfig::default(),
         );
         assert_eq!(component(&card, ComponentName::Title).value, 1.0);
+    }
+
+    #[test]
+    fn artwork_covers_are_not_a_cover_version() {
+        let t = target(vec![release("r", &some(&LENGTHS))]);
+        let lengths: Vec<_> = LENGTHS.iter().map(|&l| Some(l as i32)).collect();
+        for name in [
+            r"a\Artist\Album [FLAC+Covers]",
+            r"a\Artist\Album (with covers)",
+            r"a\Artist\Album + cover art",
+        ] {
+            let card =
+                score_candidate(&folder(name, &lengths, "flac"), &t, &ScoreConfig::default());
+            assert_eq!(
+                component(&card, ComponentName::NegativeTokens).value,
+                0.0,
+                "{name}"
+            );
+            assert_eq!(card.verdict, Verdict::AutoGrab, "{name}");
+        }
+    }
+
+    #[test]
+    fn empty_title_is_insufficient_not_a_perfect_match() {
+        let mut t = target(vec![]);
+        t.title = "[Untitled]".into();
+        let card = score_candidate(
+            &folder(r"a\Artist\[FLAC]", &[Some(200)], "flac"),
+            &t,
+            &ScoreConfig::default(),
+        );
+        let title = component(&card, ComponentName::Title);
+        assert_eq!(title.status, ComponentStatus::InsufficientData);
+        assert_eq!(title.weight, 0.0);
+        assert_eq!(codes(&card)[4], "title_insufficient_data");
+    }
+
+    #[test]
+    fn clamped_score_keeps_deltas_summing_to_it() {
+        // Unknown format, no slot, long queue, two wrong-version tokens.
+        let mut c = folder(r"a\Someone\live remix", &[None], "xyz");
+        c.has_free_upload_slot = false;
+        c.upload_speed = 0;
+        c.queue_length = 1000;
+        let card = score_candidate(&c, &target(vec![]), &ScoreConfig::default());
+        assert_eq!(card.score, 0.0);
+        let clamp = card.reasons.last().unwrap();
+        assert_eq!(clamp.code, "score_clamped");
+        assert!(clamp.delta > 0.0);
+        let sum: f64 = card.reasons.iter().map(|r| r.delta).sum();
+        assert!(sum.abs() < 1e-9, "{sum}");
     }
 
     #[test]

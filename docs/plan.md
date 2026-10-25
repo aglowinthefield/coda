@@ -328,7 +328,7 @@ contents — search results are routinely a subset, and enqueueing the subset is
    Preference, **never a hard filter** — a lone mp3 rip of a Cosmic Winnetou cassette is worth having.
 4. **Peer health** — `HasFreeUploadSlot` (+), `QueueLength` (−), `UploadSpeed` (+). Ranking only.
 5. **Negative tokens** — `live`/`remix`/`karaoke`/`instrumental`/`radio` in the folder name but not
-   the RG title → penalty.
+   the RG title → penalty. (Not `cover`: in folder names it means artwork, "[FLAC+Covers]".)
 6. **Title/artist plausibility** — Jaro-Winkler ~0.87 floor. Weak signal; matters only when durations
    are unavailable.
 
