@@ -1,0 +1,127 @@
+//! Artist search and artist-page queries against the live MusicBrainz replica.
+//!
+//! Expected values were checked by hand in psql. Fails when the replica is
+//! unreachable; set CODA_SKIP_LIVE=1 to skip deliberately.
+
+use coda_mb::{MbReplica, TypeFilter};
+use uuid::Uuid;
+
+const BOARDS_OF_CANADA: &str = "69158f97-4c07-4c4e-baf8-4e4ab1ed666e";
+const MHTRTC: &str = "17d74d52-c92b-3b8d-9f87-218ab2d1c4a0";
+const GEOGADDI: &str = "8183834a-6c8a-39ef-a7bc-a82f79b929e9";
+const HI_SCORES: &str = "7600e51e-065c-39d2-bd0e-556a968cce02";
+
+fn url() -> String {
+    dotenvy::dotenv().ok();
+    std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
+        let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
+        format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+    })
+}
+
+macro_rules! replica {
+    () => {
+        match MbReplica::connect(&url()).await {
+            Ok(r) => r,
+            Err(e) if skip_live() => {
+                eprintln!("skipping (CODA_SKIP_LIVE): MusicBrainz replica unreachable: {e}");
+                return;
+            }
+            Err(e) => panic!(
+                "MusicBrainz replica unreachable: {e}\n\
+                 Is coda-mb running, and is CODA_DBPASS in .env? \
+                 Set CODA_SKIP_LIVE=1 to skip."
+            ),
+        }
+    };
+}
+
+fn skip_live() -> bool {
+    std::env::var("CODA_SKIP_LIVE").is_ok_and(|v| v == "1")
+}
+
+fn id(s: &str) -> Uuid {
+    Uuid::parse_str(s).expect("valid mbid")
+}
+
+#[tokio::test]
+async fn exact_name_ranks_first() {
+    let mb = replica!();
+    let hits = mb.search_artists("Boards of Canada", 5).await.unwrap();
+    let top = &hits[0];
+    assert_eq!(top.mbid, id(BOARDS_OF_CANADA));
+    assert_eq!(top.name, "Boards of Canada");
+    assert_eq!(top.artist_type.as_deref(), Some("Group"));
+    assert_eq!(top.area.as_deref(), Some("United Kingdom"));
+    assert_eq!(top.begin_year, Some(1986));
+}
+
+#[tokio::test]
+async fn search_is_case_insensitive() {
+    let mb = replica!();
+    let hits = mb.search_artists("boards of canada", 5).await.unwrap();
+    assert_eq!(hits[0].mbid, id(BOARDS_OF_CANADA));
+}
+
+#[tokio::test]
+async fn cjk_name_and_latin_alias_both_find_faye_wong() {
+    let mb = replica!();
+    let cjk = mb.search_artists("王菲", 5).await.unwrap();
+    assert_eq!(cjk[0].name, "王菲");
+    let latin = mb.search_artists("Faye Wong", 5).await.unwrap();
+    assert_eq!(
+        latin[0].mbid, cjk[0].mbid,
+        "the alias must reach the same artist as the native name"
+    );
+}
+
+#[tokio::test]
+async fn empty_query_returns_nothing() {
+    let mb = replica!();
+    assert!(mb.search_artists("   ", 5).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn artist_info_reads_the_header_and_misses_cleanly() {
+    let mb = replica!();
+    let a = mb
+        .artist_info(id(BOARDS_OF_CANADA))
+        .await
+        .unwrap()
+        .expect("BoC in replica");
+    assert_eq!(a.sort_name, "Boards of Canada");
+    assert_eq!(a.artist_type.as_deref(), Some("Group"));
+    assert!(mb.artist_info(Uuid::nil()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn all_release_groups_are_unfiltered_with_years_and_releases() {
+    let mb = replica!();
+    let groups = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA))
+        .await
+        .unwrap();
+    let find = |m: &str| {
+        groups
+            .iter()
+            .find(|g| g.mbid == id(m))
+            .unwrap_or_else(|| panic!("{m} missing"))
+    };
+
+    let mhtrtc = find(MHTRTC);
+    assert_eq!(mhtrtc.title, "Music Has the Right to Children");
+    assert_eq!(mhtrtc.primary_type.as_deref(), Some("Album"));
+    assert_eq!(mhtrtc.first_year, Some(1998));
+    assert!(!mhtrtc.release_mbids.is_empty());
+    assert!(TypeFilter::default().accepts(mhtrtc));
+
+    assert_eq!(find(GEOGADDI).first_year, Some(2002));
+    let hi_scores = find(HI_SCORES);
+    assert_eq!(hi_scores.primary_type.as_deref(), Some("EP"));
+
+    // Unfiltered: a group the default filter rejects is still listed.
+    assert!(
+        groups.iter().any(|g| !TypeFilter::default().accepts(g)),
+        "expected compilations/singles/live groups the default filter rejects"
+    );
+}

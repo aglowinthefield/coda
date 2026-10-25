@@ -44,6 +44,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/artists/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search MusicBrainz artists by name.
+         * @description Exact name matches rank first, then exact sort-name or alias matches (so
+         *     "Faye Wong" finds 王菲), then prefix and substring matches.
+         */
+        get: operations["search_artists"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/artists/{mbid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** An artist and every release group they lead, with owned/wanted status. */
+        get: operations["get_artist"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -61,6 +99,23 @@ export interface paths {
          *     record `no_results` or move a wanted item to `unavailable`.
          */
         get: operations["health"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/library/artists": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Artists in the beets library, sorted by sort name. */
+        get: operations["list_library_artists"];
         put?: never;
         post?: never;
         delete?: never;
@@ -260,6 +315,75 @@ export interface components {
             id: number;
             name: string;
         };
+        /** @description Completeness for every group and for the groups passing the filter. */
+        ArtistCompleteness: {
+            all: components["schemas"]["Completeness"];
+            filtered: components["schemas"]["Completeness"];
+        };
+        /** @description Who an artist is, from MusicBrainz. */
+        ArtistHeader: {
+            area?: string | null;
+            /** Format: int32 */
+            begin_year?: number | null;
+            disambiguation?: string | null;
+            /** Format: int32 */
+            end_year?: number | null;
+            mbid: string;
+            name: string;
+            sort_name: string;
+            /** @description Person, Group, Orchestra, Choir, Character or Other. */
+            type?: string | null;
+        };
+        /** @description An artist page. */
+        ArtistPageOut: {
+            artist: components["schemas"]["ArtistHeader"];
+            completeness: components["schemas"]["ArtistCompleteness"];
+            filter: components["schemas"]["EffectiveFilter"];
+            /**
+             * @description Every release group the artist leads, oldest first. Unfiltered: the
+             *     UI filters.
+             */
+            release_groups: components["schemas"]["ArtistReleaseGroupOut"][];
+            watch?: components["schemas"]["ArtistWatchOut"] | null;
+        };
+        /** @description One release group by the artist. */
+        ArtistReleaseGroupOut: {
+            /** Format: int32 */
+            first_year?: number | null;
+            /**
+             * @description Whether the effective type filter accepts this group, i.e. whether an
+             *     artist watch would queue it.
+             */
+            in_filter: boolean;
+            mbid: string;
+            /** @description beets holds it, matched by release group or by one of its releases. */
+            owned: boolean;
+            primary_type?: string | null;
+            secondary_types: string[];
+            title: string;
+            wanted?: components["schemas"]["WantedRef"] | null;
+        };
+        /** @description One artist search result. */
+        ArtistSearchHit: components["schemas"]["ArtistHeader"] & {
+            /**
+             * Format: int64
+             * @description Albums beets holds with this artist as album artist. Asked at request
+             *     time.
+             */
+            in_library: number;
+            /**
+             * Format: int64
+             * @description The artist watch, if this artist is monitored.
+             */
+            watch_id?: number | null;
+        };
+        /** @description The artist watch behind the "monitor artist" toggle. */
+        ArtistWatchOut: {
+            enabled: boolean;
+            filters: unknown;
+            /** Format: int64 */
+            id: number;
+        };
         AttemptOut: {
             /** @description Every candidate, rejected ones included, best score first. */
             candidates: components["schemas"]["CandidateOut"][];
@@ -294,6 +418,21 @@ export interface components {
             /** @description auto_grab | below_floor | rejected */
             verdict: string;
         };
+        /** @description Completeness over a set of release groups. */
+        Completeness: {
+            /**
+             * Format: int64
+             * @description Held by beets.
+             */
+            owned: number;
+            /** Format: int64 */
+            total: number;
+            /**
+             * Format: int64
+             * @description Not held, but tracked in the wanted list (any state).
+             */
+            wanted: number;
+        };
         ComponentOut: {
             /** @description duration | track_count | format | peer | title | negative_tokens */
             name: string;
@@ -319,6 +458,15 @@ export interface components {
          * @enum {string}
          */
         DepStatus: "ok" | "down" | "not_configured";
+        /**
+         * @description The type filter the counts and `in_filter` were computed with: the
+         *     watch's own, or discovery's default when the artist is not watched.
+         */
+        EffectiveFilter: {
+            excluded_secondary: string[];
+            official_only: boolean;
+            primary: string[];
+        };
         FileOut: {
             /** Format: int32 */
             bit_depth?: number | null;
@@ -350,6 +498,33 @@ export interface components {
             from_state?: string | null;
             reason: string;
             to_state: string;
+        };
+        /** @description One artist in the beets library. */
+        LibraryArtistOut: {
+            /** Format: int64 */
+            album_count: number;
+            /**
+             * @description beets `mb_albumartistid`; null for albums tagged without one, which
+             *     are grouped by name.
+             */
+            mbid?: string | null;
+            /** @description beets `albumartist`. */
+            name: string;
+            sort_name?: string | null;
+            /**
+             * Format: int64
+             * @description The artist watch, if this artist is monitored.
+             */
+            watch_id?: number | null;
+        };
+        /** @description A page of library artists. */
+        LibraryArtistsOut: {
+            artists: components["schemas"]["LibraryArtistOut"][];
+            /**
+             * Format: int64
+             * @description Artists matching `q`, across all pages.
+             */
+            total: number;
         };
         /** @description POST body for login. */
         LoginBody: {
@@ -468,6 +643,12 @@ export interface components {
             state: string;
             title?: string | null;
         };
+        /** @description A wanted item, as far as the artist page needs it. */
+        WantedRef: {
+            /** Format: int64 */
+            id: number;
+            state: string;
+        };
         /** @description A watch entry — one label, artist, or series being monitored. */
         WatchOut: {
             enabled: boolean;
@@ -571,6 +752,74 @@ export interface operations {
             };
         };
     };
+    search_artists: {
+        parameters: {
+            query: {
+                /** @description Name, sort name or alias; Latin or CJK. */
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching artists, best first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtistSearchHit"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_artist: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MusicBrainz artist id */
+                mbid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Artist page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtistPageOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Artist not in the replica */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     health: {
         parameters: {
             query?: never;
@@ -588,6 +837,38 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthOut"];
                 };
+            };
+        };
+    };
+    list_library_artists: {
+        parameters: {
+            query?: {
+                /** @description Case-insensitive substring of the artist name. */
+                q?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of library artists */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryArtistsOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

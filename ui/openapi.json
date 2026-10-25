@@ -96,6 +96,103 @@
         ]
       }
     },
+    "/api/artists/search": {
+      "get": {
+        "tags": [
+          "artists"
+        ],
+        "summary": "Search MusicBrainz artists by name.",
+        "description": "Exact name matches rank first, then exact sort-name or alias matches (so\n\"Faye Wong\" finds 王菲), then prefix and substring matches.",
+        "operationId": "search_artists",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Name, sort name or alias; Latin or CJK.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching artists, best first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ArtistSearchHit"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/artists/{mbid}": {
+      "get": {
+        "tags": [
+          "artists"
+        ],
+        "summary": "An artist and every release group they lead, with owned/wanted status.",
+        "operationId": "get_artist",
+        "parameters": [
+          {
+            "name": "mbid",
+            "in": "path",
+            "description": "MusicBrainz artist id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Artist page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtistPageOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "Artist not in the replica"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
@@ -116,6 +213,67 @@
             }
           }
         }
+      }
+    },
+    "/api/library/artists": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "Artists in the beets library, sorted by sort name.",
+        "operationId": "list_library_artists",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Case-insensitive substring of the artist name.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of library artists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LibraryArtistsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
       }
     },
     "/api/login": {
@@ -620,6 +778,218 @@
           }
         }
       },
+      "ArtistCompleteness": {
+        "type": "object",
+        "description": "Completeness for every group and for the groups passing the filter.",
+        "required": [
+          "all",
+          "filtered"
+        ],
+        "properties": {
+          "all": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "filtered": {
+            "$ref": "#/components/schemas/Completeness"
+          }
+        }
+      },
+      "ArtistHeader": {
+        "type": "object",
+        "description": "Who an artist is, from MusicBrainz.",
+        "required": [
+          "mbid",
+          "name",
+          "sort_name"
+        ],
+        "properties": {
+          "area": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "begin_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sort_name": {
+            "type": "string"
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Person, Group, Orchestra, Choir, Character or Other."
+          }
+        }
+      },
+      "ArtistPageOut": {
+        "type": "object",
+        "description": "An artist page.",
+        "required": [
+          "artist",
+          "filter",
+          "completeness",
+          "release_groups"
+        ],
+        "properties": {
+          "artist": {
+            "$ref": "#/components/schemas/ArtistHeader"
+          },
+          "completeness": {
+            "$ref": "#/components/schemas/ArtistCompleteness"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/EffectiveFilter"
+          },
+          "release_groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistReleaseGroupOut"
+            },
+            "description": "Every release group the artist leads, oldest first. Unfiltered: the\nUI filters."
+          },
+          "watch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ArtistWatchOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ArtistReleaseGroupOut": {
+        "type": "object",
+        "description": "One release group by the artist.",
+        "required": [
+          "mbid",
+          "title",
+          "secondary_types",
+          "owned",
+          "in_filter"
+        ],
+        "properties": {
+          "first_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "in_filter": {
+            "type": "boolean",
+            "description": "Whether the effective type filter accepts this group, i.e. whether an\nartist watch would queue it."
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "owned": {
+            "type": "boolean",
+            "description": "beets holds it, matched by release group or by one of its releases."
+          },
+          "primary_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secondary_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "wanted": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WantedRef",
+                "description": "The wanted item for this group, in any state, or null."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ArtistSearchHit": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ArtistHeader"
+          },
+          {
+            "type": "object",
+            "required": [
+              "in_library"
+            ],
+            "properties": {
+              "in_library": {
+                "type": "integer",
+                "format": "int64",
+                "description": "Albums beets holds with this artist as album artist. Asked at request\ntime."
+              },
+              "watch_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The artist watch, if this artist is monitored."
+              }
+            }
+          }
+        ],
+        "description": "One artist search result."
+      },
+      "ArtistWatchOut": {
+        "type": "object",
+        "description": "The artist watch behind the \"monitor artist\" toggle.",
+        "required": [
+          "id",
+          "enabled",
+          "filters"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "filters": {},
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "AttemptOut": {
         "type": "object",
         "required": [
@@ -757,6 +1127,31 @@
           }
         }
       },
+      "Completeness": {
+        "type": "object",
+        "description": "Completeness over a set of release groups.",
+        "required": [
+          "total",
+          "owned",
+          "wanted"
+        ],
+        "properties": {
+          "owned": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Held by beets."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "wanted": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not held, but tracked in the wanted list (any state)."
+          }
+        }
+      },
       "ComponentOut": {
         "type": "object",
         "required": [
@@ -818,6 +1213,32 @@
           "down",
           "not_configured"
         ]
+      },
+      "EffectiveFilter": {
+        "type": "object",
+        "description": "The type filter the counts and `in_filter` were computed with: the\nwatch's own, or discovery's default when the artist is not watched.",
+        "required": [
+          "primary",
+          "excluded_secondary",
+          "official_only"
+        ],
+        "properties": {
+          "excluded_secondary": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "official_only": {
+            "type": "boolean"
+          },
+          "primary": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "FileOut": {
         "type": "object",
@@ -916,6 +1337,66 @@
           },
           "to_state": {
             "type": "string"
+          }
+        }
+      },
+      "LibraryArtistOut": {
+        "type": "object",
+        "description": "One artist in the beets library.",
+        "required": [
+          "name",
+          "album_count"
+        ],
+        "properties": {
+          "album_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "beets `mb_albumartistid`; null for albums tagged without one, which\nare grouped by name."
+          },
+          "name": {
+            "type": "string",
+            "description": "beets `albumartist`."
+          },
+          "sort_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "watch_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The artist watch, if this artist is monitored."
+          }
+        }
+      },
+      "LibraryArtistsOut": {
+        "type": "object",
+        "description": "A page of library artists.",
+        "required": [
+          "total",
+          "artists"
+        ],
+        "properties": {
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryArtistOut"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Artists matching `q`, across all pages."
           }
         }
       },
@@ -1278,6 +1759,23 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "WantedRef": {
+        "type": "object",
+        "description": "A wanted item, as far as the artist page needs it.",
+        "required": [
+          "id",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "state": {
+            "type": "string"
           }
         }
       },

@@ -7,6 +7,11 @@
 //! or `BeetsLibrary`, so a handler that calls `hydrate_page` per row cannot
 //! compile without re-implementing what is already here.
 
+mod artist;
+
+#[cfg(test)]
+pub(crate) use artist::live_state;
+
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 

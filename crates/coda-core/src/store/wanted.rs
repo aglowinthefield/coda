@@ -359,6 +359,42 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Wanted items for these release groups, keyed by `rg_mbid`, in one
+    /// query. For the artist page, which marks each group wanted or not.
+    pub async fn wanted_by_rg_mbids(
+        &self,
+        rg_mbids: &[String],
+    ) -> Result<std::collections::HashMap<String, WantedItem>, Error> {
+        if rg_mbids.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = serde_json::to_string(rg_mbids).expect("strings serialise");
+        let rows = sqlx::query(
+            "SELECT id, rg_mbid, source, state, priority, added_at
+             FROM wanted WHERE rg_mbid IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let w = WantedItem {
+                    id: r.get("id"),
+                    rg_mbid: r.get("rg_mbid"),
+                    source: r.get("source"),
+                    state: r.get("state"),
+                    priority: r.get("priority"),
+                    added_at: r.get("added_at"),
+                };
+                (w.rg_mbid.clone(), w)
+            })
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,5 +589,24 @@ mod tests {
             WantedState::Wanted,
             WantedState::Grabbing
         ));
+    }
+
+    #[tokio::test]
+    async fn wanted_by_rg_mbids_returns_only_tracked_groups() {
+        let s = test_store().await;
+        s.add_wanted("rg-a", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        s.add_wanted("rg-b", WantedSource::Watch, None)
+            .await
+            .unwrap();
+
+        let got = s
+            .wanted_by_rg_mbids(&["rg-a".into(), "rg-missing".into()])
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["rg-a"].state, "wanted");
+        assert_eq!(got["rg-a"].source, "manual");
     }
 }

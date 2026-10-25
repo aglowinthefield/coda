@@ -138,7 +138,7 @@ async fn run_discover_watch(
 /// Falls back to [`TypeFilter::default`] when the JSON is empty or malformed,
 /// which matches the fork's label-watch defaults: albums and EPs, excluding
 /// compilations, live albums, remixes, and DJ-mixes.
-fn type_filter_from_json(json: &str) -> TypeFilter {
+pub(crate) fn type_filter_from_json(json: &str) -> TypeFilter {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
     let strings = |key: &str| -> Vec<String> {
         v.get(key)

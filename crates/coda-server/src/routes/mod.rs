@@ -6,9 +6,11 @@
 //! test pins to health and login).
 
 mod acquisition;
+mod artists;
 pub(crate) mod auth;
 mod events;
 mod health;
+mod library;
 mod replica;
 mod search;
 mod status;
@@ -40,6 +42,8 @@ fn public() -> OpenApiRouter<Shared> {
 fn protected() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .merge(watches::router())
+        .merge(artists::router())
+        .merge(library::router())
         .merge(wanted::router())
         .merge(search::router())
         .merge(acquisition::router())

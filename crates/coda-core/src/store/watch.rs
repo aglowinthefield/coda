@@ -138,6 +138,46 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Artist watches for these MBIDs, keyed by MBID, in one query.
+    ///
+    /// For artist search and the Library page, which show whether each row
+    /// is monitored. MBIDs are bound as one JSON array.
+    pub async fn artist_watches_by_mbids(
+        &self,
+        mbids: &[String],
+    ) -> Result<std::collections::HashMap<String, Watch>, Error> {
+        if mbids.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = serde_json::to_string(mbids).expect("strings serialise");
+        let rows = sqlx::query(
+            "SELECT id, kind, mbid, name, enabled, filters, last_run_at
+             FROM watch
+             WHERE kind = 'artist' AND mbid IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let w = Watch {
+                    id: r.get("id"),
+                    kind: r.get("kind"),
+                    mbid: r.get("mbid"),
+                    name: r.get("name"),
+                    enabled: r.get::<i64, _>("enabled") != 0,
+                    filters: r.get("filters"),
+                    last_run_at: r.get("last_run_at"),
+                };
+                (w.mbid.clone(), w)
+            })
+            .collect())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -232,5 +272,29 @@ mod tests {
             "source_watch_id must be NULL after watch deleted, got {:?}",
             source_watch_id
         );
+    }
+
+    #[tokio::test]
+    async fn artist_watches_by_mbids_ignores_other_kinds() {
+        let s = test_store().await;
+        let artist = s
+            .upsert_watch(WatchKind::Artist, "boc", "Boards of Canada", "{}")
+            .await
+            .unwrap();
+        // Same MBID string under another kind must not leak in.
+        s.upsert_watch(WatchKind::Label, "warp", "Warp", "{}")
+            .await
+            .unwrap();
+        s.upsert_watch(WatchKind::Label, "boc", "not an artist", "{}")
+            .await
+            .unwrap();
+
+        let got = s
+            .artist_watches_by_mbids(&["boc".into(), "warp".into(), "none".into()])
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["boc"].id, artist);
+        assert_eq!(got["boc"].name, "Boards of Canada");
     }
 }

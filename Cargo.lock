@@ -369,6 +369,7 @@ dependencies = [
  "caseless",
  "dotenvy",
  "proptest",
+ "serde_json",
  "sqlx",
  "thiserror",
  "tokio",

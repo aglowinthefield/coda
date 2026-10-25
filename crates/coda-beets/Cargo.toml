@@ -13,6 +13,7 @@ tokio.workspace = true
 tracing.workspace = true
 unicode-normalization.workspace = true
 caseless.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 dotenvy.workspace = true
