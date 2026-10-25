@@ -12,7 +12,9 @@ pub mod gate;
 pub mod grouper;
 pub mod types;
 
+pub use client::{RetryPolicy, SearchError, SlskdClient};
 pub use gate::{ACQUISITION_PAUSED_KEY, SlskdWriter, WriteGate, WriteGateError};
 pub use types::{
-    DirectoryListing, GoldenFixture, SearchFixture, SlskdFile, SlskdSearch, SlskdSearchResponse,
+    DirectoryListing, GoldenFixture, SearchFixture, SearchRequest, ServerState, SlskdFile,
+    SlskdSearch, SlskdSearchResponse,
 };

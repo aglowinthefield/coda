@@ -4,6 +4,12 @@
 //! round-trip cleanly.  The `#[serde(rename_all = "camelCase")]` attribute on
 //! each struct handles the mapping.
 //!
+//! Checked against `slskd-openapi.json` (slskd 0.26.1) where the spec has a
+//! schema: `SearchRequest`, `Soulseek.File`, `Soulseek.FileAttribute`,
+//! `Soulseek.Directory`, `ServerState`.  The search endpoints declare no
+//! response schema, so `SlskdSearch` and `SlskdSearchResponse` follow a
+//! captured 0.26.1 response and the source files below.
+//!
 //! Sources:
 //!   slskd/src/slskd/Search/API/DTO/SearchRequest.cs
 //!   jpdillingham/Soulseek.NET/src/SearchResponse.cs
@@ -11,8 +17,73 @@
 //!   jpdillingham/Soulseek.NET/src/FileAttribute.cs
 //!   jpdillingham/Soulseek.NET/src/Directory.cs
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
+
+/// The spec marks `filename`, `files` and `attributes` nullable; treat `null`
+/// as empty so one malformed peer entry can't fail a whole search page.
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+// ─────────────────────────── Search request ─────────────────────────────────
+
+/// Body of `POST /api/v0/searches` (`slskd.Search.API.SearchRequest`).
+///
+/// Every field is optional on the wire; we always send all of them so the
+/// server's defaults (responseLimit 100, no speed/queue filter) never apply.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchRequest {
+    /// Minted by us, so the id is known before the POST and a retried POST
+    /// after a 429 reuses it.
+    pub id: Uuid,
+    pub search_text: String,
+    /// Seconds; the spec's minimum is 5.
+    pub search_timeout: u32,
+    pub filter_responses: bool,
+    /// Server-side drop of responses with fewer files; set from MB's minimum
+    /// track count across the release group.
+    pub minimum_response_file_count: u32,
+    /// Bytes per second.
+    pub minimum_peer_upload_speed: u32,
+    pub maximum_peer_queue_length: u32,
+    pub response_limit: u32,
+    pub file_limit: u32,
+}
+
+impl SearchRequest {
+    /// A request with a fresh id and the plan §Stage 4 defaults.
+    pub fn new(search_text: impl Into<String>) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            search_text: search_text.into(),
+            search_timeout: 20,
+            filter_responses: true,
+            minimum_response_file_count: 1,
+            minimum_peer_upload_speed: 30_000,
+            maximum_peer_queue_length: 500,
+            response_limit: 250,
+            file_limit: 10_000,
+        }
+    }
+}
+
+// ─────────────────────────── Server state ───────────────────────────────────
+
+/// `GET /api/v0/server` (`slskd.Core.API.ServerState`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerState {
+    /// `SoulseekClientStates` flags as a string, e.g. `"Connected, LoggedIn"`.
+    pub state: String,
+    pub is_connected: bool,
+    pub is_logged_in: bool,
+}
 
 // ─────────────────────────── File attribute ─────────────────────────────────
 
@@ -21,9 +92,41 @@ use uuid::Uuid;
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileAttribute {
     /// Integer from the FileAttributeType enum.
-    #[serde(rename = "type")]
+    #[serde(rename = "type", deserialize_with = "attr_type_from_wire")]
     pub attr_type: u8,
     pub value: i32,
+}
+
+/// slskd serialises enums by name (the spec's `FileAttributeType` is a string
+/// enum, as `state` is on the wire), while the golden fixtures were generated
+/// with the integers.  Accept both; store the integer.
+fn attr_type_from_wire<'de, D: Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Wire {
+        Int(u8),
+        Name(String),
+    }
+    match Wire::deserialize(d)? {
+        Wire::Int(n) => Ok(n),
+        Wire::Name(name) => match name.as_str() {
+            "BitRate" => Ok(0),
+            "Length" => Ok(1),
+            "VariableBitRate" => Ok(2),
+            "SampleRate" => Ok(4),
+            "BitDepth" => Ok(5),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &[
+                    "BitRate",
+                    "Length",
+                    "VariableBitRate",
+                    "SampleRate",
+                    "BitDepth",
+                ],
+            )),
+        },
+    }
 }
 
 // ─────────────────────────── File ───────────────────────────────────────────
@@ -39,13 +142,14 @@ pub struct FileAttribute {
 pub struct SlskdFile {
     pub code: i32,
     /// Windows-style path, e.g. `@@user\Music\Artist\Album\01 Track.flac`
+    #[serde(default, deserialize_with = "null_as_default")]
     pub filename: String,
     pub size: i64,
     #[serde(default)]
     pub extension: Option<String>,
     #[serde(default)]
     pub attribute_count: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub attributes: Vec<FileAttribute>,
     // Convenience fields derived from attributes by slskd.
     #[serde(default)]
@@ -78,24 +182,29 @@ pub struct SlskdSearchResponse {
     pub file_count: i32,
     #[serde(default)]
     pub locked_file_count: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub files: Vec<SlskdFile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub locked_files: Vec<SlskdFile>,
 }
 
 // ─────────────────────────── Search result ──────────────────────────────────
 
-/// The full result from `GET /api/v0/searches/{id}`.
+/// The result of `GET /api/v0/searches/{id}`.
 ///
-/// `responses` is populated once the search is complete; while it is in
-/// progress `responses` may be empty even if `responseCount > 0`.
+/// `responses` is empty unless the request passed `includeResponses=true`;
+/// fetch them separately with `SlskdClient::get_search_responses`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SlskdSearch {
     pub id: Uuid,
     pub search_text: String,
+    /// `SearchStates` flags as a string, e.g. `"Completed, Succeeded"`.
     pub state: String,
+    #[serde(default)]
+    pub is_complete: bool,
+    #[serde(default)]
+    pub token: i32,
     pub started_at: String,
     #[serde(default)]
     pub ended_at: Option<String>,
@@ -119,10 +228,11 @@ pub struct SlskdSearch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectoryListing {
+    #[serde(default, deserialize_with = "null_as_default")]
     pub name: String,
     #[serde(default)]
     pub file_count: i32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub files: Vec<SlskdFile>,
 }
 
