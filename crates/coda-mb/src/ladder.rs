@@ -8,20 +8,29 @@
 use crate::{ArtistAlias, MatchSubject};
 
 /// Search texts for `subject`, most specific first, deduplicated.
+///
+/// Empty when the title is empty or all brackets ("[Untitled]"): every step
+/// would then be the artist alone, which spends a governor token on 250
+/// responses of the whole discography.
 pub fn search_ladder(subject: &MatchSubject) -> Vec<String> {
     let artist = &subject.artist_credit;
     let album = &subject.title;
-    let mut steps = vec![
-        format!("{artist} {album}"),
-        format!("{artist} {}", strip_brackets(album)),
-    ];
-    if clean(album).split(' ').count() > 1 {
+    let stripped = clean(&strip_brackets(album));
+    if stripped.is_empty() {
+        return Vec::new();
+    }
+    let mut steps = vec![format!("{artist} {album}"), format!("{artist} {stripped}")];
+    // Words are counted without brackets: "Amnesiac (Remastered)" is the
+    // single word the plan skips, not two.
+    if stripped.split(' ').count() > 1 {
         steps.push(album.clone());
     }
+    // Stripped: when step 4 runs, steps 1-2 found nothing, and the step-2
+    // evidence is that brackets do not help.
     if !is_latin(artist)
         && let Some(alias) = romanised_alias(subject)
     {
-        steps.push(format!("{} {album}", alias.name));
+        steps.push(format!("{} {stripped}", alias.name));
     }
 
     let mut out: Vec<String> = Vec::new();
@@ -202,12 +211,38 @@ mod tests {
     #[test]
     fn bracketed_qualifiers_are_stripped_in_step_two() {
         assert_eq!(
-            search_ladder(&subject("Björk", "Debut (Deluxe Edition) [Remastered]")),
+            search_ladder(&subject("Björk", "Post (Deluxe Edition) [Remastered]")),
+            ["Björk Post (Deluxe Edition) [Remastered]", "Björk Post"],
+            "one word once stripped, so no album-alone step"
+        );
+        assert_eq!(
+            search_ladder(&subject("Radiohead", "Kid A (Remastered)")),
             [
-                "Björk Debut (Deluxe Edition) [Remastered]",
-                "Björk Debut",
-                "Debut (Deluxe Edition) [Remastered]",
+                "Radiohead Kid A (Remastered)",
+                "Radiohead Kid A",
+                "Kid A (Remastered)",
             ]
+        );
+    }
+
+    #[test]
+    fn all_bracket_title_never_searches_the_artist_alone() {
+        for title in ["", "(untitled)", "[Untitled] (Live)", "  - "] {
+            assert_eq!(
+                search_ladder(&subject("Radiohead", title)),
+                [""; 0],
+                "{title:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn romanised_step_uses_the_stripped_album() {
+        let mut s = subject("王菲", "寓言 (Remastered)");
+        s.aliases = vec![alias("Faye Wong", Some("en"), true)];
+        assert_eq!(
+            search_ladder(&s),
+            ["王菲 寓言 (Remastered)", "王菲 寓言", "Faye Wong 寓言"]
         );
     }
 

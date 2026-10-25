@@ -280,8 +280,11 @@ counted in `attempt` and shown on the dashboard.
 
 1. `{artist} {album}`
 2. `{artist} {album-brackets-stripped}`
-3. `{album}` alone — **skip if single word**
-4. `{romanised artist alias} {album}` — from local `artist_alias`
+3. `{album}` alone — **skip if single word** (counted with brackets stripped)
+4. `{romanised artist alias} {album-brackets-stripped}` — from local `artist_alias`
+
+A title that is empty once brackets are stripped (`[Untitled]`) gets no ladder: every step would
+be the artist alone.
 
 **Step 4 is where the local replica pays for itself, and it is not an edge case.** For 深草彰 /
 鈴木昭男 / 王菲, step 1 will mostly return nothing — peer filenames are overwhelmingly Latin.
