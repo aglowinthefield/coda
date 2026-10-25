@@ -20,8 +20,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::Parser;
-use coda_slskd::client::SlskdClient;
-use coda_slskd::types::SearchFixture;
+use coda_slskd::client::{RetryPolicy, SlskdClient};
+use coda_slskd::types::{SearchFixture, SearchRequest};
 
 #[derive(Parser)]
 #[command(
@@ -134,15 +134,25 @@ async fn main() -> Result<()> {
         let q = query(&album.artist, &album.album);
         println!("[{}/{}] Searching: {q}", searched + 1, albums.len());
 
+        let req = SearchRequest {
+            search_timeout: args.search_timeout,
+            response_limit: args.response_limit,
+            minimum_response_file_count: args.min_files,
+            ..SearchRequest::new(&q)
+        };
         let id = client
-            .start_search(&q, args.search_timeout, args.response_limit, args.min_files)
+            .start_search_with_retry(&req, RetryPolicy::default())
             .await
             .with_context(|| format!("start search for '{q}'"))?;
 
-        let search = client
+        let mut search = client
             .wait_for_search(id, args.poll_ms)
             .await
             .with_context(|| format!("wait for search '{q}'"))?;
+        search.responses = client
+            .get_search_responses(id)
+            .await
+            .with_context(|| format!("responses for search '{q}'"))?;
 
         let responses = search.response_count;
         let files = search.file_count;
