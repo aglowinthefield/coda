@@ -86,6 +86,8 @@ pub(crate) struct Searcher<C> {
 /// Why a search stopped short.  Each becomes an attempt with outcome `error`.
 enum Failure {
     Paused,
+    /// The item left `searching` under the job, e.g. the user unmonitored it.
+    Moved(String),
     NoSubject,
     Other(anyhow::Error),
 }
@@ -143,16 +145,26 @@ impl<C: Catalog> Searcher<C> {
         // `searching` here means an earlier run died mid-search; candidates
         // and unavailable are re-searches.  The state machine reaches
         // `searching` and `owned` only from `wanted`, so go through it.
-        match item.state.as_str() {
-            "wanted" => {}
-            "searching" | "candidates" | "unavailable" => {
-                self.set_state(wanted_id, WantedState::Wanted, "search requested")
-                    .await?;
+        // Every write below is a compare-and-set against the state this job
+        // read: a user's pause can land at any point, and a plain write
+        // would undo it (paused -> wanted is a legal edge).
+        let Some(from) = WantedState::parse(&item.state) else {
+            anyhow::bail!("wanted.state {:?} is not a known state", item.state);
+        };
+        match from {
+            WantedState::Wanted => {}
+            WantedState::Searching | WantedState::Candidates | WantedState::Unavailable => {
+                if !self
+                    .set_state(wanted_id, from, WantedState::Wanted, "search requested")
+                    .await?
+                {
+                    return self.moved_on(wanted_id).await;
+                }
             }
             other => {
                 tracing::info!(
                     wanted_id,
-                    state = other,
+                    state = other.as_str(),
                     "not searching an item in this state"
                 );
                 return Ok(());
@@ -161,17 +173,26 @@ impl<C: Catalog> Searcher<C> {
         let rg: Uuid = item.rg_mbid.parse().context("wanted.rg_mbid")?;
         if let Some(by) = self.catalog.owned(rg).await? {
             let reason = format!("owned in beets ({by:?}) at search time");
-            self.set_state(wanted_id, WantedState::Owned, &reason)
-                .await?;
+            if !self
+                .set_state(wanted_id, WantedState::Wanted, WantedState::Owned, &reason)
+                .await?
+            {
+                return self.moved_on(wanted_id).await;
+            }
             return Ok(());
         }
 
-        self.set_state(
-            wanted_id,
-            WantedState::Searching,
-            &format!("{priority:?} search started").to_lowercase(),
-        )
-        .await?;
+        if !self
+            .set_state(
+                wanted_id,
+                WantedState::Wanted,
+                WantedState::Searching,
+                &format!("{priority:?} search started").to_lowercase(),
+            )
+            .await?
+        {
+            return self.moved_on(wanted_id).await;
+        }
         self.store.mark_searched(wanted_id).await?;
         let attempt_id = self
             .store
@@ -180,24 +201,26 @@ impl<C: Catalog> Searcher<C> {
         self.emit(job_id, serde_json::json!({"step": "started", "wanted_id": wanted_id, "attempt_id": attempt_id}));
 
         let mut got = Gathered::default();
-        let result = self.gather(job_id, rg, priority.into(), &mut got).await;
+        let result = self
+            .gather(job_id, wanted_id, rg, priority.into(), &mut got)
+            .await;
         let acceptable = got
             .scored
             .iter()
             .filter(|(_, card)| card.verdict != Verdict::Rejected)
             .count();
-        let (outcome, reason, state) = match result {
+        let (outcome, mut reason, state) = match result {
             Ok(()) if got.scored.is_empty() => (
                 "no_results",
                 format!("no candidate folders from {} queries", got.queries.len()),
-                WantedState::Unavailable,
+                Some(WantedState::Unavailable),
             ),
             // Nothing grabbable now: unavailable, like no results.  The
             // rejected folders stay on the attempt for a person to judge.
             Ok(()) if acceptable == 0 => (
                 "all_rejected",
                 format!("all {} candidate folders rejected", got.scored.len()),
-                WantedState::Unavailable,
+                Some(WantedState::Unavailable),
             ),
             Ok(()) => (
                 "candidates",
@@ -206,20 +229,43 @@ impl<C: Catalog> Searcher<C> {
                     got.scored.len(),
                     got.scored[0].1.score
                 ),
-                WantedState::Candidates,
+                Some(WantedState::Candidates),
             ),
             Err(f) => {
-                let reason = match f {
-                    Failure::Paused => "acquisition is paused".to_string(),
-                    Failure::NoSubject => {
-                        "release group has no data in the MusicBrainz replica".to_string()
-                    }
-                    Failure::Other(e) => format!("{e:#}"),
+                // The state is the user's once it has left `searching`.
+                let (reason, state) = match f {
+                    Failure::Paused => (
+                        "acquisition is paused".to_string(),
+                        Some(WantedState::Wanted),
+                    ),
+                    Failure::NoSubject => (
+                        "release group has no data in the MusicBrainz replica".to_string(),
+                        Some(WantedState::Wanted),
+                    ),
+                    Failure::Moved(now) => (
+                        format!(
+                            "item became {now} during the search; stopped before the next query"
+                        ),
+                        None,
+                    ),
+                    Failure::Other(e) => (format!("{e:#}"), Some(WantedState::Wanted)),
                 };
                 tracing::warn!(wanted_id, attempt_id, %reason, "search stopped");
-                ("error", reason, WantedState::Wanted)
+                ("error", reason, state)
             }
         };
+
+        // Settle the state before the attempt so the attempt's reason can
+        // say when a pause won the race against the finished search.
+        if let Some(to) = state
+            && !self
+                .set_state(wanted_id, WantedState::Searching, to, &reason)
+                .await?
+        {
+            let now = self.current_state(wanted_id).await?;
+            tracing::info!(wanted_id, attempt_id, state = %now, "state moved during the search; left as is");
+            reason = format!("{reason}; item became {now} during the search, so it was left {now}");
+        }
 
         let candidates: Vec<NewCandidate> = got.scored.iter().map(to_new_candidate).collect();
         let attempt = AttemptResult {
@@ -233,7 +279,6 @@ impl<C: Catalog> Searcher<C> {
         self.store
             .finish_attempt(attempt_id, &self.store.now_iso(), &attempt, &candidates)
             .await?;
-        self.set_state(wanted_id, state, &reason).await?;
         self.emit(
             job_id,
             serde_json::json!({
@@ -247,6 +292,7 @@ impl<C: Catalog> Searcher<C> {
     async fn gather(
         &self,
         job_id: i64,
+        wanted_id: i64,
         rg: Uuid,
         priority: SearchPriority,
         got: &mut Gathered,
@@ -260,6 +306,11 @@ impl<C: Catalog> Searcher<C> {
         let min_files = coda_mb::min_track_count(&subject).unwrap_or(1);
         let mut folders = Vec::new();
         for query in coda_mb::search_ladder(&subject) {
+            // A user can unmonitor mid-ladder; don't spend searches on it.
+            let now = self.current_state(wanted_id).await?;
+            if now != WantedState::Searching.as_str() {
+                return Err(Failure::Moved(now));
+            }
             match self.governor.acquire(priority).await {
                 Ok(_permit) => {}
                 Err(GovernorError::Paused) => return Err(Failure::Paused),
@@ -372,8 +423,33 @@ impl<C: Catalog> Searcher<C> {
         card.reasons.push(reason);
     }
 
-    async fn set_state(&self, id: i64, to: WantedState, reason: &str) -> anyhow::Result<()> {
-        self.store.set_wanted_state(id, to, reason, ACTOR).await?;
+    /// Compare-and-set: false when the item is no longer in `from`.
+    async fn set_state(
+        &self,
+        id: i64,
+        from: WantedState,
+        to: WantedState,
+        reason: &str,
+    ) -> anyhow::Result<bool> {
+        Ok(self
+            .store
+            .set_wanted_state_if(id, from, to, reason, ACTOR)
+            .await?)
+    }
+
+    async fn current_state(&self, id: i64) -> anyhow::Result<String> {
+        Ok(self
+            .store
+            .get_wanted(id)
+            .await?
+            .map_or_else(|| "deleted".to_string(), |w| w.state))
+    }
+
+    /// The item moved (usually a user pause) between this job's read and
+    /// its write, before any attempt was opened: stop without searching.
+    async fn moved_on(&self, wanted_id: i64) -> anyhow::Result<()> {
+        let now = self.current_state(wanted_id).await?;
+        tracing::info!(wanted_id, state = %now, "item changed state before the search; not searching");
         Ok(())
     }
 
@@ -461,6 +537,9 @@ pub(crate) mod tests {
         pub listings: HashMap<String, Value>,
         pub log: Mutex<Vec<String>>,
         texts: Mutex<HashMap<String, String>>,
+        /// Unmonitor this item when responses are first fetched, to land a
+        /// pause after the last query but before the job's final write.
+        pub pause_on_responses: Mutex<Option<(Store, i64)>>,
     }
 
     fn search_json(id: &str, text: &str, state: &str) -> Value {
@@ -494,6 +573,13 @@ pub(crate) mod tests {
         Path(id): Path<String>,
     ) -> Json<Vec<SlskdSearchResponse>> {
         let text = m.texts.lock().unwrap()[&id].clone();
+        let pause = m.pause_on_responses.lock().unwrap().take();
+        if let Some((store, wanted_id)) = pause {
+            store
+                .set_wanted_state(wanted_id, WantedState::Paused, "unmonitored", "user")
+                .await
+                .unwrap();
+        }
         Json(m.responses.get(&text).cloned().unwrap_or_default())
     }
 
@@ -532,13 +618,38 @@ pub(crate) mod tests {
     pub(crate) struct StubCatalog {
         pub owned: bool,
         pub subject: Option<MatchSubject>,
+        /// Unmonitor the item from inside a catalog call: the ownership
+        /// check runs between the job's read and its first write, the
+        /// subject lookup after the attempt is open.
+        pub pause_in: Option<(PauseIn, Store, i64)>,
+    }
+
+    #[derive(Clone, Copy, PartialEq)]
+    pub(crate) enum PauseIn {
+        Owned,
+        Subject,
+    }
+
+    impl StubCatalog {
+        async fn maybe_pause(&self, at: PauseIn) {
+            if let Some((when, store, id)) = &self.pause_in
+                && *when == at
+            {
+                store
+                    .set_wanted_state(*id, WantedState::Paused, "unmonitored", "user")
+                    .await
+                    .unwrap();
+            }
+        }
     }
 
     impl Catalog for StubCatalog {
         async fn owned(&self, _: Uuid) -> anyhow::Result<Option<OwnedBy>> {
+            self.maybe_pause(PauseIn::Owned).await;
             Ok(self.owned.then_some(OwnedBy::ReleaseGroup))
         }
         async fn match_subject(&self, _: Uuid) -> anyhow::Result<Option<MatchSubject>> {
+            self.maybe_pause(PauseIn::Subject).await;
             Ok(self.subject.clone())
         }
     }
@@ -688,6 +799,7 @@ pub(crate) mod tests {
         StubCatalog {
             owned: false,
             subject: Some(subject()),
+            pause_in: None,
         }
     }
 
@@ -847,6 +959,7 @@ pub(crate) mod tests {
         let catalog = StubCatalog {
             owned: true,
             subject: Some(subject()),
+            pause_in: None,
         };
         let (s, id, mock) = fixture(MockSlskd::default(), catalog).await;
         s.run(1, id, Priority::Interactive).await.unwrap();
@@ -880,6 +993,7 @@ pub(crate) mod tests {
         let catalog = StubCatalog {
             owned: false,
             subject: None,
+            pause_in: None,
         };
         let (s, id, mock) = fixture(MockSlskd::default(), catalog).await;
         s.run(1, id, Priority::Background).await.unwrap();
@@ -918,5 +1032,95 @@ pub(crate) mod tests {
             .map(|h| h.to_state)
             .collect();
         assert_eq!(to[..3], ["unavailable", "searching", "wanted"]);
+    }
+
+    async fn history_to(s: &Searcher<StubCatalog>, id: i64) -> Vec<(String, String)> {
+        s.store
+            .wanted_state_history(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.to_state, h.actor))
+            .collect()
+    }
+
+    /// A pause landing between the job's read and its first write stops the
+    /// job: nothing searched, no attempt, the pause stands.
+    #[tokio::test]
+    async fn pause_before_the_search_starts_is_kept() {
+        let (mut s, id, mock) = fixture(MockSlskd::default(), found()).await;
+        s.catalog.pause_in = Some((PauseIn::Owned, s.store.clone(), id));
+        s.run(1, id, Priority::Background).await.unwrap();
+
+        assert!(mock.log.lock().unwrap().is_empty());
+        assert!(s.store.latest_attempts(id, 3).await.unwrap().is_empty());
+        assert_eq!(state_of(&s, id).await, "paused");
+        assert_eq!(
+            history_to(&s, id).await,
+            [
+                ("paused".to_string(), "user".to_string()),
+                ("wanted".to_string(), "discovery".to_string()),
+            ]
+        );
+    }
+
+    /// A pause once the attempt is open stops the ladder before its next
+    /// query and closes the attempt saying why.
+    #[tokio::test]
+    async fn pause_during_the_search_stops_it_and_closes_the_attempt() {
+        let (mut s, id, mock) = fixture(MockSlskd::default(), found()).await;
+        s.catalog.pause_in = Some((PauseIn::Subject, s.store.clone(), id));
+        s.run(1, id, Priority::Background).await.unwrap();
+
+        assert!(mock.log.lock().unwrap().is_empty());
+        let a = &s.store.latest_attempts(id, 3).await.unwrap()[0];
+        assert_eq!(a.outcome.as_deref(), Some("error"));
+        assert_eq!(
+            a.reason.as_deref(),
+            Some("item became paused during the search; stopped before the next query")
+        );
+        assert!(a.finished_at.is_some());
+        assert!(a.queries.is_empty());
+        assert_eq!(state_of(&s, id).await, "paused");
+        assert_eq!(
+            history_to(&s, id).await[0],
+            ("paused".into(), "user".into())
+        );
+    }
+
+    /// A pause after the last query: the results are kept on the attempt,
+    /// and the job's final write does not undo the pause.
+    #[tokio::test]
+    async fn pause_after_the_last_query_survives_the_final_write() {
+        let ladder = coda_mb::search_ladder(&subject());
+        let mock = MockSlskd {
+            responses: HashMap::from([(ladder[0].clone(), album_responses())]),
+            listings: alice_listings(),
+            ..Default::default()
+        };
+        let (s, id, mock) = fixture(mock, found()).await;
+        *mock.pause_on_responses.lock().unwrap() = Some((s.store.clone(), id));
+        s.run(1, id, Priority::Background).await.unwrap();
+
+        assert_eq!(state_of(&s, id).await, "paused");
+        let a = &s.store.latest_attempts(id, 3).await.unwrap()[0];
+        assert_eq!(a.outcome.as_deref(), Some("candidates"));
+        let reason = a.reason.as_deref().unwrap();
+        assert!(
+            reason.ends_with("; item became paused during the search, so it was left paused"),
+            "{reason}"
+        );
+        assert_eq!(
+            s.store
+                .candidates_for_attempts(&[a.id])
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(
+            history_to(&s, id).await[0],
+            ("paused".into(), "user".into())
+        );
     }
 }

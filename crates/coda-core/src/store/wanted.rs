@@ -375,6 +375,67 @@ impl Store {
         Ok(())
     }
 
+    /// Move a wanted item from `from` to `to` only if it is still in `from`.
+    ///
+    /// Returns `Ok(false)`, writing nothing, when the row has moved on: the
+    /// caller decided on a state that no longer holds. Every write that
+    /// decides from an earlier read goes through here, because a plain
+    /// `set_wanted_state` after a read lets a job overwrite a pause that
+    /// landed in between (paused -> wanted is a legal edge, so the
+    /// transition table alone does not catch it).
+    pub async fn set_wanted_state_if(
+        &self,
+        id: i64,
+        from: WantedState,
+        to: WantedState,
+        reason: &str,
+        actor: &str,
+    ) -> Result<bool, Error> {
+        if !WantedState::is_valid_transition(from, to) {
+            return Err(Error::IllegalTransition { from, to });
+        }
+        let now = self.now_iso();
+        let mut tx = self.pool.begin().await?;
+        // The WHERE on state is the compare; SQLite serialises writers, so
+        // nothing can change the row between it and the history insert.
+        let res = sqlx::query(
+            "UPDATE wanted SET state = ?3, state_changed_at = ?4
+             WHERE id = ?1 AND state = ?2",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM wanted WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            tx.rollback().await?;
+            return match exists {
+                Some(_) => Ok(false),
+                None => Err(Error::WantedNotFound(id)),
+            };
+        }
+        sqlx::query(
+            "INSERT INTO wanted_state_history
+                 (wanted_id, from_state, to_state, reason, actor, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .bind(reason)
+        .bind(actor)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Full state history for one wanted item, newest first.
     pub async fn wanted_state_history(
         &self,
@@ -669,6 +730,75 @@ mod tests {
         assert!(!WantedState::is_valid_transition(
             WantedState::Wanted,
             WantedState::Grabbing
+        ));
+    }
+
+    /// The compare-and-set writes only when the row is still in `from`, and
+    /// records history only for the write that happened.
+    #[tokio::test]
+    async fn set_if_writes_only_from_the_expected_state() {
+        let s = test_store().await;
+        s.add_wanted("rg-cas", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let id = s.wanted_by_rg_mbid("rg-cas").await.unwrap().unwrap().id;
+        // A pause lands after a job read `wanted`.
+        s.set_wanted_state(id, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+        let wrote = s
+            .set_wanted_state_if(
+                id,
+                WantedState::Wanted,
+                WantedState::Searching,
+                "go",
+                "search",
+            )
+            .await
+            .unwrap();
+        assert!(!wrote);
+        let w = s.wanted_by_rg_mbid("rg-cas").await.unwrap().unwrap();
+        assert_eq!(w.state, "paused");
+        let to: Vec<_> = s
+            .wanted_state_history(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| h.to_state)
+            .collect();
+        assert_eq!(to, ["paused", "wanted"]);
+
+        assert!(
+            s.set_wanted_state_if(
+                id,
+                WantedState::Paused,
+                WantedState::Wanted,
+                "monitored",
+                "user"
+            )
+            .await
+            .unwrap()
+        );
+        let h = &s.wanted_state_history(id).await.unwrap()[0];
+        assert_eq!(
+            (
+                h.from_state.as_deref(),
+                h.to_state.as_str(),
+                h.reason.as_str(),
+                h.actor.as_str()
+            ),
+            (Some("paused"), "wanted", "monitored", "user")
+        );
+
+        assert!(matches!(
+            s.set_wanted_state_if(id, WantedState::Wanted, WantedState::HandedOff, "x", "x")
+                .await,
+            Err(Error::IllegalTransition { .. })
+        ));
+        assert!(matches!(
+            s.set_wanted_state_if(9999, WantedState::Wanted, WantedState::Paused, "x", "x")
+                .await,
+            Err(Error::WantedNotFound(9999))
         ));
     }
 
