@@ -272,6 +272,7 @@ async fn main() -> Result<()> {
         catalog: hydrator.clone(),
         jobs: Some(jobs.clone()),
         events: event_tx.clone(),
+        in_flight: grab::InFlight::default(),
     });
     let handler = jobs::CodaJobHandler {
         queue: jobs.clone(),

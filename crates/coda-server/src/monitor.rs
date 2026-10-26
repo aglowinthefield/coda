@@ -1,7 +1,8 @@
 //! The acquisition monitor (plan §Stage 5; issues #19, #20, #21): one loop
 //! that, every 15 seconds,
 //!
-//! 1. resubmits `pending` grabs (a crash between insert and POST),
+//! 1. resubmits `pending` grabs whose POST is not running (a crash between
+//!    insert and POST, or a POST with no answer),
 //! 2. reads slskd's `/events` from a persisted cursor (Loop B) for
 //!    `DownloadDirectoryComplete` under coda's own destinations,
 //! 3. polls `/transfers/downloads` (Loop A) into each grab's bytes, state
@@ -27,7 +28,7 @@ use coda_slskd::{EventRecord, Transfer};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::grab::{GrabMode, GrabOutcome, Grabber, grab_event};
+use crate::grab::{EMPTY_BATCH, GrabMode, GrabOutcome, Grabber, RESUBMIT_AFTER, grab_event};
 use crate::importer::{ImportOutcome, ImportRequest, Importer, PathMap, map_path};
 use crate::search::Catalog;
 
@@ -116,11 +117,23 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
 
     // ------------------------------------------------------------ pending
 
+    /// Only rows whose first POST cannot still be running: not in this
+    /// process's in-flight set, and older than `RESUBMIT_AFTER` (longer than
+    /// the POST's timeout, which also covers a POST from a process that has
+    /// since restarted).  Grab 1 (2026-10-26) was resubmitted 2 s into a
+    /// manual POST that slskd took 10 s to fail; the resubmit's 409 was
+    /// misread as "enqueued" and nothing ever downloaded.
     async fn resubmit_pending(&self) -> anyhow::Result<()> {
         if self.grabber.gate.is_paused().await? {
             return Ok(());
         }
+        let cutoff = coda_core::clock::to_iso(self.store().clock().now() - RESUBMIT_AFTER);
         for grab in self.store().grabs_in_states(&["pending"]).await? {
+            if self.grabber.in_flight.contains(grab.id)
+                || grab.enqueued_at.as_str() > cutoff.as_str()
+            {
+                continue;
+            }
             let out = self.grabber.submit(grab.id).await?;
             self.grabber.follow(out).await?;
         }
@@ -249,13 +262,23 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
                 Some(t) => t,
                 // Not in the list (removed from slskd's UI, say): ask for
                 // the batch itself.
-                None => self
-                    .grabber
-                    .slskd
-                    .get_batch(&grab.batch_id)
-                    .await?
-                    .map(|b| b.transfers)
-                    .unwrap_or_default(),
+                None => match self.grabber.slskd.get_batch(&grab.batch_id).await? {
+                    // slskd stores a batch before it contacts the peer and
+                    // keeps it empty when the enqueue fails.  An `enqueued`
+                    // grab on such a batch (grab 1, 2026-10-26, reconciled
+                    // from a 409 before that rule existed) will never
+                    // download: fail it now, not after the 30-minute stall.
+                    Some(b)
+                        if b.transfers.is_empty()
+                            && grab.state == "enqueued"
+                            && grab.bytes_transferred == 0 =>
+                    {
+                        tracing::info!(grab_id = grab.id, batch = %grab.batch_id, "empty slskd batch");
+                        self.re_source(&grab, "failed", EMPTY_BATCH).await?;
+                        continue;
+                    }
+                    b => b.map(|b| b.transfers).unwrap_or_default(),
+                },
             };
             if transfers.is_empty() {
                 continue;
@@ -560,7 +583,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::grab::tests::{Fx, MockTransfers, cand, files_json, fixture, state};
+    use crate::grab::tests::{Fx, MockTransfers, cand, files_json, fixture, posts, state};
     use crate::importer::{ImportFuture, ImportRequest};
 
     /// Records every call; answers with a scripted outcome.
@@ -1061,7 +1084,16 @@ mod tests {
                 )
                 .await
                 .unwrap();
-        monitor(&fx, None).tick().await.unwrap();
+        // Younger than the margin: its first POST may still be running.
+        let m = monitor(&fx, None);
+        m.tick().await.unwrap();
+        assert_eq!(
+            fx.g.store.get_grab(id).await.unwrap().unwrap().state,
+            "pending"
+        );
+        assert!(fx.mock.log().iter().all(|l| !l.starts_with("POST")));
+        fx.clock.advance(RESUBMIT_AFTER + Duration::from_secs(1));
+        m.tick().await.unwrap();
         assert_eq!(
             fx.g.store.get_grab(id).await.unwrap().unwrap().state,
             "enqueued"
@@ -1089,5 +1121,152 @@ mod tests {
         assert_eq!(g.state, "failed");
         assert!(g.reason.unwrap().contains("Completed, Rejected, Banned"));
         assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    async fn pending_row(fx: &Fx) -> Grab {
+        fx.g.store
+            .set_wanted_state_if(
+                fx.wanted,
+                WantedState::Candidates,
+                WantedState::Grabbing,
+                "t",
+                "test",
+            )
+            .await
+            .unwrap();
+        let batch = Uuid::new_v4();
+        let id =
+            fx.g.store
+                .insert_pending_grab(
+                    fx.wanted,
+                    fx.cands[0],
+                    &batch.to_string(),
+                    &crate::grab::destination(fx.wanted, batch),
+                )
+                .await
+                .unwrap();
+        fx.g.store.get_grab(id).await.unwrap().unwrap()
+    }
+
+    fn empty_batch(fx: &Fx, grab: &Grab) {
+        fx.mock.batches.lock().unwrap().insert(
+            grab.batch_id.clone(),
+            json!({"id": grab.batch_id, "username": "alice", "direction": "Download",
+                   "createdAt": "2026-01-01T00:00:00Z", "transfers": [],
+                   "options": {"destination": grab.destination}}),
+        );
+    }
+
+    /// The 2026-10-26 incident replayed: a manual POST to an unreachable
+    /// peer takes 10 s while the monitor ticks.  The tick must not resubmit
+    /// it (no 409, no false "enqueued"), even with the clock past the margin.
+    #[tokio::test]
+    async fn a_pending_grab_in_flight_is_not_resubmitted() {
+        let fx = fixture(
+            MockTransfers {
+                offline: Mutex::new(vec!["alice".into()]),
+                delay: Mutex::new(Duration::from_millis(400)),
+                ..Default::default()
+            },
+            one_album(),
+        )
+        .await;
+        let g = fx.g.clone();
+        let cand = fx.cands[0];
+        let call = tokio::spawn(async move { g.grab(cand, GrabMode::Manual).await });
+        posts(&fx.mock, 1).await;
+        let id = fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap()[0].id;
+        fx.clock.advance(RESUBMIT_AFTER * 2);
+        monitor(&fx, None).tick().await.unwrap();
+        assert_eq!(
+            fx.mock
+                .log()
+                .iter()
+                .filter(|l| l.starts_with("POST"))
+                .count(),
+            1,
+            "no resubmit while the first POST runs"
+        );
+        let out = call.await.unwrap().unwrap();
+        assert!(matches!(out, GrabOutcome::Failed { .. }), "{out:?}");
+        let row = fx.g.store.get_grab(id).await.unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.reason.as_deref()),
+            ("failed", Some("peer alice unreachable"))
+        );
+        // bob is left for a person (floor unreachable).
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    /// A pending row whose first POST failed after slskd stored the batch:
+    /// the resubmit gets a 409 on an empty batch, which is a failed enqueue.
+    #[tokio::test]
+    async fn resubmit_onto_an_empty_batch_fails_the_grab_and_moves_on() {
+        let fx = fixture(MockTransfers::default(), one_album()).await;
+        fx.g.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        let grab = pending_row(&fx).await;
+        empty_batch(&fx, &grab);
+        fx.clock.advance(RESUBMIT_AFTER + Duration::from_secs(1));
+        monitor(&fx, None).tick().await.unwrap();
+        let row = fx.g.store.get_grab(grab.id).await.unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.reason.as_deref()),
+            ("failed", Some(EMPTY_BATCH))
+        );
+        let grabs = fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap();
+        assert_eq!(
+            (grabs[0].candidate_id, grabs[0].state.as_str()),
+            (fx.cands[1], "enqueued"),
+            "bob clears the floor and is grabbed next"
+        );
+        let verdict: String = sqlx::query_scalar("SELECT verdict FROM candidate WHERE id = ?1")
+            .bind(fx.cands[0])
+            .fetch_one(fx.g.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(verdict, "superseded");
+    }
+
+    /// Grab 1 as it sits in production: `enqueued` by a 409 reconcile onto
+    /// an empty batch.  The next pass fails it, without waiting out the
+    /// 30-minute stall, and the item goes back to the person.
+    #[tokio::test]
+    async fn enqueued_grab_on_an_empty_batch_fails_on_the_next_pass() {
+        let fx = fixture(MockTransfers::default(), one_album()).await;
+        let grab = pending_row(&fx).await;
+        fx.g.store
+            .set_grab_state_if(
+                grab.id,
+                "pending",
+                "enqueued",
+                Some("slskd already had this batch (409); reconciled"),
+            )
+            .await
+            .unwrap();
+        empty_batch(&fx, &grab);
+        monitor(&fx, None).tick().await.unwrap();
+        let row = fx.g.store.get_grab(grab.id).await.unwrap().unwrap();
+        assert_eq!(
+            (row.state.as_str(), row.reason.as_deref()),
+            ("failed", Some(EMPTY_BATCH))
+        );
+        assert!(row.finished_at.is_some());
+        let verdicts: Vec<String> = sqlx::query_scalar("SELECT verdict FROM candidate ORDER BY id")
+            .fetch_all(fx.g.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(verdicts, ["superseded", "auto_grab"]);
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+        assert!(
+            !fx.mock
+                .log()
+                .iter()
+                .any(|l| l.starts_with("POST") || l.starts_with("DELETE")),
+            "{:?}",
+            fx.mock.log()
+        );
     }
 }

@@ -15,6 +15,12 @@ use uuid::Uuid;
 use crate::client::{SlskdClient, urlencoded};
 use crate::gate::SlskdWriter;
 
+/// How long `enqueue_batch` waits for slskd's answer.  slskd answers only
+/// after it has tried the peer: on 2026-10-26 it took 10 s to give up on an
+/// unreachable peer (HTTP 500).  coda only resubmits a `pending` grab once
+/// it is older than this plus a margin, so the cap must exist and be known.
+pub const ENQUEUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// One file transfer, as `GET /transfers/downloads` and batches report it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +67,12 @@ pub struct Batch {
     pub id: String,
     #[serde(default)]
     pub username: String,
+    /// RFC 3339 with 7 fraction digits (`2026-10-26T17:04:59.8739264Z`).
+    /// slskd stores the batch before it contacts the peer, so an empty
+    /// batch is either an enqueue still in flight or one that failed; the
+    /// age tells which.
+    #[serde(default)]
+    pub created_at: Option<String>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub transfers: Vec<Transfer>,
 }
@@ -252,6 +264,7 @@ impl SlskdWriter {
             .post(format!("{}/api/v0/transfers/downloads/batches", c.base_url))
             .header("X-API-Key", &c.api_key)
             .json(req)
+            .timeout(ENQUEUE_TIMEOUT)
             .send()
             .await
             .context("POST /api/v0/transfers/downloads/batches")?;

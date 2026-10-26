@@ -1104,6 +1104,7 @@ pub(crate) mod tests {
             catalog: s.catalog.clone(),
             jobs: None,
             events: s.events.clone(),
+            in_flight: crate::grab::InFlight::default(),
         }
     }
 
