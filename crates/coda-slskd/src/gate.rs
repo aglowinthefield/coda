@@ -57,7 +57,8 @@ impl SlskdWriter {
         &self.inner
     }
 
-    // M4 adds: batch_enqueue, cancel_transfer, delete_transfer.
+    // The write calls (`enqueue_batch`, `cancel_download`) are in
+    // `transfers.rs`, next to their wire types.
 }
 
 // ----------------------------------------------------------------------- gate

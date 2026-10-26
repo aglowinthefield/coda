@@ -72,9 +72,9 @@ impl RetryPolicy {
 /// No `Debug`: it holds the API key.
 #[derive(Clone)]
 pub struct SlskdClient {
-    client: Client,
-    base_url: String,
-    api_key: String,
+    pub(crate) client: Client,
+    pub(crate) base_url: String,
+    pub(crate) api_key: String,
 }
 
 impl SlskdClient {
@@ -250,6 +250,6 @@ impl SlskdClient {
 ///
 /// Soulseek usernames consist of ASCII alnum + a few symbols; encoding only
 /// `%` and `/` to avoid path confusion is sufficient for this use case.
-fn urlencoded(s: &str) -> String {
+pub(crate) fn urlencoded(s: &str) -> String {
     s.replace('%', "%25").replace('/', "%2F")
 }
