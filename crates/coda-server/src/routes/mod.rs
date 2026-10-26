@@ -10,6 +10,7 @@ mod albums;
 mod artists;
 pub(crate) mod auth;
 mod events;
+pub(crate) mod grabs;
 mod health;
 mod library;
 mod replica;
@@ -49,6 +50,7 @@ fn protected() -> OpenApiRouter<Shared> {
         .merge(albums::router())
         .merge(search::router())
         .merge(acquisition::router())
+        .merge(grabs::router())
         .merge(replica::router())
         .merge(status::router())
         .merge(events::router())

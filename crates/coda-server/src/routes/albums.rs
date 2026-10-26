@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use crate::Shared;
 use crate::error::{ApiError, ApiResult};
+use crate::routes::grabs::{GrabOut, grabs_out};
 use crate::routes::search::{AttemptOut, HistoryOut, attempts_out, history_out};
 use crate::routes::wanted::WantedRowOut;
 
@@ -63,6 +64,8 @@ struct AlbumOut {
     /// The newest search attempts with scored candidates, newest first.
     /// Empty when unwanted or never searched.
     attempts: Vec<AttemptOut>,
+    /// Every download of the album with its hand-off, newest first.
+    grabs: Vec<GrabOut>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -222,12 +225,13 @@ async fn album_detail(
     };
     let wanted = wanted?;
 
-    let (history, attempts) = match &wanted {
+    let (history, attempts, grabs) = match &wanted {
         Some(w) => (
             history_out(&state.store, w.id).await?,
             attempts_out(&state.store, w.id, q.attempts).await?,
+            grabs_out(&state.store, w.id).await?,
         ),
-        None => (vec![], vec![]),
+        None => (vec![], vec![], vec![]),
     };
 
     let in_library = |mbid: &Uuid| {
@@ -317,6 +321,7 @@ async fn album_detail(
         wanted: wanted.map(Into::into),
         history,
         attempts,
+        grabs,
     }))
 }
 

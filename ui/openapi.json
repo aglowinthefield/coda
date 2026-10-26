@@ -39,6 +39,75 @@
         ]
       }
     },
+    "/api/acquisition/auto-grab-floor": {
+      "get": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Read the auto-grab floor.",
+        "operationId": "get_floor",
+        "responses": {
+          "200": {
+            "description": "Current floor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Set the auto-grab floor.  Applies to the next search; stored verdicts\nkeep the floor they were scored under.",
+        "operationId": "set_floor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FloorBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "New floor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FloorBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a finite non-negative number"
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/acquisition/pause": {
       "post": {
         "tags": [
@@ -255,6 +324,94 @@
           },
           "404": {
             "description": "Artist not in the replica"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/candidates/{id}/grab": {
+      "post": {
+        "tags": [
+          "grabs"
+        ],
+        "summary": "Grab one stored candidate now, whatever its verdict.",
+        "description": "Ownership is re-checked against beets first; if the album arrived since\nthe search the item becomes owned and nothing is downloaded.  A failed\nenqueue supersedes the candidate and the answer says why.",
+        "operationId": "grab_candidate",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Candidate id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Grab attempted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GrabResultOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "No such candidate"
+          },
+          "409": {
+            "description": "Paused, already grabbing, or the candidate was superseded"
+          },
+          "503": {
+            "description": "slskd is not configured"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/handoffs/{id}/retry": {
+      "post": {
+        "tags": [
+          "grabs"
+        ],
+        "summary": "Send a hand-off the importer refused through it again.",
+        "operationId": "retry_handoff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Handoff id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Queued for the next monitor pass"
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "409": {
+            "description": "No refused hand-off with that id"
           }
         },
         "security": [
@@ -945,7 +1102,8 @@
           "library_available",
           "library",
           "history",
-          "attempts"
+          "attempts",
+          "grabs"
         ],
         "properties": {
           "artist_credit": {
@@ -971,6 +1129,13 @@
               "null"
             ],
             "format": "int32"
+          },
+          "grabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GrabOut"
+            },
+            "description": "Every download of the album with its hand-off, newest first."
           },
           "history": {
             "type": "array",
@@ -1680,6 +1845,180 @@
           }
         }
       },
+      "FloorBody": {
+        "type": "object",
+        "description": "The score at or above which coda grabs without asking.  Above 1.0 (the\ndefault) nothing qualifies: every grab is manual.",
+        "required": [
+          "auto_grab_floor"
+        ],
+        "properties": {
+          "auto_grab_floor": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "GrabOut": {
+        "type": "object",
+        "description": "One grab with its hand-off, for the album and wanted pages.",
+        "required": [
+          "id",
+          "candidate_id",
+          "batch_id",
+          "destination",
+          "state",
+          "bytes_transferred",
+          "bytes_total",
+          "enqueued_at",
+          "last_progress_at"
+        ],
+        "properties": {
+          "album_dir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "batch_id": {
+            "type": "string"
+          },
+          "bytes_total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "bytes_transferred": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "candidate_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "destination": {
+            "type": "string"
+          },
+          "enqueued_at": {
+            "type": "string"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handoff": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/HandoffOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_progress_at": {
+            "type": "string"
+          },
+          "min_place_in_queue": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "description": "pending | enqueued | downloading | downloaded | complete | stalled |\nfailed | cancelled"
+          }
+        }
+      },
+      "GrabResultOut": {
+        "type": "object",
+        "description": "What a grab request did.",
+        "required": [
+          "outcome"
+        ],
+        "properties": {
+          "grab_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "outcome": {
+            "type": "string",
+            "description": "enqueued | pending | failed | owned"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "HandoffOut": {
+        "type": "object",
+        "required": [
+          "id",
+          "local_dir",
+          "at"
+        ],
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "external_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "importer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "local_dir": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "accepted | failed; null while waiting for an answer."
+          }
+        }
+      },
       "HealthOut": {
         "type": "object",
         "required": [
@@ -2218,7 +2557,8 @@
           "owned",
           "releases",
           "history",
-          "attempts"
+          "attempts",
+          "grabs"
         ],
         "properties": {
           "added_at": {
@@ -2243,6 +2583,13 @@
               "null"
             ],
             "format": "int32"
+          },
+          "grabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GrabOut"
+            },
+            "description": "Every download of this album, newest first, with its hand-off."
           },
           "history": {
             "type": "array",

@@ -21,6 +21,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/acquisition/auto-grab-floor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the auto-grab floor. */
+        get: operations["get_floor"];
+        /**
+         * Set the auto-grab floor.  Applies to the next search; stored verdicts
+         *     keep the floor they were scored under.
+         */
+        put: operations["set_floor"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/acquisition/pause": {
         parameters: {
             query?: never;
@@ -99,6 +120,45 @@ export interface paths {
         get: operations["get_artist"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/candidates/{id}/grab": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Grab one stored candidate now, whatever its verdict.
+         * @description Ownership is re-checked against beets first; if the album arrived since
+         *     the search the item becomes owned and nothing is downloaded.  A failed
+         *     enqueue supersedes the candidate and the answer says why.
+         */
+        post: operations["grab_candidate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/handoffs/{id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send a hand-off the importer refused through it again. */
+        post: operations["retry_handoff"];
         delete?: never;
         options?: never;
         head?: never;
@@ -372,6 +432,8 @@ export interface components {
             attempts: components["schemas"]["AttemptOut"][];
             /** Format: int32 */
             first_year?: number | null;
+            /** @description Every download of the album with its hand-off, newest first. */
+            grabs: components["schemas"]["GrabOut"][];
             /** @description The wanted row's state transitions, newest first. Empty when unwanted. */
             history: components["schemas"]["HistoryOut"][];
             /** @description The beets albums that matched, by group id or by release id. */
@@ -625,6 +687,60 @@ export interface components {
             /** Format: int64 */
             size: number;
         };
+        /**
+         * @description The score at or above which coda grabs without asking.  Above 1.0 (the
+         *     default) nothing qualifies: every grab is manual.
+         */
+        FloorBody: {
+            /** Format: double */
+            auto_grab_floor: number;
+        };
+        /** @description One grab with its hand-off, for the album and wanted pages. */
+        GrabOut: {
+            album_dir?: string | null;
+            batch_id: string;
+            /** Format: int64 */
+            bytes_total: number;
+            /** Format: int64 */
+            bytes_transferred: number;
+            /** Format: int64 */
+            candidate_id: number;
+            destination: string;
+            enqueued_at: string;
+            finished_at?: string | null;
+            handoff?: components["schemas"]["HandoffOut"] | null;
+            /** Format: int64 */
+            id: number;
+            last_progress_at: string;
+            /** Format: int64 */
+            min_place_in_queue?: number | null;
+            reason?: string | null;
+            /**
+             * @description pending | enqueued | downloading | downloaded | complete | stalled |
+             *     failed | cancelled
+             */
+            state: string;
+        };
+        /** @description What a grab request did. */
+        GrabResultOut: {
+            /** Format: int64 */
+            grab_id?: number | null;
+            /** @description enqueued | pending | failed | owned */
+            outcome: string;
+            reason?: string | null;
+        };
+        HandoffOut: {
+            at: string;
+            detail?: string | null;
+            external_id?: string | null;
+            finished_at?: string | null;
+            /** Format: int64 */
+            id: number;
+            importer?: string | null;
+            local_dir: string;
+            /** @description accepted | failed; null while waiting for an answer. */
+            outcome?: string | null;
+        };
         HealthOut: {
             beets: components["schemas"]["DepHealth"];
             /** @description betanin connectivity -- reported once the URL is configured (M4). */
@@ -822,6 +938,8 @@ export interface components {
             attempts: components["schemas"]["AttemptOut"][];
             /** Format: int32 */
             first_year?: number | null;
+            /** @description Every download of this album, newest first, with its hand-off. */
+            grabs: components["schemas"]["GrabOut"][];
             /** @description Newest first. */
             history: components["schemas"]["HistoryOut"][];
             /** Format: int64 */
@@ -915,6 +1033,71 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AcquisitionOut"];
                 };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_floor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current floor */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FloorBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_floor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FloorBody"];
+            };
+        };
+        responses: {
+            /** @description New floor */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FloorBody"];
+                };
+            };
+            /** @description Not a finite non-negative number */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Not signed in */
             401: {
@@ -1099,6 +1282,92 @@ export interface operations {
             };
             /** @description Artist not in the replica */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    grab_candidate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Candidate id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Grab attempted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GrabResultOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such candidate */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Paused, already grabbing, or the candidate was superseded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description slskd is not configured */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retry_handoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Handoff id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Queued for the next monitor pass */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No refused hand-off with that id */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

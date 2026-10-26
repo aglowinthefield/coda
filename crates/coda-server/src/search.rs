@@ -29,6 +29,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
+use crate::grab::Grabber;
 use crate::hydrator::MbHydrator;
 
 pub(crate) const JOB_KIND: &str = "search";
@@ -81,6 +82,8 @@ pub(crate) struct Searcher<C> {
     pub slskd: SlskdClient,
     pub catalog: C,
     pub events: broadcast::Sender<JobEvent>,
+    /// Auto-grab after a search; None leaves every grab to a person.
+    pub grabber: Option<Grabber<C>>,
 }
 
 /// Why a search stopped short.  Each becomes an attempt with outcome `error`.
@@ -286,6 +289,16 @@ impl<C: Catalog> Searcher<C> {
                 "outcome": outcome, "candidates": candidates.len(),
             }),
         );
+        if outcome == "candidates"
+            && let Some(g) = &self.grabber
+        {
+            match g.auto_grab(wanted_id).await {
+                Ok(Some(out)) => tracing::info!(wanted_id, ?out, "auto-grab"),
+                Ok(None) => {}
+                // The search itself succeeded; the grab is retried by hand.
+                Err(e) => tracing::warn!(wanted_id, "auto-grab: {e:#}"),
+            }
+        }
         Ok(())
     }
 
@@ -344,7 +357,11 @@ impl<C: Catalog> Searcher<C> {
             }
         }
 
-        let cfg = ScoreConfig::default();
+        // The floor is a setting, unreachable by default (manual grabs only).
+        let cfg = ScoreConfig {
+            auto_grab_floor: self.store.auto_grab_floor().await?,
+            ..ScoreConfig::default()
+        };
         let mut scored: Vec<_> = folders
             .into_iter()
             .map(|c| {
@@ -791,6 +808,7 @@ pub(crate) mod tests {
             store,
             slskd: SlskdClient::new(url, "test-key"),
             catalog,
+            grabber: None,
         };
         (searcher, id, mock)
     }
@@ -822,6 +840,11 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let (s, id, mock) = fixture(mock, found()).await;
+        // The default floor is unreachable; this test is about verdicts.
+        s.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
         s.run(1, id, Priority::Interactive).await.unwrap();
 
         // min=2: the fewest tracks on any release.
@@ -931,6 +954,61 @@ pub(crate) mod tests {
                 + &format!("{:.2}", stored[0].candidate.score)
         );
         assert_eq!(history[1].to_state, "searching");
+    }
+
+    fn album_mock() -> MockSlskd {
+        let ladder = coda_mb::search_ladder(&subject());
+        MockSlskd {
+            responses: HashMap::from([(ladder[0].clone(), album_responses())]),
+            listings: alice_listings(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn default_floor_grabs_nothing_by_itself() {
+        let (mut s, id, _) = fixture(album_mock(), found()).await;
+        let (url, transfers) =
+            crate::grab::tests::serve_transfers(crate::grab::tests::MockTransfers::default()).await;
+        s.grabber = Some(grabber(&s, &url));
+        s.run(1, id, Priority::Interactive).await.unwrap();
+        let a = &s.store.latest_attempts(id, 1).await.unwrap()[0];
+        let stored = s.store.candidates_for_attempts(&[a.id]).await.unwrap();
+        assert_eq!(stored[0].candidate.username, "alice");
+        assert_eq!(stored[0].candidate.verdict, "below_floor");
+        assert!(transfers.log().is_empty());
+        assert_eq!(state_of(&s, id).await, "candidates");
+    }
+
+    #[tokio::test]
+    async fn a_reachable_floor_auto_grabs_the_best_candidate() {
+        let (mut s, id, _) = fixture(album_mock(), found()).await;
+        s.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        let (url, transfers) =
+            crate::grab::tests::serve_transfers(crate::grab::tests::MockTransfers::default()).await;
+        s.grabber = Some(grabber(&s, &url));
+        s.run(1, id, Priority::Interactive).await.unwrap();
+        let log = transfers.log();
+        assert_eq!(log.len(), 1, "{log:?}");
+        assert!(log[0].ends_with("files=3"), "{log:?}");
+        assert_eq!(state_of(&s, id).await, "grabbing");
+        let a = &s.store.latest_attempts(id, 1).await.unwrap()[0];
+        assert_eq!(a.outcome.as_deref(), Some("grabbed"));
+    }
+
+    fn grabber(s: &Searcher<StubCatalog>, url: &str) -> crate::grab::Grabber<StubCatalog> {
+        let slskd = SlskdClient::new(url, "k");
+        crate::grab::Grabber {
+            store: s.store.clone(),
+            gate: coda_slskd::WriteGate::new(s.store.pool().clone(), slskd.clone()),
+            slskd,
+            catalog: s.catalog.clone(),
+            jobs: None,
+            events: s.events.clone(),
+        }
     }
 
     #[tokio::test]

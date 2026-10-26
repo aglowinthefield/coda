@@ -442,6 +442,7 @@ dependencies = [
  "dotenvy",
  "mime_guess",
  "password-hash",
+ "reqwest",
  "rust-embed",
  "secrecy",
  "serde",
