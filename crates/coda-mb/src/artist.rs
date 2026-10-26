@@ -74,18 +74,23 @@ impl MbReplica {
     /// wins, which is what puts the grunge Nirvana above the four others.
     /// Elsewhere trigram similarity orders the rest.
     ///
-    /// Indexes: `ix_artist_trgm` (GIN trigram on `artist.name`) serves every
-    /// ILIKE branch, `ix_artist_ts` serves the word branch. `artist_alias`
-    /// has only `ix_artist_alias` (on `artist`), so the alias branch is an exact-match
-    /// seq scan over 549k rows (~25 ms, run once thanks to MATERIALIZED).
-    /// Each fuzzy branch is capped at 200 candidates before ranking so a
-    /// one-letter query cannot rank half the table.
+    /// Indexes: `ix_artist_lower_name` (btree on `lower(name)`,
+    /// `text_pattern_ops`) serves the exact and prefix branches, so neither
+    /// depends on how common the query's trigrams are; `ix_artist_trgm` (GIN
+    /// trigram on `artist.name`) serves the contains branch, `ix_artist_ts`
+    /// the word branch. `artist_alias` has only `ix_artist_alias` (on
+    /// `artist`), so the alias branch is an exact-match seq scan over 549k
+    /// rows (~15 ms, run once thanks to MATERIALIZED). Each fuzzy branch is
+    /// capped at 200 candidates before ranking so a one-letter query cannot
+    /// rank half the table.
     ///
-    /// EXPLAIN ANALYZE against the live replica (warm, limit 5): "Boards of
-    /// Canada" 76 ms, "nirvana" 43 ms, "王菲" 43 ms, "faye wong" 62 ms,
-    /// "鈴木昭男" 70 ms, "aphex" 54 ms, "a" 95 ms. A very common short word
-    /// is the worst case: "the" 300 ms, because the exact-match ILIKE has to
-    /// recheck the 135k trigram hits for "the".
+    /// EXPLAIN ANALYZE against the live replica (warm, limit 5): "the" 18 ms
+    /// (was 300 ms: the exact branch was an uncapped trigram ILIKE that
+    /// rechecked 135k rows), "Boards of Canada" 18 ms, "nirvana" 18 ms,
+    /// "王菲" 18 ms, "faye wong" 17 ms, "鈴木昭男" 18 ms, "aphex" 18 ms,
+    /// "a" 23 ms. The remaining worst case is a query made only of very
+    /// common trigrams, such as "the the" at 177 ms: the contains branch
+    /// rechecks the same 135k trigram hits to find its 55 matches.
     pub async fn search_artists(&self, query: &str, limit: i64) -> Result<Vec<ArtistInfo>, Error> {
         let query = query.trim();
         if query.is_empty() {
@@ -94,7 +99,6 @@ impl MbReplica {
         let esc = escape_like(query);
         let rows: Vec<ArtistInfo> = sqlx::query_as(SEARCH_SQL)
             .bind(query)
-            .bind(&esc)
             .bind(format!("{esc}%"))
             .bind(format!("%{esc}%"))
             .bind(limit)
@@ -182,26 +186,29 @@ fn escape_like(s: &str) -> String {
     out
 }
 
-// $1 raw query, $2 escaped (exact ILIKE), $3 escaped prefix, $4 escaped
-// contains, $5 limit.
+// $1 raw query, $2 escaped prefix, $3 escaped contains, $4 limit.
 //
 // Rejected shapes, measured: matching aliases with lower(name) = lower($1)
 // costs a parallel seq scan per call (52 ms) and an unbounded contains branch
 // took 4.8 s for "the". The alias branch therefore compares the raw query and
 // its initcap form, which covers how aliases are actually capitalised, and
-// every fuzzy branch is LIMITed.
+// every fuzzy branch is LIMITed. The exact branch was `name ILIKE $1`
+// through the trigram index; a LIMIT cannot help there, since the few exact
+// hits sit among every trigram hit (135k for "the"), so it is an equality on
+// `ix_artist_lower_name` instead (0.03 ms), and the prefix branch a LIKE on
+// the same `text_pattern_ops` index.
 const SEARCH_SQL: &str = r#"
 WITH alias_hit AS MATERIALIZED (
     SELECT DISTINCT al.artist AS id FROM artist_alias al
     WHERE al.name::text IN ($1, initcap($1))
 ), cand AS (
-    (SELECT a.id FROM artist a WHERE a.name ILIKE $2)
+    (SELECT a.id FROM artist a WHERE lower(a.name) = lower($1))
     UNION
     (SELECT id FROM alias_hit)
     UNION
-    (SELECT a.id FROM artist a WHERE a.name ILIKE $3 LIMIT 200)
+    (SELECT a.id FROM artist a WHERE lower(a.name) LIKE lower($2) LIMIT 200)
     UNION
-    (SELECT a.id FROM artist a WHERE char_length($1) >= 3 AND a.name ILIKE $4 LIMIT 200)
+    (SELECT a.id FROM artist a WHERE char_length($1) >= 3 AND a.name ILIKE $3 LIMIT 200)
     UNION
     (SELECT a.id FROM artist a WHERE a.ts @@ plainto_tsquery('simple', $1) LIMIT 200)
 ), ranked AS (
@@ -209,7 +216,7 @@ WITH alias_hit AS MATERIALIZED (
         CASE WHEN lower(a.name) = lower($1) THEN 0
              WHEN lower(a.sort_name) = lower($1)
                OR a.id IN (SELECT id FROM alias_hit) THEN 1
-             WHEN a.name ILIKE $3 THEN 2
+             WHEN lower(a.name) LIKE lower($2) THEN 2
              ELSE 3 END AS tier,
         similarity(a.name, $1) AS sim
     FROM cand JOIN artist a ON a.id = cand.id
@@ -226,7 +233,7 @@ ORDER BY r.tier,
              (SELECT count(*) FROM artist_credit_name acn WHERE acn.artist = a.id)
          END DESC NULLS LAST,
          r.sim DESC, a.name
-LIMIT $5
+LIMIT $4
 "#;
 
 const ARTIST_INFO_SQL: &str = r#"

@@ -57,6 +57,16 @@ async fn exact_name_ranks_first() {
 }
 
 #[tokio::test]
+async fn common_word_search_keeps_exact_matches_first() {
+    let mb = replica!();
+    let hits = mb.search_artists("the", 5).await.unwrap();
+    assert_eq!(hits[0].name.to_lowercase(), "the");
+    let hits = mb.search_artists("the the", 5).await.unwrap();
+    assert_eq!(hits[0].mbid, id("a7409219-a681-4072-adb2-5285106ce6f2"));
+    assert_eq!(hits[0].name, "The The");
+}
+
+#[tokio::test]
 async fn search_is_case_insensitive() {
     let mb = replica!();
     let hits = mb.search_artists("boards of canada", 5).await.unwrap();
