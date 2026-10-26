@@ -36,6 +36,9 @@ pub(crate) const JOB_KIND: &str = "search";
 const ACTOR: &str = "search";
 /// Plan §Stage 4: enumerate the top ~5 candidates.
 const ENUMERATE_TOP: usize = 5;
+/// Listings per search, counting the re-ranks that bring unlisted folders
+/// into the top `ENUMERATE_TOP`.
+const ENUMERATE_BUDGET: usize = 3 * ENUMERATE_TOP;
 /// `wait_for_search` polls until slskd says Completed and has no deadline of
 /// its own.  slskd's own search timeout is 20 s, so a minute means slskd is
 /// stuck; what arrived by then is still scored.
@@ -369,15 +372,32 @@ impl<C: Catalog> Searcher<C> {
                 (c, card)
             })
             .collect();
-        rank(&mut scored);
-        for (c, card) in scored
-            .iter_mut()
-            .filter(|(_, card)| card.verdict != Verdict::Rejected)
-            .take(ENUMERATE_TOP)
-        {
+        // Listing a folder rescores it, usually downwards (the search showed
+        // only matching files), so a single pass over the first top 5 can
+        // leave an unlisted folder on top. The M3 golden run did exactly
+        // that: a one-file search hit inside a 13-track remix album ranked
+        // first, never listed. Re-rank after each listing until the top 5
+        // are all listed, within a budget.
+        let mut budget = ENUMERATE_BUDGET;
+        loop {
+            rank(&mut scored);
+            let next = scored
+                .iter()
+                .filter(|(_, card)| card.verdict != Verdict::Rejected)
+                .take(ENUMERATE_TOP)
+                .position(|(_, card)| !card.reasons.iter().any(is_listing_reason));
+            let Some(skip) = next else { break };
+            if budget == 0 {
+                break;
+            }
+            budget -= 1;
+            let (c, card) = scored
+                .iter_mut()
+                .filter(|(_, card)| card.verdict != Verdict::Rejected)
+                .nth(skip)
+                .expect("position came from the same filter");
             self.enumerate(c, card, &target, &cfg).await;
         }
-        rank(&mut scored);
         got.scored = scored;
         Ok(())
     }
@@ -513,6 +533,10 @@ fn verdict_rank(v: Verdict) -> u8 {
     }
 }
 
+fn is_listing_reason(r: &Reason) -> bool {
+    r.code == "directory_enumerated" || r.code == "directory_unavailable"
+}
+
 fn to_new_candidate((c, card): &(CandidateFolder, ScoreCard)) -> NewCandidate {
     let json = |v: serde_json::Value| v.to_string();
     NewCandidate {
@@ -529,6 +553,9 @@ fn to_new_candidate((c, card): &(CandidateFolder, ScoreCard)) -> NewCandidate {
         verdict: card.verdict.as_str().into(),
     }
 }
+
+#[cfg(test)]
+mod golden;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -553,7 +580,7 @@ pub(crate) mod tests {
         pub responses: HashMap<String, Vec<SlskdSearchResponse>>,
         pub listings: HashMap<String, Value>,
         pub log: Mutex<Vec<String>>,
-        texts: Mutex<HashMap<String, String>>,
+        pub(crate) texts: Mutex<HashMap<String, String>>,
         /// Unmonitor this item when responses are first fetched, to land a
         /// pause after the last query but before the job's final write.
         pub pause_on_responses: Mutex<Option<(Store, i64)>>,
@@ -823,6 +850,70 @@ pub(crate) mod tests {
 
     async fn state_of(s: &Searcher<StubCatalog>, id: i64) -> String {
         s.store.get_wanted(id).await.unwrap().unwrap().state
+    }
+
+    /// Five folders look like the album in search results but list as
+    /// 12-track folders; the sixth, ranked below them by grouping order,
+    /// becomes top-1 after their rescore and must be listed too rather than
+    /// win on its search-result files alone.
+    #[tokio::test]
+    async fn lists_folders_that_rise_into_the_top_after_a_rescore() {
+        let ladder = coda_mb::search_ladder(&subject());
+        let tracks = |root: &str| {
+            vec![
+                file(&format!(r"{root}\01.flac"), Some(200)),
+                file(&format!(r"{root}\02.flac"), Some(250)),
+                file(&format!(r"{root}\03.flac"), Some(300)),
+            ]
+        };
+        let listing = |root: &str, n: usize| {
+            let files: Vec<Value> = (1..=n)
+                .map(|i| {
+                    let length = [200, 250, 300].get(i - 1).copied().unwrap_or(100);
+                    json!({"code": 1, "filename": format!("{i:02}.flac"), "size": 1,
+                           "extension": "", "attributeCount": 0, "attributes": [],
+                           "length": length})
+                })
+                .collect();
+            json!([{"name": root, "fileCount": n, "files": files}])
+        };
+        let users = ["p0", "p1", "p2", "p3", "p4", "zed"];
+        let root = |u: &str| format!(r"@@{u}\Some Artist - Big Album");
+        let mock = MockSlskd {
+            responses: HashMap::from([(
+                ladder[0].clone(),
+                users.iter().map(|u| peer(u, tracks(&root(u)))).collect(),
+            )]),
+            listings: users
+                .iter()
+                .map(|u| (root(u), listing(&root(u), if *u == "zed" { 3 } else { 12 })))
+                .collect(),
+            ..Default::default()
+        };
+        let (s, id, mock) = fixture(mock, found()).await;
+        s.run(1, id, Priority::Interactive).await.unwrap();
+
+        let listed: Vec<String> = mock
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| l.contains("/directory "))
+            .cloned()
+            .collect();
+        assert_eq!(listed.len(), 6, "{listed:?}");
+        assert!(listed[5].starts_with("POST /users/zed/"), "{listed:?}");
+
+        let attempt = s.store.latest_attempts(id, 1).await.unwrap()[0].id;
+        let stored = s.store.candidates_for_attempts(&[attempt]).await.unwrap();
+        let top = &stored[0].candidate;
+        assert_eq!(top.username, "zed");
+        assert_eq!(top.verdict.as_str(), "auto_grab");
+        assert!(
+            top.reasons.contains("directory_enumerated"),
+            "{}",
+            top.reasons
+        );
     }
 
     #[tokio::test]

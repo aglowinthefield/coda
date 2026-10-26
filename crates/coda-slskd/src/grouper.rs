@@ -88,31 +88,43 @@ type FolderEntry = (Vec<SlskdFile>, bool, i32, i32);
 /// Audio files are identified by extension; the only hard filter here is
 /// "folder contains no audio" (see plan §Stage 4) -- a folder with zero audio
 /// files is dropped silently.
+///
+/// Folders come out in order of first appearance in `responses`.  The
+/// search pipeline's ranking is a stable sort, so this order breaks score
+/// ties; HashMap iteration order made precision@1 vary between runs of the
+/// same fixture.
 pub fn group_candidates(responses: &[SlskdSearchResponse]) -> Vec<CandidateFolder> {
-    // Accumulate files per (username, folder).
-    let mut map: HashMap<(String, String), FolderEntry> = HashMap::new();
+    // Accumulate files per (username, folder), remembering first appearance.
+    let mut index: HashMap<(String, String), usize> = HashMap::new();
+    let mut groups: Vec<((String, String), FolderEntry)> = Vec::new();
 
     for resp in responses {
         for file in &resp.files {
             if !is_audio(&file.filename, file.extension.as_deref()) {
                 continue;
             }
-            let folder = group_folder(&file.filename).to_string();
-            let entry = map
-                .entry((resp.username.clone(), folder))
-                .or_insert_with(|| {
+            let key = (
+                resp.username.clone(),
+                group_folder(&file.filename).to_string(),
+            );
+            let i = *index.entry(key.clone()).or_insert_with(|| {
+                groups.push((
+                    key,
                     (
                         Vec::new(),
                         resp.has_free_upload_slot,
                         resp.upload_speed,
                         resp.queue_length,
-                    )
-                });
-            entry.0.push(file.clone());
+                    ),
+                ));
+                groups.len() - 1
+            });
+            groups[i].1.0.push(file.clone());
         }
     }
 
-    map.into_iter()
+    groups
+        .into_iter()
         .filter(|(_, (files, _, _, _))| !files.is_empty())
         .map(
             |((username, folder), (files, free_slot, speed, queue))| CandidateFolder {
@@ -314,6 +326,20 @@ mod tests {
         ];
         let candidates = group_candidates(&responses);
         assert_eq!(candidates.len(), 2, "alice and bob are separate candidates");
+
+        // Response order, every time: the ranking's stable sort leans on it
+        // to break score ties.  A HashMap order flipped these between runs.
+        let many: Vec<_> = (0..20)
+            .map(|i| make_resp(&format!("peer{i:02}"), r"Music\Album"))
+            .collect();
+        for _ in 0..5 {
+            let names: Vec<_> = group_candidates(&many)
+                .into_iter()
+                .map(|c| c.username)
+                .collect();
+            let want: Vec<_> = (0..20).map(|i| format!("peer{i:02}")).collect();
+            assert_eq!(names, want);
+        }
     }
 
     fn flac(filename: &str) -> SlskdFile {

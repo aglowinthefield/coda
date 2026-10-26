@@ -295,7 +295,7 @@ be the artist alone.
 cost. **Measure whether to promote it to step 1–2** on a CJK sample before fixing the ladder.
 
 ```json
-{"id":"<we mint>","searchText":"...","searchTimeout":20,"filterResponses":true,
+{"id":"<we mint>","searchText":"...","searchTimeout":20000,"filterResponses":true,
  "minimumResponseFileCount":<min track count across the RG's releases>,
  "minimumPeerUploadSpeed":30000,"maximumPeerQueueLength":500,
  "responseLimit":250,"fileLimit":10000}
