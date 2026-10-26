@@ -778,7 +778,7 @@
             "description": "MBID not in the replica"
           },
           "422": {
-            "description": "Unknown watch kind"
+            "description": "Unknown watch kind, or filters not a JSON object"
           }
         },
         "security": [
@@ -893,6 +893,17 @@
           "mbid"
         ],
         "properties": {
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Discovery's type filter, e.g. `{\"primary\":[\"Album\",\"EP\"]}`; the same\nkeys as an artist page's `filter`. Omitted means discovery's default.\nPosting again replaces the stored filter, so this is also how the\nartist page changes which types a monitored artist queues.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
           "kind": {
             "type": "string"
           },

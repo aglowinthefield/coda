@@ -171,34 +171,36 @@ pub(crate) fn type_filter_from_json(json: &str) -> TypeFilter {
 
 /// Ensure every enabled watch has at least one pending discovery job.
 ///
-/// Called on startup so a server restart never drops scheduled work. Uses
-/// `json_extract` on the job payload to find existing jobs per watch; the
-/// check is cheap because there are at most a few dozen watches.
+/// Called on startup so a server restart never drops scheduled work.
 pub async fn seed_discovery_jobs(jobs: &JobQueue) -> Result<()> {
     let store = jobs.store();
     let watches = store.list_watches().await?;
     for watch in watches {
-        if !watch.enabled {
-            continue;
+        if watch.enabled {
+            ensure_discovery_job(jobs, watch.id, &watch.name).await?;
         }
-        let pending: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM job \
-             WHERE kind = 'discover_watch' \
-               AND status IN ('pending','running') \
-               AND json_extract(payload, '$.watch_id') = ?1",
-        )
-        .bind(watch.id)
-        .fetch_one(store.pool())
-        .await?;
-        if pending == 0 {
-            let payload = serde_json::json!({"watch_id": watch.id}).to_string();
-            jobs.enqueue("discover_watch", &payload).await?;
-            tracing::info!(
-                watch_id = watch.id,
-                name = watch.name,
-                "scheduled immediate discovery"
-            );
-        }
+    }
+    Ok(())
+}
+
+/// Enqueue an immediate discovery run for one watch unless one is already
+/// pending or running. Also called when a watch is added, so monitoring an
+/// artist queues its missing albums now rather than at the next restart.
+/// Uses `json_extract` on the job payload; cheap at a few dozen watches.
+pub(crate) async fn ensure_discovery_job(jobs: &JobQueue, watch_id: i64, name: &str) -> Result<()> {
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM job \
+         WHERE kind = 'discover_watch' \
+           AND status IN ('pending','running') \
+           AND json_extract(payload, '$.watch_id') = ?1",
+    )
+    .bind(watch_id)
+    .fetch_one(jobs.store().pool())
+    .await?;
+    if pending == 0 {
+        let payload = serde_json::json!({"watch_id": watch_id}).to_string();
+        jobs.enqueue("discover_watch", &payload).await?;
+        tracing::info!(watch_id, name, "scheduled immediate discovery");
     }
     Ok(())
 }

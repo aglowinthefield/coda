@@ -341,6 +341,15 @@ export interface components {
         };
         /** @description POST body for adding a watch. */
         AddWatchBody: {
+            /**
+             * @description Discovery's type filter, e.g. `{"primary":["Album","EP"]}`; the same
+             *     keys as an artist page's `filter`. Omitted means discovery's default.
+             *     Posting again replaces the stored filter, so this is also how the
+             *     artist page changes which types a monitored artist queues.
+             */
+            filters?: {
+                [key: string]: unknown;
+            } | null;
             kind: string;
             /** Format: uuid */
             mbid: string;
@@ -1484,7 +1493,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Unknown watch kind */
+            /** @description Unknown watch kind, or filters not a JSON object */
             422: {
                 headers: {
                     [name: string]: unknown;
