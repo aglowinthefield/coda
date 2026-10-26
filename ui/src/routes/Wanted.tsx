@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { api, type WantedState } from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
@@ -62,9 +63,14 @@ export function Wanted() {
             {wanted.data?.map((item) => (
               <TableRow key={item.id}>
                 <TableCell className="max-w-0 whitespace-normal">
-                  <div className="truncate font-medium" title={item.title ?? item.rg_mbid}>
+                  <Link
+                    to="/album/$rgMbid"
+                    params={{ rgMbid: item.rg_mbid }}
+                    className="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+                    title={item.title ?? item.rg_mbid}
+                  >
                     {item.title ?? item.rg_mbid}
-                  </div>
+                  </Link>
                   {item.artist && <div className="truncate text-muted-foreground">{item.artist}</div>}
                 </TableCell>
                 <TableCell className="text-right text-muted-foreground">{item.first_year ?? ''}</TableCell>

@@ -18,7 +18,7 @@ export function Login() {
     setLoading(true)
     try {
       await api.login(password)
-      await navigate({ to: '/watches' })
+      await navigate({ to: '/library' })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed')
     } finally {

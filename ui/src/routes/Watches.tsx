@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { api, type Watch } from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
@@ -97,7 +98,25 @@ export function Watches() {
             {watches.data?.map((watch) => (
               <TableRow key={watch.id}>
                 <TableCell className="font-medium">
-                  {watch.name}
+                  {watch.kind === 'artist' ? (
+                    <Link
+                      to="/artist/$mbid"
+                      params={{ mbid: watch.mbid }}
+                      className="hover:text-primary hover:underline underline-offset-4"
+                    >
+                      {watch.name}
+                    </Link>
+                  ) : watch.kind === 'release_group' ? (
+                    <Link
+                      to="/album/$rgMbid"
+                      params={{ rgMbid: watch.mbid }}
+                      className="hover:text-primary hover:underline underline-offset-4"
+                    >
+                      {watch.name}
+                    </Link>
+                  ) : (
+                    watch.name
+                  )}
                   {!watch.enabled && (
                     <Badge variant="outline" className="ml-2 text-state-paused">
                       Paused

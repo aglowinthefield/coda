@@ -4,7 +4,9 @@ import {
   createRouter,
   redirect,
 } from '@tanstack/react-router'
-import { Library } from './routes/Library'
+import { Album, type AlbumSearch } from './routes/Album'
+import { Artist } from './routes/Artist'
+import { Library, type LibrarySearch } from './routes/Library'
 import { Login } from './routes/Login'
 import { RootLayout } from './routes/RootLayout'
 import { Watches } from './routes/Watches'
@@ -32,7 +34,28 @@ const libraryRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/library',
   beforeLoad: requireAuth,
+  validateSearch: (s: Record<string, unknown>): LibrarySearch => ({
+    q: typeof s.q === 'string' && s.q ? s.q : undefined,
+    page: Number(s.page) > 1 ? Math.floor(Number(s.page)) : undefined,
+  }),
   component: Library,
+})
+
+const artistRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/artist/$mbid',
+  beforeLoad: requireAuth,
+  component: Artist,
+})
+
+const albumRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/album/$rgMbid',
+  beforeLoad: requireAuth,
+  validateSearch: (s: Record<string, unknown>): AlbumSearch => ({
+    release: typeof s.release === 'string' && s.release ? s.release : undefined,
+  }),
+  component: Album,
 })
 
 const watchesRoute = createRoute({
@@ -49,11 +72,11 @@ const wantedRoute = createRoute({
   component: Wanted,
 })
 
-// The watches route performs the authentication check.
+// Library is the landing page; it performs the authentication check.
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  beforeLoad: () => { throw redirect({ to: '/watches' }) },
+  beforeLoad: () => { throw redirect({ to: '/library' }) },
   component: () => null,
 })
 
@@ -61,6 +84,8 @@ const routeTree = rootRoute.addChildren([
   indexRoute,
   loginRoute,
   libraryRoute,
+  artistRoute,
+  albumRoute,
   watchesRoute,
   wantedRoute,
 ])

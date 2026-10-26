@@ -18,6 +18,23 @@ export type DepHealth = components['schemas']['DepHealth']
 export type HealthOut = components['schemas']['HealthOut']
 export type ReplicaInfo = components['schemas']['ReplicaOut']
 export type StatusMetrics = components['schemas']['StatusOut']
+export type LibraryArtists = components['schemas']['LibraryArtistsOut']
+export type LibraryArtist = components['schemas']['LibraryArtistOut']
+export type ArtistHit = components['schemas']['ArtistSearchHit']
+export type ArtistPage = components['schemas']['ArtistPageOut']
+export type ArtistReleaseGroup = components['schemas']['ArtistReleaseGroupOut']
+export type Completeness = components['schemas']['Completeness']
+export type Album = components['schemas']['AlbumOut']
+export type AlbumRelease = components['schemas']['AlbumReleaseOut']
+export type Track = components['schemas']['TrackOut']
+export type LibraryCopy = components['schemas']['LibraryAlbumOut']
+export type History = components['schemas']['HistoryOut']
+export type Attempt = components['schemas']['AttemptOut']
+export type Candidate = components['schemas']['CandidateOut']
+export type WantedRow = components['schemas']['WantedRowOut']
+export type MonitorState = components['schemas']['MonitorState']
+export type SearchQueued = components['schemas']['SearchQueuedOut']
+export type WatchFilters = NonNullable<components['schemas']['AddWatchBody']['filters']>
 
 // The spec only says `string` for the state field; the valid values are
 // defined by the domain model in docs/plan.md §Stage 2.
@@ -87,15 +104,38 @@ export const api = {
 
   /** Open an authenticated SSE stream of job state-change events. */
   events: () => new EventSource('/api/events', { withCredentials: true }),
-  addWatch: (kind: string, mbid: string) =>
+  /** Posting again with new filters replaces the stored ones (same id). */
+  addWatch: (kind: string, mbid: string, filters?: WatchFilters) =>
     req<AddWatchOut>('/api/watches', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ kind, mbid }),
+      body: JSON.stringify({ kind, mbid, filters }),
     }),
 
   deleteWatch: (id: number) =>
     req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
+
+  libraryArtists: (q: string, limit: number, offset: number) =>
+    req<LibraryArtists>(`/api/library/artists?${new URLSearchParams({ q, limit: String(limit), offset: String(offset) })}`),
+
+  searchArtists: (q: string, limit = 12) =>
+    req<ArtistHit[]>(`/api/artists/search?${new URLSearchParams({ q, limit: String(limit) })}`),
+
+  artist: (mbid: string) => req<ArtistPage>(`/api/artists/${mbid}`),
+
+  album: (rgMbid: string, release?: string) =>
+    req<Album>(`/api/albums/${rgMbid}${release ? `?${new URLSearchParams({ release })}` : ''}`),
+
+  /** paused unmonitors, wanted monitors again; 409 carries the reason. */
+  setMonitor: (id: number, state: MonitorState) =>
+    req<WantedRow>(`/api/wanted/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ state }),
+    }),
+
+  /** Queues an interactive search; the result lands on the album's attempts. */
+  searchNow: (id: number) => req<SearchQueued>(`/api/wanted/${id}/search`, { method: 'POST' }),
 
   replica: () => req<ReplicaInfo>('/api/replica'),
 
