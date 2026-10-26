@@ -45,7 +45,8 @@ impl BeetsLibrary {
     ///
     /// Albums are grouped by `mb_albumartistid`, which beets fills with the
     /// first credited artist, so a collaboration counts towards its lead.
-    /// `query` is a case-insensitive substring of the name (ASCII case only:
+    /// `query` matches any albumartist variant in the group, not just its
+    /// display name (ASCII case only:
     /// SQLite's LIKE does not fold other scripts, and CJK has no case).
     ///
     /// The display name is SQLite's bare-column-with-`max()` pick: the row
@@ -214,13 +215,14 @@ WITH variants AS (
     FROM albums
     GROUP BY 1, 2, 3
 ), artists AS (
-    SELECT mbid, name, sort_name, max(score) AS score, sum(n) AS album_count
+    SELECT mbid, name, sort_name, max(score) AS score, sum(n) AS album_count,
+           sum(name LIKE ?1 ESCAPE '\') AS matching_variants
     FROM variants
     GROUP BY coalesce(mbid, '~' || name)
 )
 SELECT mbid, name, sort_name, album_count, count(*) OVER () AS total
 FROM artists
-WHERE ?1 IS NULL OR name LIKE ?1 ESCAPE '\'
+WHERE ?1 IS NULL OR matching_variants > 0
 ORDER BY coalesce(sort_name, name) COLLATE NOCASE, name COLLATE NOCASE, mbid
 LIMIT ?2 OFFSET ?3
 "#;
@@ -257,7 +259,7 @@ mod tests {
             ),
             ("Philip Glass; Alter Ego", "x", "pg", "pg\\␀ae", "rg4", "r4"),
             ("Philip Glass; Alter Ego", "x", "pg", "pg\\␀ae", "rg5", "r5"),
-            ("Light?", "", "", "", "", ""),
+            ("Light%", "", "", "", "", ""),
             ("Aphex Twin", "Aphex Twin", "at", "", "", "r9"),
         ];
         for r in rows {
@@ -300,7 +302,7 @@ mod tests {
                 },
                 LibraryArtist {
                     mbid: None,
-                    name: "Light?".into(),
+                    name: "Light%".into(),
                     sort_name: None,
                     album_count: 1,
                 },
@@ -315,9 +317,9 @@ mod tests {
         assert_eq!(page.total, 1);
         assert_eq!(page.artists[0].name, "Philip Glass");
 
-        // `?` and `_` are literal, not wildcards.
-        let page = l.library_artists(Some("t?"), 10, 0).await.unwrap();
-        assert_eq!(page.artists[0].name, "Light?");
+        // `%` and `_` match literally after escaping.
+        let page = l.library_artists(Some("t%"), 10, 0).await.unwrap();
+        assert_eq!(page.artists[0].name, "Light%");
         assert_eq!(l.library_artists(Some("_"), 10, 0).await.unwrap().total, 0);
 
         let page = l.library_artists(None, 1, 1).await.unwrap();
@@ -328,6 +330,24 @@ mod tests {
         let page = l.library_artists(None, 10, 50).await.unwrap();
         assert_eq!(page.total, 3);
         assert!(page.artists.is_empty());
+    }
+
+    #[tokio::test]
+    async fn filter_matches_collaborations_without_changing_the_display_name_or_count() {
+        let page = lib()
+            .await
+            .library_artists(Some("Alter Ego"), 10, 0)
+            .await
+            .unwrap();
+        assert_eq!(
+            page.artists,
+            vec![LibraryArtist {
+                mbid: Some("pg".into()),
+                name: "Philip Glass".into(),
+                sort_name: Some("Glass, Philip".into()),
+                album_count: 5,
+            }]
+        );
     }
 
     #[tokio::test]
