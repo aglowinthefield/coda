@@ -342,7 +342,7 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use crate::hydrator::MbHydrator;
+    use crate::hydrator::live_state;
     use crate::routes::build_app;
     use crate::test_state;
 
@@ -374,43 +374,6 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
-    }
-
-    /// A test state wired to the live replica and beets library, found the
-    /// same way the crate live tests find them. Fails when either is
-    /// unreachable; None only under CODA_SKIP_LIVE=1.
-    pub(super) async fn live_state() -> Option<crate::Shared> {
-        dotenvy::dotenv().ok();
-        let url = std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
-            let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-            format!("postgres://coda:{pass}@localhost:5433/coda_mb")
-        });
-        let beets = std::env::var("CODA_BEETS_DB").unwrap_or_else(|_| {
-            format!(
-                "{}/.config/beets/library.db",
-                std::env::var("HOME").unwrap_or_default()
-            )
-        });
-        let skip = std::env::var("CODA_SKIP_LIVE").is_ok_and(|v| v == "1");
-        let mb = match coda_mb::MbReplica::connect(&url).await {
-            Ok(mb) => mb,
-            Err(e) if skip => {
-                eprintln!("skipping (CODA_SKIP_LIVE): replica unreachable: {e}");
-                return None;
-            }
-            Err(e) => panic!("MusicBrainz replica unreachable: {e}"),
-        };
-        let beets = match coda_beets::BeetsLibrary::open(std::path::Path::new(&beets)).await {
-            Ok(b) => b,
-            Err(e) if skip => {
-                eprintln!("skipping (CODA_SKIP_LIVE): beets unreachable: {e}");
-                return None;
-            }
-            Err(e) => panic!("cannot open beets library at {beets}: {e}"),
-        };
-        let mut inner = Arc::into_inner(test_state().await).unwrap();
-        inner.hydrator = MbHydrator::new(mb, beets);
-        Some(Arc::new(inner))
     }
 
     #[tokio::test]
