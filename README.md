@@ -1,17 +1,19 @@
 # coda
 
 A self-hosted music **acquisition manager**. It decides what to want, finds it on
-Soulseek, grabs it, and hands the finished folder to beets. That is all it does.
+Soulseek, grabs it, and hands the finished folder to the configured importer
+(betanin, wrtag, or a command). That is all it does.
 
 ## What coda is not
 
-**coda does not import, tag, rename, or move audio files.** betanin/beets owns the
+**coda does not import, tag, rename, or move audio files.** The importer and beets own the
 library tree at `/media/sakura` and is the sole authority on what is in it.
 
 This is written down because it will be tempting to violate. The first time beets
 mis-imports something coda grabbed perfectly, the obvious fix will look like "just
 fix the tags before hand-off". That is how this becomes a second, worse beets.
-coda's job ends when it POSTs the directory to betanin.
+coda's job ends when it hands the directory to the configured importer (betanin,
+wrtag, or a command; ADR 0007).
 
 Corollaries that fall out of the same boundary:
 
@@ -49,7 +51,7 @@ MusicBrainz replica (Postgres)          beets library.db (read-only)
                           │
                     grab (batch = album)
                           │
-                    betanin ──> beets ──> /media/sakura
+                    importer (betanin | wrtag | command) ──> /media/sakura
 ```
 
 Backend Rust (axum + sqlx/SQLite), single binary with the UI embedded. Soulseek via
@@ -81,6 +83,44 @@ ALTER ROLE coda SET search_path = mb_20260912, public;
 
 The app never names a schema, so that is the only switch — and rollback is the same
 statement with the previous schema name.
+
+### Hand-off
+
+When every file of a grab is in, coda hands the album folder to one importer,
+chosen with `CODA_IMPORTER` ([ADR 0007](docs/adr/0007-pluggable-importer.md)).
+The default is `none`: hand-off is off and finished grabs wait as `downloaded`.
+`CODA_IMPORTER_PATH_MAP=from:to` rewrites slskd's download directory into the
+importer's view of it.
+
+```sh
+# betanin (soulport's contract: POST /api/torrents/, form path + name)
+CODA_IMPORTER=betanin
+CODA_IMPORTER_URL=http://betanin-test:9393
+CODA_IMPORTER_API_KEY=...
+CODA_IMPORTER_PATH_MAP=/downloads:/slsk-downloads
+
+# wrtag (wrtagweb POST /op/<operation>, form path + mbid, key as basic-auth password)
+CODA_IMPORTER=wrtag
+CODA_IMPORTER_URL=http://wrtag:7373
+CODA_IMPORTER_API_KEY=...
+CODA_IMPORTER_OPERATION=copy        # copy | move | reflink
+CODA_IMPORTER_PATH_MAP=/downloads:/downloads
+
+# command (folder as $1; CODA_PATH, CODA_SLSKD_PATH, CODA_WANTED_ID, CODA_RG_MBID,
+# CODA_RELEASE_MBID, CODA_ARTIST, CODA_ALBUM, CODA_BATCH_ID in the environment;
+# exit 0 = accepted, else stderr is the reason)
+CODA_IMPORTER=command
+CODA_IMPORTER_COMMAND=/usr/local/bin/import-album
+CODA_IMPORTER_TIMEOUT_SECS=600
+
+# webhook (JSON POST of the same context; optional X-API-Key)
+CODA_IMPORTER=webhook
+CODA_IMPORTER_URL=http://hooks.local/coda
+```
+
+Grabs are manual until the auto-grab floor (`PUT /api/acquisition/auto-grab-floor`,
+default 2.0, which no score reaches) is lowered. The acquisition kill switch
+stops enqueues, stall cancellations and hand-offs alike.
 
 ### Development
 
