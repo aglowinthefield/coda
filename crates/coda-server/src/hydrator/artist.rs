@@ -15,6 +15,16 @@ pub struct ArtistPage {
     pub release_groups: Vec<ArtistReleaseGroup>,
     /// Release-group ids beets owns, by group or by one of its releases.
     pub owned: HashSet<Uuid>,
+    /// False when beets could not be read: `owned` is then empty because
+    /// nothing is known, not because nothing is held.
+    pub library_available: bool,
+}
+
+/// Artist search hits with each artist's beets album count.
+pub struct ArtistHits {
+    pub hits: Vec<(ArtistInfo, i64)>,
+    /// False when beets could not be read and every count is 0 for that reason.
+    pub library_available: bool,
 }
 
 impl MbHydrator {
@@ -22,29 +32,32 @@ impl MbHydrator {
     /// artist (`mb_albumartistid`). One MB query, one beets query.
     ///
     /// beets degrades on its own, as in `hydrate_page`: an unreachable library
-    /// reports 0 albums rather than failing the search.
+    /// reports 0 albums, flagged by `library_available`, rather than failing
+    /// the search.
     pub async fn search_artists(
         &self,
         query: &str,
         limit: i64,
-    ) -> Result<Vec<(ArtistInfo, i64)>, coda_mb::Error> {
+    ) -> Result<ArtistHits, coda_mb::Error> {
         let hits = self.mb.search_artists(query, limit).await?;
         let ids: Vec<String> = hits.iter().map(|a| a.mbid.to_string()).collect();
-        let counts = self
-            .beets
-            .album_counts_by_artist(&ids)
-            .await
-            .unwrap_or_else(|e| {
+        let (counts, library_available) = match self.beets.album_counts_by_artist(&ids).await {
+            Ok(c) => (c, true),
+            Err(e) => {
                 tracing::warn!(error = %e, "beets library unavailable; library counts skipped");
-                HashMap::new()
-            });
-        Ok(hits
-            .into_iter()
-            .map(|a| {
-                let n = counts.get(&a.mbid.to_string()).copied().unwrap_or(0);
-                (a, n)
-            })
-            .collect())
+                (HashMap::new(), false)
+            }
+        };
+        Ok(ArtistHits {
+            hits: hits
+                .into_iter()
+                .map(|a| {
+                    let n = counts.get(&a.mbid.to_string()).copied().unwrap_or(0);
+                    (a, n)
+                })
+                .collect(),
+            library_available,
+        })
     }
 
     /// The artist header and every release group the artist leads, with
@@ -64,14 +77,13 @@ impl MbHydrator {
             .iter()
             .flat_map(|g| g.release_mbids.iter().map(Uuid::to_string))
             .collect();
-        let held = self
-            .beets
-            .owned_ids(&rg_ids, &release_ids)
-            .await
-            .unwrap_or_else(|e| {
+        let (held, library_available) = match self.beets.owned_ids(&rg_ids, &release_ids).await {
+            Ok(h) => (h, true),
+            Err(e) => {
                 tracing::warn!(error = %e, "beets library unavailable; ownership check skipped");
-                OwnedIds::default()
-            });
+                (OwnedIds::default(), false)
+            }
+        };
         let owned = release_groups
             .iter()
             .filter(|g| {
@@ -87,6 +99,7 @@ impl MbHydrator {
             artist,
             release_groups,
             owned,
+            library_available,
         }))
     }
 

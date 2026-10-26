@@ -51,6 +51,9 @@ struct AlbumOut {
     tracklist: TracklistOut,
     /// True when beets holds any release of the group. Asked now, not cached.
     owned: bool,
+    /// False when beets could not be read: `owned` is then false and
+    /// `library` empty because nothing is known, not because nothing is held.
+    library_available: bool,
     /// The beets albums that matched, by group id or by release id.
     library: Vec<LibraryAlbumOut>,
     /// coda's wanted row; null when the group is not monitored.
@@ -220,12 +223,15 @@ async fn album_detail(
             "MusicBrainz replica unavailable".into(),
         )
     })?;
-    // Like the list views, a beets outage reads as "not owned" rather than
-    // failing the page; the health banner says why.
-    let library = library.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "beets library unavailable; album shown as not owned");
-        vec![]
-    });
+    // A beets outage degrades the page rather than failing it, and says so
+    // in `library_available` so "not owned" is not read as a fact.
+    let (library, library_available) = match library {
+        Ok(l) => (l, true),
+        Err(e) => {
+            tracing::warn!(error = %e, "beets library unavailable; ownership unknown");
+            (vec![], false)
+        }
+    };
     let wanted = wanted?;
 
     let (history, attempts) = match &wanted {
@@ -303,6 +309,7 @@ async fn album_detail(
                 .collect(),
         },
         owned: !library.is_empty(),
+        library_available,
         library: library
             .into_iter()
             .map(|b| LibraryAlbumOut {
@@ -469,6 +476,7 @@ mod tests {
         assert_eq!(a["tracklist"]["tracks"][0]["position"], 1);
 
         assert_eq!(a["owned"], true);
+        assert_eq!(a["library_available"], true);
         let lib = &a["library"][0];
         assert_eq!(lib["beets_id"], 3124);
         assert_eq!(lib["release_mbid"], MATADOR_CD);
@@ -709,5 +717,13 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+
+        // The page still renders from MB, flagged.
+        let (status, page) = call(state, "GET", &format!("/api/albums/{MHTRTC}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["title"], "Music Has the Right to Children");
+        assert_eq!(page["library_available"], false);
+        assert_eq!(page["owned"], false);
+        assert_eq!(page["library"], json!([]));
     }
 }

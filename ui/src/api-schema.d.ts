@@ -367,6 +367,11 @@ export interface components {
             history: components["schemas"]["HistoryOut"][];
             /** @description The beets albums that matched, by group id or by release id. */
             library: components["schemas"]["LibraryAlbumOut"][];
+            /**
+             * @description False when beets could not be read: `owned` is then false and
+             *     `library` empty because nothing is known, not because nothing is held.
+             */
+            library_available: boolean;
             /** @description True when beets holds any release of the group. Asked now, not cached. */
             owned: boolean;
             primary_type?: string | null;
@@ -420,6 +425,12 @@ export interface components {
             completeness: components["schemas"]["ArtistCompleteness"];
             filter: components["schemas"]["EffectiveFilter"];
             /**
+             * @description False when beets could not be read: every `owned` is then false and
+             *     the owned counts 0 because nothing is known, not because nothing is
+             *     held.
+             */
+            library_available: boolean;
+            /**
              * @description Every release group the artist leads, oldest first. Unfiltered: the
              *     UI filters.
              */
@@ -456,6 +467,16 @@ export interface components {
              * @description The artist watch, if this artist is monitored.
              */
             watch_id?: number | null;
+        };
+        /** @description Artist search results. */
+        ArtistSearchOut: {
+            /** @description Best match first. */
+            artists: components["schemas"]["ArtistSearchHit"][];
+            /**
+             * @description False when beets could not be read: every `in_library` is then 0
+             *     because nothing is known, not because nothing is held.
+             */
+            library_available: boolean;
         };
         /** @description The artist watch behind the "monitor artist" toggle. */
         ArtistWatchOut: {
@@ -1005,7 +1026,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArtistSearchHit"][];
+                    "application/json": components["schemas"]["ArtistSearchOut"];
                 };
             };
             /** @description Not signed in */

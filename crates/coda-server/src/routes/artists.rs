@@ -78,6 +78,16 @@ struct ArtistSearchHit {
     watch_id: Option<i64>,
 }
 
+/// Artist search results.
+#[derive(Serialize, utoipa::ToSchema)]
+struct ArtistSearchOut {
+    /// False when beets could not be read: every `in_library` is then 0
+    /// because nothing is known, not because nothing is held.
+    library_available: bool,
+    /// Best match first.
+    artists: Vec<ArtistSearchHit>,
+}
+
 /// Search MusicBrainz artists by name.
 ///
 /// Exact name matches rank first, then exact sort-name or alias matches (so
@@ -87,7 +97,7 @@ struct ArtistSearchHit {
     path = "/api/artists/search",
     params(ArtistSearchQuery),
     responses(
-        (status = 200, description = "Matching artists, best first", body = Vec<ArtistSearchHit>),
+        (status = 200, description = "Matching artists, best first", body = ArtistSearchOut),
         (status = 401, description = "Not signed in")
     ),
     security(("cookieAuth" = [])),
@@ -96,22 +106,25 @@ struct ArtistSearchHit {
 async fn search_artists(
     State(state): State<Shared>,
     Query(q): Query<ArtistSearchQuery>,
-) -> ApiResult<Json<Vec<ArtistSearchHit>>> {
+) -> ApiResult<Json<ArtistSearchOut>> {
     let limit = q.limit.clamp(1, 100);
-    let hits = state.hydrator.search_artists(&q.q, limit).await?;
+    let found = state.hydrator.search_artists(&q.q, limit).await?;
 
-    let ids: Vec<String> = hits.iter().map(|(a, _)| a.mbid.to_string()).collect();
+    let ids: Vec<String> = found.hits.iter().map(|(a, _)| a.mbid.to_string()).collect();
     let watches = state.store.artist_watches_by_mbids(&ids).await?;
 
-    Ok(Json(
-        hits.into_iter()
+    Ok(Json(ArtistSearchOut {
+        library_available: found.library_available,
+        artists: found
+            .hits
+            .into_iter()
             .map(|(a, in_library)| ArtistSearchHit {
                 watch_id: watches.get(&a.mbid.to_string()).map(|w| w.id),
                 in_library,
                 artist: a.into(),
             })
             .collect(),
-    ))
+    }))
 }
 
 /// The artist watch behind the "monitor artist" toggle.
@@ -176,6 +189,10 @@ struct EffectiveFilter {
 #[derive(Serialize, utoipa::ToSchema)]
 struct ArtistPageOut {
     artist: ArtistHeader,
+    /// False when beets could not be read: every `owned` is then false and
+    /// the owned counts 0 because nothing is known, not because nothing is
+    /// held.
+    library_available: bool,
     watch: Option<ArtistWatchOut>,
     filter: EffectiveFilter,
     completeness: ArtistCompleteness,
@@ -247,6 +264,7 @@ async fn get_artist(
 
     Ok(Json(ArtistPageOut {
         artist: page.artist.into(),
+        library_available: page.library_available,
         completeness: ArtistCompleteness {
             all: completeness(release_groups.iter()),
             filtered: completeness(release_groups.iter().filter(|g| g.in_filter)),
@@ -324,7 +342,8 @@ mod tests {
         let (status, body) =
             call(state, "/api/artists/search?q=Boards%20of%20Canada&limit=5").await;
         assert_eq!(status, StatusCode::OK);
-        let top = &body[0];
+        assert_eq!(body["library_available"], true);
+        let top = &body["artists"][0];
         assert_eq!(top["mbid"], BOC);
         assert_eq!(top["name"], "Boards of Canada");
         assert_eq!(top["type"], "Group");
@@ -347,6 +366,7 @@ mod tests {
         let (status, body) = call(state, &format!("/api/artists/{BOC}")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["artist"]["name"], "Boards of Canada");
+        assert_eq!(body["library_available"], true);
         assert_eq!(body["watch"], Value::Null);
         // Not watched: discovery's default filter applies.
         assert_eq!(
@@ -406,6 +426,32 @@ mod tests {
             hi["in_filter"], false,
             "an EP is outside an albums-only watch"
         );
+    }
+
+    /// A beets outage is flagged, not passed off as "owns nothing".
+    #[tokio::test]
+    async fn beets_down_is_flagged_on_search_and_page() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let mut inner = std::sync::Arc::into_inner(state).unwrap();
+        inner.hydrator = inner.hydrator.with_beets_down().await;
+        let state = std::sync::Arc::new(inner);
+
+        let (status, body) = call(
+            state.clone(),
+            "/api/artists/search?q=Boards%20of%20Canada&limit=1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["library_available"], false);
+        assert_eq!(body["artists"][0]["mbid"], BOC);
+        assert_eq!(body["artists"][0]["in_library"], 0);
+
+        let (status, body) = call(state, &format!("/api/artists/{BOC}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["library_available"], false);
+        assert_eq!(body["completeness"]["all"]["owned"], 0);
     }
 
     #[tokio::test]

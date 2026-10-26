@@ -204,10 +204,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ArtistSearchHit"
-                  }
+                  "$ref": "#/components/schemas/ArtistSearchOut"
                 }
               }
             }
@@ -934,6 +931,7 @@
           "releases",
           "tracklist",
           "owned",
+          "library_available",
           "library",
           "history",
           "attempts"
@@ -976,6 +974,10 @@
               "$ref": "#/components/schemas/LibraryAlbumOut"
             },
             "description": "The beets albums that matched, by group id or by release id."
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: `owned` is then false and\n`library` empty because nothing is known, not because nothing is held."
           },
           "owned": {
             "type": "boolean",
@@ -1164,6 +1166,7 @@
         "description": "An artist page.",
         "required": [
           "artist",
+          "library_available",
           "filter",
           "completeness",
           "release_groups"
@@ -1177,6 +1180,10 @@
           },
           "filter": {
             "$ref": "#/components/schemas/EffectiveFilter"
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: every `owned` is then false and\nthe owned counts 0 because nothing is known, not because nothing is\nheld."
           },
           "release_groups": {
             "type": "array",
@@ -1282,6 +1289,27 @@
           }
         ],
         "description": "One artist search result."
+      },
+      "ArtistSearchOut": {
+        "type": "object",
+        "description": "Artist search results.",
+        "required": [
+          "library_available",
+          "artists"
+        ],
+        "properties": {
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistSearchHit"
+            },
+            "description": "Best match first."
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: every `in_library` is then 0\nbecause nothing is known, not because nothing is held."
+          }
+        }
       },
       "ArtistWatchOut": {
         "type": "object",
