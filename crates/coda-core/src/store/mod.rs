@@ -16,7 +16,7 @@ mod watch;
 pub use attempt::{AttemptResult, AttemptRow, CandidateRow, NewCandidate};
 pub use grab::{Grab, Handoff};
 pub use settings::ACQUISITION_PAUSED_KEY;
-pub use wanted::{WantedItem, WantedSource, WantedState, WantedStateHistoryRow};
+pub use wanted::{WantedItem, WantedRecord, WantedSource, WantedState, WantedStateHistoryRow};
 pub use watch::{Watch, WatchKind};
 
 #[derive(Clone)]

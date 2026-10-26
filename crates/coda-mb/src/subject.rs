@@ -137,7 +137,9 @@ type MediumRow = (
     Option<Vec<Option<i32>>>,
 );
 
-// artist_credit_name's primary key (artist_credit, position) serves the join.
+// ix_acn_artist_credit (artist_credit, position) serves the join; the dump
+// gives artist_credit_name no primary key. Without the index this query was a
+// 320 ms parallel seq scan.
 const SUBJECT_SQL: &str = r#"
 SELECT rg.name, ac.name, array_agg(a.gid ORDER BY acn.position)
 FROM release_group rg

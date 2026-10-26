@@ -35,6 +35,7 @@ internal_error_from!(
     coda_mb::Error,
     coda_beets::Error,
     serde_json::Error,
+    anyhow::Error,
 );
 
 pub(crate) type ApiResult<T> = std::result::Result<T, ApiError>;

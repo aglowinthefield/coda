@@ -69,6 +69,12 @@ async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOu
 struct AddWatchBody {
     kind: String,
     mbid: Uuid,
+    /// Discovery's type filter, e.g. `{"primary":["Album","EP"]}`; the same
+    /// keys as an artist page's `filter`. Omitted means discovery's default.
+    /// Posting again replaces the stored filter, so this is also how the
+    /// artist page changes which types a monitored artist queues.
+    #[schema(value_type = Option<std::collections::HashMap<String, serde_json::Value>>)]
+    filters: Option<serde_json::Value>,
 }
 
 /// The watch that was added or refreshed.
@@ -91,7 +97,7 @@ struct AddWatchOut {
         (status = 201, description = "Watch added", body = AddWatchOut),
         (status = 401, description = "Not signed in"),
         (status = 404, description = "MBID not in the replica"),
-        (status = 422, description = "Unknown watch kind")
+        (status = 422, description = "Unknown watch kind, or filters not a JSON object")
     ),
     security(("cookieAuth" = [])),
     tag = "watches"
@@ -110,6 +116,17 @@ async fn add_watch(
         )
     })?;
 
+    let filters = match body.filters {
+        None | Some(serde_json::Value::Null) => "{}".to_string(),
+        Some(f @ serde_json::Value::Object(_)) => f.to_string(),
+        Some(_) => {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "filters must be a JSON object".into(),
+            ));
+        }
+    };
+
     let name = state
         .hydrator
         .entity_name(kind.as_str(), body.mbid)
@@ -123,8 +140,10 @@ async fn add_watch(
 
     let id = state
         .store
-        .upsert_watch(kind, &body.mbid.to_string(), &name, "{}")
+        .upsert_watch(kind, &body.mbid.to_string(), &name, &filters)
         .await?;
+    // Without this a new watch waits for the next server start to be expanded.
+    crate::discovery::ensure_discovery_job(&state.jobs, id, &name).await?;
 
     Ok((StatusCode::CREATED, Json(AddWatchOut { id, name })))
 }
@@ -152,5 +171,89 @@ async fn remove_watch(
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError(StatusCode::NOT_FOUND, "watch not found".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use crate::hydrator::live_state;
+    use crate::routes::build_app;
+
+    const BOC: &str = "69158f97-4c07-4c4e-baf8-4e4ab1ed666e";
+
+    async fn call(state: crate::Shared, method: &str, uri: &str, body: Value) -> (u16, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let resp = build_app(state, false).oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    #[tokio::test]
+    async fn artist_watch_stores_filters_and_reposting_replaces_them() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let body = json!({"kind": "artist", "mbid": BOC, "filters": {"primary": ["Album"]}});
+        let (status, added) = call(state.clone(), "POST", "/api/watches", body).await;
+        assert_eq!(status, 201, "{added}");
+        assert_eq!(added["name"], "Boards of Canada");
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM job WHERE kind = 'discover_watch' AND status = 'pending' \
+             AND json_extract(payload, '$.watch_id') = ?1",
+        )
+        .bind(added["id"].as_i64().unwrap())
+        .fetch_one(state.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(pending, 1, "adding a watch schedules its discovery once");
+
+        let (_, page) = call(
+            state.clone(),
+            "GET",
+            &format!("/api/artists/{BOC}"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(page["watch"]["id"], added["id"]);
+        assert_eq!(page["filter"]["primary"], json!(["Album"]));
+
+        let body =
+            json!({"kind": "artist", "mbid": BOC, "filters": {"primary": ["Album", "Single"]}});
+        let (_, again) = call(state.clone(), "POST", "/api/watches", body).await;
+        assert_eq!(again["id"], added["id"]);
+        let jobs: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM job WHERE kind = 'discover_watch'")
+                .fetch_one(state.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(jobs, 1, "re-posting does not stack discovery jobs");
+        let (_, page) = call(state, "GET", &format!("/api/artists/{BOC}"), Value::Null).await;
+        assert_eq!(page["filter"]["primary"], json!(["Album", "Single"]));
+    }
+
+    #[tokio::test]
+    async fn non_object_filters_are_422() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let body = json!({"kind": "artist", "mbid": BOC, "filters": ["Album"]});
+        let (status, _) = call(state, "POST", "/api/watches", body).await;
+        assert_eq!(status, 422);
     }
 }

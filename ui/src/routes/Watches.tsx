@@ -1,9 +1,30 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api'
+import { Link } from '@tanstack/react-router'
+import { toast } from 'sonner'
+import { api, type Watch } from '@/api'
+import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
+import { PageHeader } from '@/components/page-header'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const KINDS = ['label', 'series', 'artist', 'release_group'] as const
 type WatchKind = (typeof KINDS)[number]
+
+const COLUMNS = 5
 
 function kindLabel(kind: string) {
   return kind === 'release_group' ? 'Release group' : kind.charAt(0).toUpperCase() + kind.slice(1)
@@ -20,13 +41,14 @@ export function Watches() {
   const [kind, setKind] = useState<WatchKind>('label')
   const [mbid, setMbid] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
-  const [pendingDelete, setPendingDelete] = useState<number | null>(null)
+  const [pendingDelete, setPendingDelete] = useState<Watch | null>(null)
 
   const addMutation = useMutation({
     mutationFn: () => api.addWatch(kind, mbid.trim()),
-    onSuccess: () => {
+    onSuccess: (added) => {
       setMbid('')
       setAddError(null)
+      toast.success(`Added watch: ${added.name}`)
       void queryClient.invalidateQueries({ queryKey: ['watches'] })
     },
     onError: (e: Error) => setAddError(e.message),
@@ -38,89 +60,114 @@ export function Watches() {
       setPendingDelete(null)
       void queryClient.invalidateQueries({ queryKey: ['watches'] })
     },
-    onError: () => setPendingDelete(null),
+    onError: (e: Error) => {
+      setPendingDelete(null)
+      toast.error(`Could not remove watch: ${e.message}`)
+    },
   })
 
-  if (watches.isPending) return <p>Loading watches…</p>
-  if (watches.isError) return <p role="alert">{watches.error.message}</p>
-
   return (
-    <section className="mx-auto max-w-4xl">
-      <h1 className="mb-1 text-2xl font-semibold">Watches</h1>
-      <p className="mb-6" style={{ color: 'var(--text-muted)' }}>
-        Discovery sources and the wanted releases each has produced.
-      </p>
+    <section className="mx-auto max-w-5xl">
+      <PageHeader title="Watches" description="Discovery sources and the wanted releases each has produced." />
 
-      <div className="overflow-hidden rounded-lg border" style={{ borderColor: 'var(--border)' }}>
-        <table className="w-full text-left text-sm">
-          <thead style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)' }}>
-            <tr>
-              <th className="px-4 py-3 font-medium">Watch</th>
-              <th className="px-4 py-3 font-medium">Kind</th>
-              <th className="px-4 py-3 text-right font-medium">Wanted</th>
-              <th className="px-4 py-3 font-medium">Last run</th>
-              <th className="px-4 py-3 font-medium"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {watches.data.map((watch) => (
-              <tr key={watch.id} className="border-t" style={{ borderColor: 'var(--border)' }}>
-                <td className="px-4 py-3 font-medium">
-                  {watch.name}
-                  {!watch.enabled && (
-                    <span className="ml-2 text-xs" style={{ color: 'var(--text-muted)' }}>
-                      Paused
-                    </span>
-                  )}
-                </td>
-                <td className="px-4 py-3 capitalize" style={{ color: 'var(--text-muted)' }}>
-                  {watch.kind.replace('_', ' ')}
-                </td>
-                <td className="px-4 py-3 text-right tabular-nums">{watch.wanted_count}</td>
-                <td className="px-4 py-3" style={{ color: 'var(--text-muted)' }}>
-                  {displayLastRun(watch.last_run_at)}
-                </td>
-                <td className="px-4 py-3 text-right">
-                  {pendingDelete === watch.id ? (
-                    <span className="inline-flex gap-2">
-                      <button
-                        className="text-xs"
-                        style={{ color: 'var(--text-muted)' }}
-                        onClick={() => setPendingDelete(null)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        className="text-xs text-red-500"
-                        disabled={deleteMutation.isPending}
-                        onClick={() => deleteMutation.mutate(watch.id)}
-                      >
-                        Confirm
-                      </button>
-                    </span>
-                  ) : (
-                    <button
-                      className="text-xs"
-                      style={{ color: 'var(--text-muted)' }}
-                      disabled={deleteMutation.isPending}
-                      onClick={() => setPendingDelete(watch.id)}
+      <TableFrame>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Watch</TableHead>
+              <TableHead className="w-36">Kind</TableHead>
+              <TableHead className="w-24 text-right">Wanted</TableHead>
+              <TableHead className="w-48">Last run</TableHead>
+              <TableHead className="w-24">
+                <span className="sr-only">Actions</span>
+              </TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {watches.isPending && <SkeletonRows columns={COLUMNS} rows={4} />}
+            {watches.isError && (
+              <MessageRow columns={COLUMNS}>
+                <span role="alert" className="text-destructive">
+                  {watches.error.message}
+                </span>
+              </MessageRow>
+            )}
+            {watches.data?.length === 0 && (
+              <MessageRow columns={COLUMNS}>No watches yet. Add a label, series or artist below.</MessageRow>
+            )}
+            {watches.data?.map((watch) => (
+              <TableRow key={watch.id}>
+                <TableCell className="font-medium">
+                  {watch.kind === 'artist' ? (
+                    <Link
+                      to="/artist/$mbid"
+                      params={{ mbid: watch.mbid }}
+                      className="hover:text-primary hover:underline underline-offset-4"
                     >
-                      Remove
-                    </button>
+                      {watch.name}
+                    </Link>
+                  ) : watch.kind === 'release_group' ? (
+                    <Link
+                      to="/album/$rgMbid"
+                      params={{ rgMbid: watch.mbid }}
+                      className="hover:text-primary hover:underline underline-offset-4"
+                    >
+                      {watch.name}
+                    </Link>
+                  ) : (
+                    watch.name
                   )}
-                </td>
-              </tr>
+                  {!watch.enabled && (
+                    <Badge variant="outline" className="ml-2 text-state-paused">
+                      Paused
+                    </Badge>
+                  )}
+                </TableCell>
+                <TableCell className="text-muted-foreground">{kindLabel(watch.kind)}</TableCell>
+                <TableCell className="text-right">{watch.wanted_count}</TableCell>
+                <TableCell className="text-muted-foreground">{displayLastRun(watch.last_run_at)}</TableCell>
+                <TableCell className="text-right">
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className="text-muted-foreground hover:text-destructive"
+                    disabled={deleteMutation.isPending}
+                    onClick={() => setPendingDelete(watch)}
+                  >
+                    Remove
+                  </Button>
+                </TableCell>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
-        {watches.data.length === 0 && (
-          <p className="p-4" style={{ color: 'var(--text-muted)' }}>
-            No watches yet.
-          </p>
-        )}
-      </div>
+          </TableBody>
+        </Table>
+      </TableFrame>
 
-      <h2 className="mt-8 mb-3 text-lg font-semibold">Add watch</h2>
+      <Dialog open={pendingDelete != null} onOpenChange={(open) => !open && setPendingDelete(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Remove {pendingDelete?.name}?</DialogTitle>
+            <DialogDescription>
+              coda stops checking this {pendingDelete ? kindLabel(pendingDelete.kind).toLowerCase() : 'watch'} for
+              new releases.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={deleteMutation.isPending}
+              onClick={() => pendingDelete && deleteMutation.mutate(pendingDelete.id)}
+            >
+              {deleteMutation.isPending ? 'Removing…' : 'Remove watch'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <h2 className="mt-10 mb-3 font-heading text-lg font-semibold">Add watch</h2>
       <form
         className="flex flex-col gap-3"
         onSubmit={(e) => {
@@ -128,47 +175,44 @@ export function Watches() {
           addMutation.mutate()
         }}
       >
-        <div className="flex gap-3">
-          <select
-            className="rounded border px-3 py-2 text-sm"
-            style={{ borderColor: 'var(--border)', background: 'var(--bg-subtle)' }}
-            value={kind}
-            onChange={(e) => setKind(e.target.value as WatchKind)}
-            disabled={addMutation.isPending}
-          >
-            {KINDS.map((k) => (
-              <option key={k} value={k}>
-                {kindLabel(k)}
-              </option>
-            ))}
-          </select>
-          <input
-            type="text"
-            className="flex-1 rounded border px-3 py-2 text-sm"
-            style={{ borderColor: 'var(--border)', background: 'var(--bg-subtle)' }}
-            placeholder="MusicBrainz ID (e.g. 2dca1fe0-c07b-4a83-b571-4a7c88803a13)"
-            value={mbid}
-            onChange={(e) => setMbid(e.target.value)}
-            disabled={addMutation.isPending}
-          />
-          <button
-            type="submit"
-            className="rounded border px-4 py-2 text-sm font-medium"
-            style={{ borderColor: 'var(--border)' }}
-            disabled={addMutation.isPending || !mbid.trim()}
-          >
-            {addMutation.isPending ? 'Adding…' : 'Add'}
-          </button>
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="flex flex-col gap-2">
+            <Label htmlFor="watch-kind">Kind</Label>
+            <Select value={kind} onValueChange={(v) => setKind(v as WatchKind)} disabled={addMutation.isPending}>
+              <SelectTrigger id="watch-kind" className="w-40">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {KINDS.map((k) => (
+                  <SelectItem key={k} value={k}>
+                    {kindLabel(k)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="flex min-w-64 flex-1 flex-col gap-2">
+            <Label htmlFor="watch-mbid">MusicBrainz ID</Label>
+            <Input
+              id="watch-mbid"
+              placeholder="2dca1fe0-c07b-4a83-b571-4a7c88803a13"
+              value={mbid}
+              onChange={(e) => setMbid(e.target.value)}
+              aria-invalid={addError != null}
+              disabled={addMutation.isPending}
+            />
+          </div>
+          <Button type="submit" disabled={addMutation.isPending || !mbid.trim()}>
+            {addMutation.isPending ? 'Adding…' : 'Add watch'}
+          </Button>
         </div>
         {addError != null && (
-          <p role="alert" className="text-sm text-red-500">
+          <p role="alert" className="text-sm text-destructive">
             {addError}
           </p>
         )}
         {addMutation.isSuccess && (
-          <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-            Added: {addMutation.data.name}
-          </p>
+          <p className="text-sm text-muted-foreground">Added: {addMutation.data.name}</p>
         )}
       </form>
     </section>

@@ -282,6 +282,29 @@ SQL
   mark_done index
 fi
 
+# --------------------------------------------------------------- 5b. late indexes
+# Indexes added after the `index` stage first shipped. They live outside it
+# because a replica imported earlier has index.done and would never get them;
+# this block has no marker and runs every time, and IF NOT EXISTS makes a
+# re-run a catalogue lookup. Add future indexes here, not to `index`.
+log "ensuring late indexes"
+psql_ <<SQL
+SET search_path = $SCHEMA, public;
+-- release -> its labels and catalogue numbers (album page). Without it each
+-- release seq-scans 5M release_label rows: 7.1 s for a 16-release group.
+CREATE INDEX IF NOT EXISTS ix_release_label_release ON release_label (release);
+-- credit -> credited artists. The dump gives artist_credit_name no primary
+-- key, so without this every credit lookup seq-scans 7.3M rows (2.2 s cold).
+CREATE INDEX IF NOT EXISTS ix_acn_artist_credit ON artist_credit_name (artist_credit, position);
+-- Artist search's exact and prefix branches. Through the trigram index an
+-- exact "the" rechecked 135k rows (300 ms warm, 4.6 s cold); this is 0.03 ms.
+-- text_pattern_ops so LIKE 'prefix%' can use it as well as equality.
+CREATE INDEX IF NOT EXISTS ix_artist_lower_name ON artist (lower(name) text_pattern_ops);
+SQL
+# The planner needs statistics on the lower(name) expression to choose that
+# index; ANALYZE of one table takes about a second.
+psql_ -c "SET search_path = $SCHEMA, public; ANALYZE artist;" >/dev/null
+
 # --------------------------------------------------------------- 6. search
 # 'simple', never 'english': stemming actively harms a multilingual catalogue.
 # pg_trgm is what makes CJK findable -- tsvector 'simple' tokenises CJK as one

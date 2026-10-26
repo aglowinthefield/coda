@@ -15,10 +15,18 @@
 
 use std::path::Path;
 
+mod album;
+
+pub use album::BeetsAlbum;
+
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{Row, SqlitePool};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
+
+mod artists;
+
+pub use artists::{LibraryArtist, LibraryArtistPage, OwnedIds};
 
 const BUSY_TIMEOUT_MS: u32 = 3_000;
 const BUSY_RETRIES: usize = 2;

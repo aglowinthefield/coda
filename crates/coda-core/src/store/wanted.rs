@@ -53,7 +53,8 @@ impl WantedState {
     ///
     /// Design notes (one line per edge, grouped by from-state):
     /// - Paused is reachable from any active state (wanted/searching/candidates/
-    ///   grabbing); it always unpauses back to `wanted` because the previous
+    ///   grabbing) and from `unavailable`, which the search sweep re-searches,
+    ///   so it must be unmonitorable too; it always unpauses back to `wanted` because the previous
     ///   state is not stored.
     /// - `owned` is reachable from `wanted` (pre-search ownership check) and
     ///   from `handed_off` (betanin confirmed import).
@@ -88,7 +89,8 @@ impl WantedState {
             // ── from owned ───────────────────────────────────────────────────
             | (Self::Owned, Self::Wanted)          // user resets to re-acquire
             // ── from unavailable ─────────────────────────────────────────────
-            | (Self::Unavailable, Self::Wanted)    // user resets
+            | (Self::Unavailable, Self::Wanted)    // user resets / search sweep retries
+            | (Self::Unavailable, Self::Paused)    // user unmonitors
             // ── from paused ──────────────────────────────────────────────────
             | (Self::Paused, Self::Wanted) // user unpauses
         )
@@ -124,6 +126,24 @@ pub struct WantedItem {
     pub state: String,
     pub priority: i64,
     pub added_at: String,
+}
+
+/// A wanted row with every column the album page shows, including the name
+/// of the watch that added it.
+#[derive(Debug, Clone)]
+pub struct WantedRecord {
+    pub id: i64,
+    pub rg_mbid: String,
+    pub source: String,
+    pub state: String,
+    /// Null once the watch is deleted, and for manual/API/seed items.
+    pub source_watch_id: Option<i64>,
+    /// coda's own display copy from `watch.name`.
+    pub watch_name: Option<String>,
+    pub added_at: String,
+    pub state_changed_at: String,
+    pub last_searched_at: Option<String>,
+    pub search_attempts: i64,
 }
 
 /// One row from `wanted_state_history`. `from_state` is None only for the
@@ -235,6 +255,34 @@ impl Store {
         }))
     }
 
+    /// The wanted row for a release group, if coda tracks it. Served by the
+    /// UNIQUE index on `rg_mbid`.
+    pub async fn wanted_by_rg_mbid(&self, rg_mbid: &str) -> Result<Option<WantedRecord>, Error> {
+        let row = sqlx::query(
+            "SELECT w.id, w.rg_mbid, w.source, w.state, w.source_watch_id,
+                    wt.name AS watch_name, w.added_at, w.state_changed_at,
+                    w.last_searched_at, w.search_attempts
+             FROM wanted w
+             LEFT JOIN watch wt ON wt.id = w.source_watch_id
+             WHERE w.rg_mbid = ?1",
+        )
+        .bind(rg_mbid)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| WantedRecord {
+            id: r.get("id"),
+            rg_mbid: r.get("rg_mbid"),
+            source: r.get("source"),
+            state: r.get("state"),
+            source_watch_id: r.get("source_watch_id"),
+            watch_name: r.get("watch_name"),
+            added_at: r.get("added_at"),
+            state_changed_at: r.get("state_changed_at"),
+            last_searched_at: r.get("last_searched_at"),
+            search_attempts: r.get("search_attempts"),
+        }))
+    }
+
     /// Stamp a search start: `last_searched_at` and `search_attempts` feed the
     /// background scheduler's backoff, so they move whenever a search runs.
     pub async fn mark_searched(&self, id: i64) -> Result<(), Error> {
@@ -329,6 +377,67 @@ impl Store {
         Ok(())
     }
 
+    /// Move a wanted item from `from` to `to` only if it is still in `from`.
+    ///
+    /// Returns `Ok(false)`, writing nothing, when the row has moved on: the
+    /// caller decided on a state that no longer holds. Every write that
+    /// decides from an earlier read goes through here, because a plain
+    /// `set_wanted_state` after a read lets a job overwrite a pause that
+    /// landed in between (paused -> wanted is a legal edge, so the
+    /// transition table alone does not catch it).
+    pub async fn set_wanted_state_if(
+        &self,
+        id: i64,
+        from: WantedState,
+        to: WantedState,
+        reason: &str,
+        actor: &str,
+    ) -> Result<bool, Error> {
+        if !WantedState::is_valid_transition(from, to) {
+            return Err(Error::IllegalTransition { from, to });
+        }
+        let now = self.now_iso();
+        let mut tx = self.pool.begin().await?;
+        // The WHERE on state is the compare; SQLite serialises writers, so
+        // nothing can change the row between it and the history insert.
+        let res = sqlx::query(
+            "UPDATE wanted SET state = ?3, state_changed_at = ?4
+             WHERE id = ?1 AND state = ?2",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        if res.rows_affected() == 0 {
+            let exists: Option<i64> = sqlx::query_scalar("SELECT id FROM wanted WHERE id = ?1")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+            tx.rollback().await?;
+            return match exists {
+                Some(_) => Ok(false),
+                None => Err(Error::WantedNotFound(id)),
+            };
+        }
+        sqlx::query(
+            "INSERT INTO wanted_state_history
+                 (wanted_id, from_state, to_state, reason, actor, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .bind(reason)
+        .bind(actor)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
     /// Full state history for one wanted item, newest first.
     pub async fn wanted_state_history(
         &self,
@@ -354,6 +463,42 @@ impl Store {
                 reason: r.get("reason"),
                 actor: r.get("actor"),
                 at: r.get("at"),
+            })
+            .collect())
+    }
+}
+
+impl Store {
+    /// Wanted items for these release groups, keyed by `rg_mbid`, in one
+    /// query. For the artist page, which marks each group wanted or not.
+    pub async fn wanted_by_rg_mbids(
+        &self,
+        rg_mbids: &[String],
+    ) -> Result<std::collections::HashMap<String, WantedItem>, Error> {
+        if rg_mbids.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = serde_json::to_string(rg_mbids).expect("strings serialise");
+        let rows = sqlx::query(
+            "SELECT id, rg_mbid, source, state, priority, added_at
+             FROM wanted WHERE rg_mbid IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let w = WantedItem {
+                    id: r.get("id"),
+                    rg_mbid: r.get("rg_mbid"),
+                    source: r.get("source"),
+                    state: r.get("state"),
+                    priority: r.get("priority"),
+                    added_at: r.get("added_at"),
+                };
+                (w.rg_mbid.clone(), w)
             })
             .collect())
     }
@@ -397,6 +542,41 @@ mod tests {
         );
 
         assert!(s.list_wanted("wanted", 10).await.unwrap().is_empty());
+    }
+
+    /// A paused item stays paused when its watch rediscovers it: unmonitoring
+    /// is the user's decision, and discovery only ever inserts.
+    #[tokio::test]
+    async fn rediscovery_does_not_unpause() {
+        let s = test_store().await;
+        let watch = s
+            .upsert_watch(crate::WatchKind::Label, "label-1", "Warp", "{}")
+            .await
+            .unwrap();
+        assert!(
+            s.add_wanted("rg-p", WantedSource::Watch, Some(watch))
+                .await
+                .unwrap()
+        );
+        let w = s.wanted_by_rg_mbid("rg-p").await.unwrap().unwrap();
+        assert_eq!(w.source_watch_id, Some(watch));
+        assert_eq!(w.watch_name.as_deref(), Some("Warp"));
+        assert_eq!(w.search_attempts, 0);
+        assert!(w.last_searched_at.is_none());
+        s.set_wanted_state(w.id, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+
+        assert!(
+            !s.add_wanted("rg-p", WantedSource::Watch, Some(watch))
+                .await
+                .unwrap()
+        );
+        let after = s.wanted_by_rg_mbid("rg-p").await.unwrap().unwrap();
+        assert_eq!(after.id, w.id);
+        assert_eq!(after.state, "paused");
+        assert_eq!(s.wanted_state_history(w.id).await.unwrap().len(), 2);
+        assert!(s.wanted_by_rg_mbid("rg-none").await.unwrap().is_none());
     }
 
     #[tokio::test]
@@ -545,6 +725,27 @@ mod tests {
         }
     }
 
+    /// The search job re-searches unavailable items, so a user must be able
+    /// to stop that by unmonitoring them.
+    #[tokio::test]
+    async fn unavailable_can_be_unmonitored() {
+        let s = test_store().await;
+        s.add_wanted("rg-u", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let id = s.wanted_by_rg_mbid("rg-u").await.unwrap().unwrap().id;
+        s.set_wanted_state(id, WantedState::Unavailable, "no results", "search")
+            .await
+            .unwrap();
+        s.set_wanted_state(id, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.wanted_by_rg_mbid("rg-u").await.unwrap().unwrap().state,
+            "paused"
+        );
+    }
+
     /// wanted → grabbing is not a valid direct transition; it must go through
     /// searching → candidates → grabbing.
     #[tokio::test]
@@ -553,5 +754,93 @@ mod tests {
             WantedState::Wanted,
             WantedState::Grabbing
         ));
+    }
+
+    /// The compare-and-set writes only when the row is still in `from`, and
+    /// records history only for the write that happened.
+    #[tokio::test]
+    async fn set_if_writes_only_from_the_expected_state() {
+        let s = test_store().await;
+        s.add_wanted("rg-cas", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let id = s.wanted_by_rg_mbid("rg-cas").await.unwrap().unwrap().id;
+        // A pause lands after a job read `wanted`.
+        s.set_wanted_state(id, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+        let wrote = s
+            .set_wanted_state_if(
+                id,
+                WantedState::Wanted,
+                WantedState::Searching,
+                "go",
+                "search",
+            )
+            .await
+            .unwrap();
+        assert!(!wrote);
+        let w = s.wanted_by_rg_mbid("rg-cas").await.unwrap().unwrap();
+        assert_eq!(w.state, "paused");
+        let to: Vec<_> = s
+            .wanted_state_history(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| h.to_state)
+            .collect();
+        assert_eq!(to, ["paused", "wanted"]);
+
+        assert!(
+            s.set_wanted_state_if(
+                id,
+                WantedState::Paused,
+                WantedState::Wanted,
+                "monitored",
+                "user"
+            )
+            .await
+            .unwrap()
+        );
+        let h = &s.wanted_state_history(id).await.unwrap()[0];
+        assert_eq!(
+            (
+                h.from_state.as_deref(),
+                h.to_state.as_str(),
+                h.reason.as_str(),
+                h.actor.as_str()
+            ),
+            (Some("paused"), "wanted", "monitored", "user")
+        );
+
+        assert!(matches!(
+            s.set_wanted_state_if(id, WantedState::Wanted, WantedState::HandedOff, "x", "x")
+                .await,
+            Err(Error::IllegalTransition { .. })
+        ));
+        assert!(matches!(
+            s.set_wanted_state_if(9999, WantedState::Wanted, WantedState::Paused, "x", "x")
+                .await,
+            Err(Error::WantedNotFound(9999))
+        ));
+    }
+
+    #[tokio::test]
+    async fn wanted_by_rg_mbids_returns_only_tracked_groups() {
+        let s = test_store().await;
+        s.add_wanted("rg-a", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        s.add_wanted("rg-b", WantedSource::Watch, None)
+            .await
+            .unwrap();
+
+        let got = s
+            .wanted_by_rg_mbids(&["rg-a".into(), "rg-missing".into()])
+            .await
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got["rg-a"].state, "wanted");
+        assert_eq!(got["rg-a"].source, "manual");
     }
 }

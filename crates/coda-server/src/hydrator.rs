@@ -7,6 +7,11 @@
 //! or `BeetsLibrary`, so a handler that calls `hydrate_page` per row cannot
 //! compile without re-implementing what is already here.
 
+mod artist;
+
+#[cfg(test)]
+pub(crate) use artist::live_state;
+
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -129,20 +134,6 @@ impl MbHydrator {
         self.mb.snapshot_info().await
     }
 
-    /// Decision-time ownership check with optional release-level fallback.
-    ///
-    /// Used at mutation points (discovery, pre-search, pre-enqueue) rather than
-    /// list views. `release_mbids` are the MB release ids belonging to the
-    /// group, used when the release-group id is absent from beets. Pass an
-    /// empty slice to skip that fallback.
-    pub async fn owns(
-        &self,
-        rg_mbid: &str,
-        release_mbids: &[String],
-    ) -> Result<Option<OwnedBy>, coda_beets::Error> {
-        self.beets.owns_release_group(rg_mbid, release_mbids).await
-    }
-
     /// Decision-time ownership with the release-level fallback, which costs
     /// an MB query only when the release-group id is absent from beets.
     pub async fn owned_at_decision(&self, rg: Uuid) -> anyhow::Result<Option<OwnedBy>> {
@@ -154,10 +145,46 @@ impl MbHydrator {
         Ok(self.beets.owns_release_group(&rg_str, &releases).await?)
     }
 
+    /// The same replica with a beets library that fails every query, for
+    /// tests of how routes behave when beets is unreachable.
+    #[cfg(test)]
+    pub(crate) async fn with_beets_down(&self) -> Self {
+        Self {
+            mb: self.mb.clone(),
+            beets: BeetsLibrary::for_testing().await,
+        }
+    }
+
     /// Everything the scorer and search ladder need about one release group,
     /// or `None` when the replica does not have it.
     pub async fn match_subject(&self, rg: Uuid) -> Result<Option<MatchSubject>, coda_mb::Error> {
         self.mb.match_subject(rg).await
+    }
+
+    /// Album-page header and release list (two MB queries), or `None` when
+    /// the replica does not have the group.
+    pub async fn album(&self, rg: Uuid) -> Result<Option<coda_mb::Album>, coda_mb::Error> {
+        self.mb.album(rg).await
+    }
+
+    /// Tracklist of one release (one MB query).
+    pub async fn release_tracks(
+        &self,
+        release: Uuid,
+    ) -> Result<Vec<coda_mb::AlbumTrack>, coda_mb::Error> {
+        self.mb.release_tracks(release).await
+    }
+
+    /// beets albums holding a group, matched by group id or any of its
+    /// release ids (one beets query).
+    pub async fn beets_albums(
+        &self,
+        rg_mbid: &str,
+        release_mbids: &[String],
+    ) -> Result<Vec<coda_beets::BeetsAlbum>, coda_beets::Error> {
+        self.beets
+            .albums_for_release_group(rg_mbid, release_mbids)
+            .await
     }
 }
 

@@ -87,19 +87,30 @@ impl SlskdClient {
         }
     }
 
-    /// `GET /api/v0/server`: whether slskd is connected and logged in.
+    /// Whether slskd is connected and logged in, read from the `server` field
+    /// of `GET /api/v0/application`.
+    ///
+    /// Not `GET /api/v0/server`: since slskd 0.26.2 that endpoint returns 403
+    /// to an API key without the administrator role, and coda's key is
+    /// deliberately not an administrator.
     pub async fn server_state(&self) -> Result<ServerState> {
-        self.client
-            .get(format!("{}/api/v0/server", self.base_url))
+        #[derive(serde::Deserialize)]
+        struct Application {
+            server: ServerState,
+        }
+        let app: Application = self
+            .client
+            .get(format!("{}/api/v0/application", self.base_url))
             .header("X-API-Key", &self.api_key)
             .send()
             .await
-            .context("GET /api/v0/server")?
+            .context("GET /api/v0/application")?
             .error_for_status()
-            .context("GET /api/v0/server (status)")?
+            .context("GET /api/v0/application (status)")?
             .json()
             .await
-            .context("GET /api/v0/server (parse)")
+            .context("GET /api/v0/application (parse)")?;
+        Ok(app.server)
     }
 
     /// Start a search once.  Returns the search id, which is `req.id`.

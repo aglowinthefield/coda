@@ -1,17 +1,15 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { api, type WantedState } from '../api'
+import { Link } from '@tanstack/react-router'
+import { api, type WantedState } from '@/api'
+import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
+import { PageHeader } from '@/components/page-header'
+import { StatusBadge, StatusDot } from '@/components/status-badge'
+import { WANTED_STATE_LABEL, WANTED_STATES } from '@/lib/wanted-state'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-const states: WantedState[] = [
-  'wanted',
-  'searching',
-  'candidates',
-  'grabbing',
-  'handed_off',
-  'owned',
-  'unavailable',
-  'paused',
-]
+const COLUMNS = 6
 
 export function Wanted() {
   const [state, setState] = useState<WantedState>('wanted')
@@ -21,52 +19,72 @@ export function Wanted() {
   })
 
   return (
-    <section className="mx-auto max-w-5xl">
-      <h1 className="mb-1 text-2xl font-semibold">Wanted</h1>
-      <p className="mb-6" style={{ color: 'var(--text-muted)' }}>
-        Release-group metadata is hydrated from MusicBrainz when this list is read.
-      </p>
-      <label className="mb-4 flex items-center gap-2 text-sm">
-        State
-        <select
-          value={state}
-          onChange={(event) => setState(event.target.value as WantedState)}
-          className="rounded border px-2 py-1"
-          style={{ borderColor: 'var(--border)', background: 'var(--bg)', color: 'var(--text)' }}
-        >
-          {states.map((option) => <option key={option} value={option}>{option.replace('_', ' ')}</option>)}
-        </select>
-      </label>
-      {wanted.isPending && <p>Loading wanted releases…</p>}
-      {wanted.isError && <p role="alert">{wanted.error.message}</p>}
-      {wanted.data && (
-        <div className="overflow-hidden rounded-lg border" style={{ borderColor: 'var(--border)' }}>
-          <table className="w-full text-left text-sm">
-            <thead style={{ background: 'var(--bg-subtle)', color: 'var(--text-muted)' }}>
-              <tr>
-                <th className="px-4 py-3 font-medium">Release group</th>
-                <th className="px-4 py-3 font-medium">Type</th>
-                <th className="px-4 py-3 font-medium">Added</th>
-                <th className="px-4 py-3 font-medium">Source</th>
-              </tr>
-            </thead>
-            <tbody>
-              {wanted.data.map((item) => (
-                <tr key={item.id} className="border-t" style={{ borderColor: 'var(--border)' }}>
-                  <td className="px-4 py-3">
-                    <div className="font-medium">{item.title ?? item.rg_mbid}</div>
-                    {item.artist && <div style={{ color: 'var(--text-muted)' }}>{item.artist}{item.first_year ? ` · ${item.first_year}` : ''}</div>}
-                  </td>
-                  <td className="px-4 py-3" style={{ color: 'var(--text-muted)' }}>{item.primary_type ?? 'Unknown'}</td>
-                  <td className="px-4 py-3" style={{ color: 'var(--text-muted)' }}>{new Date(item.added_at).toLocaleDateString()}</td>
-                  <td className="px-4 py-3 capitalize" style={{ color: 'var(--text-muted)' }}>{item.source}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {wanted.data.length === 0 && <p className="p-4" style={{ color: 'var(--text-muted)' }}>No releases in this state.</p>}
+    <section className="mx-auto max-w-6xl">
+      <PageHeader
+        title="Wanted"
+        description="Release groups coda is tracking, by state. Titles and artists come from MusicBrainz each time this list loads."
+      />
+      <Tabs value={state} onValueChange={(v) => setState(v as WantedState)} className="mb-4">
+        <div className="overflow-x-auto">
+          <TabsList aria-label="State">
+            {WANTED_STATES.map((option) => (
+              <TabsTrigger key={option} value={option} className="px-2.5">
+                <StatusDot state={option} />
+                {WANTED_STATE_LABEL[option]}
+              </TabsTrigger>
+            ))}
+          </TabsList>
         </div>
-      )}
+      </Tabs>
+      <TableFrame>
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead>Release group</TableHead>
+              <TableHead className="w-20 text-right">Year</TableHead>
+              <TableHead className="w-28">Type</TableHead>
+              <TableHead className="w-32">State</TableHead>
+              <TableHead className="w-28">Added</TableHead>
+              <TableHead className="w-24">Source</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {wanted.isPending && <SkeletonRows columns={COLUMNS} />}
+            {wanted.isError && (
+              <MessageRow columns={COLUMNS}>
+                <span role="alert" className="text-destructive">
+                  {wanted.error.message}
+                </span>
+              </MessageRow>
+            )}
+            {wanted.data?.length === 0 && (
+              <MessageRow columns={COLUMNS}>No releases in this state.</MessageRow>
+            )}
+            {wanted.data?.map((item) => (
+              <TableRow key={item.id}>
+                <TableCell className="max-w-0 whitespace-normal">
+                  <Link
+                    to="/album/$rgMbid"
+                    params={{ rgMbid: item.rg_mbid }}
+                    className="block truncate font-medium hover:text-primary hover:underline underline-offset-4"
+                    title={item.title ?? item.rg_mbid}
+                  >
+                    {item.title ?? item.rg_mbid}
+                  </Link>
+                  {item.artist && <div className="truncate text-muted-foreground">{item.artist}</div>}
+                </TableCell>
+                <TableCell className="text-right text-muted-foreground">{item.first_year ?? ''}</TableCell>
+                <TableCell className="text-muted-foreground">{item.primary_type ?? 'Unknown'}</TableCell>
+                <TableCell>
+                  <StatusBadge state={item.state} />
+                </TableCell>
+                <TableCell className="text-muted-foreground">{new Date(item.added_at).toLocaleDateString()}</TableCell>
+                <TableCell className="text-muted-foreground capitalize">{item.source}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </TableFrame>
     </section>
   )
 }
