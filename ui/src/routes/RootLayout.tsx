@@ -71,7 +71,7 @@ function StatusBar() {
           <TooltipTrigger asChild>
             <Badge variant="destructive">Kill switch on</Badge>
           </TooltipTrigger>
-          <TooltipContent>Acquisition is paused. Use POST /api/acquisition/pause to resume.</TooltipContent>
+          <TooltipContent>Acquisition is paused. Use DELETE /api/acquisition/pause to resume.</TooltipContent>
         </Tooltip>
       )}
     </div>
