@@ -891,6 +891,11 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let (s, id, mock) = fixture(mock, found()).await;
+        // The verdict assertion below needs a reachable floor.
+        s.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
         s.run(1, id, Priority::Interactive).await.unwrap();
 
         let listed: Vec<String> = mock

@@ -232,6 +232,7 @@ async fn capture_golden_live() {
         store: store.clone(),
         slskd: SlskdClient::new(proxy, env("CODA_SLSKD_API_KEY")),
         catalog: LiveCatalog { mb: mb.clone() },
+        grabber: None,
     };
     eprintln!("golden capture: db {} spent {spent}/{budget}", db.display());
 
@@ -431,6 +432,13 @@ async fn replay_searcher(
         .set_setting(coda_core::governor::SEARCH_BURST_KEY, "100")
         .await
         .unwrap();
+    // The ranking puts auto_grab ahead of below_floor, so precision@1 depends
+    // on the floor. 47/50 was measured at the scorer's 0.80; the production
+    // default (unreachable, manual grabs only) would rank on score alone.
+    store
+        .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+        .await
+        .unwrap();
     store
         .add_wanted(rg, WantedSource::Manual, None)
         .await
@@ -443,6 +451,7 @@ async fn replay_searcher(
         store,
         slskd: SlskdClient::new(url, "replay"),
         catalog,
+        grabber: None,
     };
     (searcher, id)
 }
