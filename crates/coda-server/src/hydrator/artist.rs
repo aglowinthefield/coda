@@ -12,13 +12,22 @@ use super::MbHydrator;
 /// An artist page's MusicBrainz data plus what beets holds of it.
 pub struct ArtistPage {
     pub artist: ArtistInfo,
+    /// The oldest [`ARTIST_PAGE_CAP`] groups at most.
     pub release_groups: Vec<ArtistReleaseGroup>,
+    /// Every group the artist leads, before the cap.
+    pub total_release_groups: i64,
     /// Release-group ids beets owns, by group or by one of its releases.
     pub owned: HashSet<Uuid>,
     /// False when beets could not be read: `owned` is then empty because
     /// nothing is known, not because nothing is held.
     pub library_available: bool,
 }
+
+/// The most release groups an artist page lists. Normal artists lead
+/// tens to a few hundred; past this are the giants (Various Artists, Bach,
+/// Mozart), whose full list nobody scrolls and whose release ids would make
+/// one huge beets query.
+pub const ARTIST_PAGE_CAP: i64 = 2000;
 
 /// Artist search hits with each artist's beets album count.
 pub struct ArtistHits {
@@ -60,8 +69,8 @@ impl MbHydrator {
         })
     }
 
-    /// The artist header and every release group the artist leads, with
-    /// ownership. `None` when the artist is not in the replica.
+    /// The artist header and the release groups the artist leads (oldest
+    /// [`ARTIST_PAGE_CAP`]), with ownership. `None` when the artist is not in the replica.
     ///
     /// Two MB queries (header, groups) and one beets query covering both the
     /// release-group ids and every release id, so the release-level fallback
@@ -70,7 +79,13 @@ impl MbHydrator {
         let Some(artist) = self.mb.artist_info(mbid).await? else {
             return Ok(None);
         };
-        let release_groups = self.mb.artist_all_release_groups(mbid).await?;
+        let coda_mb::ArtistReleaseGroups {
+            groups: release_groups,
+            total: total_release_groups,
+        } = self
+            .mb
+            .artist_all_release_groups(mbid, ARTIST_PAGE_CAP)
+            .await?;
 
         let rg_ids: Vec<String> = release_groups.iter().map(|g| g.mbid.to_string()).collect();
         let release_ids: Vec<String> = release_groups
@@ -98,6 +113,7 @@ impl MbHydrator {
         Ok(Some(ArtistPage {
             artist,
             release_groups,
+            total_release_groups,
             owned,
             library_available,
         }))

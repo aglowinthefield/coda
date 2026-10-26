@@ -97,10 +97,12 @@ async fn artist_info_reads_the_header_and_misses_cleanly() {
 #[tokio::test]
 async fn all_release_groups_are_unfiltered_with_years_and_releases() {
     let mb = replica!();
-    let groups = mb
-        .artist_all_release_groups(id(BOARDS_OF_CANADA))
+    let page = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA), 2000)
         .await
         .unwrap();
+    assert_eq!(page.total, page.groups.len() as i64);
+    let groups = page.groups;
     let find = |m: &str| {
         groups
             .iter()
@@ -124,4 +126,24 @@ async fn all_release_groups_are_unfiltered_with_years_and_releases() {
         groups.iter().any(|g| !TypeFilter::default().accepts(g)),
         "expected compilations/singles/live groups the default filter rejects"
     );
+}
+
+/// The cap keeps the oldest groups, in the same order as the uncapped list,
+/// and `total` still counts every group.
+#[tokio::test]
+async fn release_groups_cap_keeps_the_oldest_and_reports_the_total() {
+    let mb = replica!();
+    let all = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA), 2000)
+        .await
+        .unwrap();
+    let cut = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA), 3)
+        .await
+        .unwrap();
+    assert_eq!(cut.total, all.total);
+    assert_eq!(cut.groups, all.groups[..3]);
+    // Oldest first: BoC's earliest groups predate Music Has the Right to
+    // Children (1998).
+    assert!(cut.groups.iter().all(|g| g.first_year.unwrap() < 1998));
 }

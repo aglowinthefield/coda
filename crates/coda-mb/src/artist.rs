@@ -114,25 +114,59 @@ impl MbReplica {
         Ok(row)
     }
 
-    /// Every release group the artist leads (position 0 in the credit, as in
-    /// discovery), with no type filtering, oldest first.
+    /// The release groups the artist leads (position 0 in the credit, as in
+    /// discovery), with no type filtering, oldest first, at most `cap` of
+    /// them, plus how many there are in all.
     ///
-    /// First years come from the same query here, unlike
-    /// `hydrate_first_years`: the lateral runs once per *group* (not per
-    /// pre-DISTINCT row, the trap described above `LABEL_SQL`), all by index.
+    /// The cap exists for the giants: Various Artists leads 294,490 groups
+    /// (334,545 releases), Bach 5,779, Mozart 5,466. Unbounded, the old shape
+    /// took 10.6 s for Various Artists and 2.2 s for a cold Bach, and shipped
+    /// every release id to beets. Ordering by year still needs every group's
+    /// first year, so the giants pay for that pass; the per-group details
+    /// (types, status, release ids) run only for the groups kept.
     ///
-    /// EXPLAIN ANALYZE against the live replica (warm): Boards of Canada 2.4 ms
-    /// (41 groups), Philip Glass 13.5 ms (330 groups), 坂本龍一 10.3 ms
-    /// (198 groups). A cold cache costs up to ~740 ms on the first visit.
+    /// EXPLAIN ANALYZE against the live replica (warm, cap 2000): Boards of
+    /// Canada 5-9 ms (41 groups), Philip Glass 32 ms (330), Bach 240-270 ms,
+    /// Mozart 270-300 ms, Various Artists 3.9 s.
     pub async fn artist_all_release_groups(
         &self,
         artist: Uuid,
-    ) -> Result<Vec<ArtistReleaseGroup>, Error> {
-        let rows: Vec<ArtistReleaseGroup> = sqlx::query_as(ARTIST_ALL_RG_SQL)
+        cap: i64,
+    ) -> Result<ArtistReleaseGroups, Error> {
+        let rows: Vec<(ArtistReleaseGroup, i64)> = sqlx::query_as::<_, RgRow>(ARTIST_ALL_RG_SQL)
             .bind(artist)
+            .bind(cap)
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows)
+            .await?
+            .into_iter()
+            .map(|r| (r.0, r.1))
+            .collect();
+        let total = rows.first().map_or(0, |(_, t)| *t);
+        Ok(ArtistReleaseGroups {
+            groups: rows.into_iter().map(|(g, _)| g).collect(),
+            total,
+        })
+    }
+}
+
+/// [`MbReplica::artist_all_release_groups`]: the kept groups and the count
+/// before the cap. `groups.len() < total` means the list was cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistReleaseGroups {
+    pub groups: Vec<ArtistReleaseGroup>,
+    pub total: i64,
+}
+
+/// A group row plus the uncapped total the window function puts on every row.
+struct RgRow(ArtistReleaseGroup, i64);
+
+impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for RgRow {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self(
+            ArtistReleaseGroup::from_row(row)?,
+            row.try_get("total")?,
+        ))
     }
 }
 
@@ -208,34 +242,48 @@ WHERE a.gid = $1
 // Position 0 only, matching ARTIST_SQL, so the page and discovery agree on
 // what "this artist's release groups" means. The primary type is a LEFT join
 // here: the page shows untyped groups even though no filter accepts them.
+//
+// `page` computes only the first year, per group by index, and cuts to $2;
+// `count(*) OVER ()` runs before the LIMIT, so `total` is the uncapped count.
+// rg.id breaks ties so the cut is deterministic. Measured alternative: a
+// hash join of every release against release_country for the years is
+// faster for Various Artists alone (2.7 s vs 2.0 s for the year pass) but
+// 3x slower for Bach, and normal artists matter more.
 const ARTIST_ALL_RG_SQL: &str = r#"
-SELECT rg.gid AS mbid, rg.name AS title, pt.name AS primary_type,
-       ARRAY(SELECT st.name FROM release_group_secondary_type_join j
-             JOIN release_group_secondary_type st ON st.id = j.secondary_type
-             WHERE j.release_group = rg.id ORDER BY st.name)::text[] AS secondary_types,
-       rel.first_year, rel.has_official_release,
-       coalesce(rel.release_mbids, '{}') AS release_mbids
-FROM artist a
-JOIN artist_credit_name acn ON acn.artist = a.id AND acn.position = 0
-JOIN release_group rg ON rg.artist_credit = acn.artist_credit
-LEFT JOIN release_group_primary_type pt ON pt.id = rg.type
-CROSS JOIN LATERAL (
-    SELECT coalesce(bool_or(rs.name = 'Official'), false) AS has_official_release,
-           min(d.y)::int AS first_year,
-           array_agg(r.gid) AS release_mbids
-    FROM release r
-    LEFT JOIN release_status rs ON rs.id = r.status
-    LEFT JOIN LATERAL (
-        SELECT min(u.y) AS y FROM (
+WITH page AS MATERIALIZED (
+    SELECT rg.id, d.first_year, count(*) OVER () AS total
+    FROM artist a
+    JOIN artist_credit_name acn ON acn.artist = a.id AND acn.position = 0
+    JOIN release_group rg ON rg.artist_credit = acn.artist_credit
+    CROSS JOIN LATERAL (
+        SELECT min(u.y)::int AS first_year FROM release r, LATERAL (
             SELECT rc.date_year AS y FROM release_country rc WHERE rc.release = r.id
             UNION ALL
             SELECT ruc.date_year FROM release_unknown_country ruc WHERE ruc.release = r.id
         ) u
-    ) d ON true
+        WHERE r.release_group = rg.id
+    ) d
+    WHERE a.gid = $1
+    ORDER BY d.first_year NULLS LAST, rg.name, rg.id
+    LIMIT $2
+)
+SELECT rg.gid AS mbid, rg.name AS title, pt.name AS primary_type,
+       ARRAY(SELECT st.name FROM release_group_secondary_type_join j
+             JOIN release_group_secondary_type st ON st.id = j.secondary_type
+             WHERE j.release_group = rg.id ORDER BY st.name)::text[] AS secondary_types,
+       page.first_year, rel.has_official_release,
+       coalesce(rel.release_mbids, '{}') AS release_mbids, page.total
+FROM page
+JOIN release_group rg ON rg.id = page.id
+LEFT JOIN release_group_primary_type pt ON pt.id = rg.type
+CROSS JOIN LATERAL (
+    SELECT coalesce(bool_or(rs.name = 'Official'), false) AS has_official_release,
+           array_agg(r.gid) AS release_mbids
+    FROM release r
+    LEFT JOIN release_status rs ON rs.id = r.status
     WHERE r.release_group = rg.id
 ) rel
-WHERE a.gid = $1
-ORDER BY rel.first_year NULLS LAST, rg.name
+ORDER BY page.first_year NULLS LAST, rg.name, rg.id
 "#;
 
 impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for ArtistInfo {

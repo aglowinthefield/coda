@@ -1094,7 +1094,7 @@
       },
       "ArtistCompleteness": {
         "type": "object",
-        "description": "Completeness for every group and for the groups passing the filter.",
+        "description": "Completeness for every listed group and for the listed groups passing\nthe filter. When the page is `truncated` these cover the listed groups\nonly: ownership of the rest is not checked.",
         "required": [
           "all",
           "filtered"
@@ -1169,6 +1169,8 @@
           "library_available",
           "filter",
           "completeness",
+          "total_release_groups",
+          "truncated",
           "release_groups"
         ],
         "properties": {
@@ -1190,7 +1192,16 @@
             "items": {
               "$ref": "#/components/schemas/ArtistReleaseGroupOut"
             },
-            "description": "Every release group the artist leads, oldest first. Unfiltered: the\nUI filters."
+            "description": "The release groups the artist leads, oldest first. Unfiltered: the\nUI filters."
+          },
+          "total_release_groups": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many release groups the artist leads in all."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when `release_groups` holds only the oldest of\n`total_release_groups` (the cap is 2000); `completeness` then covers\nthe listed groups only."
           },
           "watch": {
             "oneOf": [

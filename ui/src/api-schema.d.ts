@@ -400,7 +400,11 @@ export interface components {
             /** Format: int32 */
             track_count?: number | null;
         };
-        /** @description Completeness for every group and for the groups passing the filter. */
+        /**
+         * @description Completeness for every listed group and for the listed groups passing
+         *     the filter. When the page is `truncated` these cover the listed groups
+         *     only: ownership of the rest is not checked.
+         */
         ArtistCompleteness: {
             all: components["schemas"]["Completeness"];
             filtered: components["schemas"]["Completeness"];
@@ -431,10 +435,21 @@ export interface components {
              */
             library_available: boolean;
             /**
-             * @description Every release group the artist leads, oldest first. Unfiltered: the
+             * @description The release groups the artist leads, oldest first. Unfiltered: the
              *     UI filters.
              */
             release_groups: components["schemas"]["ArtistReleaseGroupOut"][];
+            /**
+             * Format: int64
+             * @description How many release groups the artist leads in all.
+             */
+            total_release_groups: number;
+            /**
+             * @description True when `release_groups` holds only the oldest of
+             *     `total_release_groups` (the cap is 2000); `completeness` then covers
+             *     the listed groups only.
+             */
+            truncated: boolean;
             watch?: components["schemas"]["ArtistWatchOut"] | null;
         };
         /** @description One release group by the artist. */

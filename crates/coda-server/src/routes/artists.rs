@@ -174,7 +174,9 @@ struct Completeness {
     paused: i64,
 }
 
-/// Completeness for every group and for the groups passing the filter.
+/// Completeness for every listed group and for the listed groups passing
+/// the filter. When the page is `truncated` these cover the listed groups
+/// only: ownership of the rest is not checked.
 #[derive(Serialize, utoipa::ToSchema)]
 struct ArtistCompleteness {
     all: Completeness,
@@ -201,7 +203,13 @@ struct ArtistPageOut {
     watch: Option<ArtistWatchOut>,
     filter: EffectiveFilter,
     completeness: ArtistCompleteness,
-    /// Every release group the artist leads, oldest first. Unfiltered: the
+    /// How many release groups the artist leads in all.
+    total_release_groups: i64,
+    /// True when `release_groups` holds only the oldest of
+    /// `total_release_groups` (the cap is 2000); `completeness` then covers
+    /// the listed groups only.
+    truncated: bool,
+    /// The release groups the artist leads, oldest first. Unfiltered: the
     /// UI filters.
     release_groups: Vec<ArtistReleaseGroupOut>,
 }
@@ -249,6 +257,8 @@ async fn get_artist(
         .map(|w| type_filter_from_json(&w.filters))
         .unwrap_or_default();
 
+    let total_release_groups = page.total_release_groups;
+    let truncated = (page.release_groups.len() as i64) < total_release_groups;
     let release_groups: Vec<ArtistReleaseGroupOut> = page
         .release_groups
         .into_iter()
@@ -280,6 +290,8 @@ async fn get_artist(
             enabled: w.enabled,
             filters: serde_json::from_str(&w.filters).unwrap_or(serde_json::Value::Null),
         }),
+        total_release_groups,
+        truncated,
         release_groups,
     }))
 }
@@ -366,6 +378,29 @@ mod tests {
         assert!(top["in_library"].as_i64().unwrap() >= 10, "{top}");
     }
 
+    /// Bach leads 5,779 groups in the replica: the page keeps the oldest
+    /// 2000 and says so, and completeness covers what is listed.
+    #[tokio::test]
+    async fn a_giant_artist_page_is_capped_and_flagged() {
+        const BACH: &str = "24f1766e-9635-4d58-a4d4-9413f9f98a4c";
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let (status, body) = call(state, &format!("/api/artists/{BACH}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["artist"]["name"], "Johann Sebastian Bach");
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["total_release_groups"], 5779);
+        let groups = body["release_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2000);
+        assert_eq!(body["completeness"]["all"]["total"], 2000);
+        let years: Vec<i64> = groups
+            .iter()
+            .map(|g| g["first_year"].as_i64().unwrap_or(i64::MAX))
+            .collect();
+        assert!(years.is_sorted(), "oldest first");
+    }
+
     #[tokio::test]
     async fn artist_page_marks_owned_wanted_and_filter() {
         let Some(state) = live_state().await else {
@@ -403,6 +438,11 @@ mod tests {
         assert_eq!(catalog["wanted"]["state"], "wanted");
         assert!(catalog["wanted"]["id"].as_i64().is_some());
 
+        assert_eq!(body["truncated"], false);
+        assert_eq!(
+            body["total_release_groups"].as_u64().unwrap() as usize,
+            groups.len()
+        );
         let all = &body["completeness"]["all"];
         let filtered = &body["completeness"]["filtered"];
         assert_eq!(all["total"].as_u64().unwrap() as usize, groups.len());
