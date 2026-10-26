@@ -637,4 +637,77 @@ mod tests {
         assert_eq!(out["reason"], "already tracked");
         assert_eq!(out["id"], id);
     }
+
+    /// Structures (Abercrombie, Gomez, Jackson): beets album 7265 is tagged
+    /// with a release of this group under an older group id, so only the
+    /// release-id fallback sees it as owned.
+    const STRUCTURES: &str = "517a2d09-c200-3729-9ab0-aff57a1f04fe";
+
+    /// Monitoring a group owned only by release id is refused like any owned
+    /// group: the album page shows it owned, so it must not be queued.
+    #[tokio::test]
+    async fn monitor_owned_by_release_id_only() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let (_, page) = call(
+            state.clone(),
+            "GET",
+            &format!("/api/albums/{STRUCTURES}"),
+            None,
+        )
+        .await;
+        assert_eq!(page["owned"], true, "{page}");
+        assert_eq!(page["library"][0]["beets_id"], 7265);
+
+        let (status, out) = call(
+            state.clone(),
+            "POST",
+            "/api/wanted",
+            Some(json!({"rg_mbid": STRUCTURES})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        assert_eq!(out["reason"], "already owned");
+        assert_eq!(out["added"], false);
+        assert!(
+            state
+                .store
+                .wanted_by_rg_mbid(STRUCTURES)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// With beets unreachable ownership is unknown, so nothing is queued.
+    #[tokio::test]
+    async fn monitor_with_beets_down_is_503() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let mut inner = Arc::into_inner(state).unwrap();
+        inner.hydrator = inner.hydrator.with_beets_down().await;
+        let state = Arc::new(inner);
+        let (status, out) = call(
+            state.clone(),
+            "POST",
+            "/api/wanted",
+            Some(json!({"rg_mbid": CATALOG_3})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{out}");
+        assert_eq!(
+            out["error"],
+            "cannot check whether beets already holds this album; try again when the library is reachable"
+        );
+        assert!(
+            state
+                .store
+                .wanted_by_rg_mbid(CATALOG_3)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }

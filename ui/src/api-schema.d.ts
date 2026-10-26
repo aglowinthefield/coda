@@ -1273,6 +1273,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Ownership could not be checked (beets or the replica unreachable); nothing queued */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     wanted_detail: {

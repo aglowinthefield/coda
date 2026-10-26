@@ -539,6 +539,9 @@
           },
           "404": {
             "description": "MBID not in replica"
+          },
+          "503": {
+            "description": "Ownership could not be checked (beets or the replica unreachable); nothing queued"
           }
         },
         "security": [

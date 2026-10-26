@@ -181,7 +181,8 @@ async fn list_wanted(
         (status = 201, description = "Added to wanted list", body = AddWantedOut),
         (status = 200, description = "Already tracked or already owned", body = AddWantedOut),
         (status = 401, description = "Not signed in"),
-        (status = 404, description = "MBID not in replica")
+        (status = 404, description = "MBID not in replica"),
+        (status = 503, description = "Ownership could not be checked (beets or the replica unreachable); nothing queued")
     ),
     security(("cookieAuth" = [])),
     tag = "wanted"
@@ -215,13 +216,19 @@ async fn add_wanted(
         ));
     }
 
-    // If beets is down, skip the ownership check and add the item. A false
-    // "not owned" is safer than refusing to queue music the user wants.
-    let is_owned = match state.hydrator.owns(&mbid, &[]).await {
-        Ok(result) => result.is_some(),
+    // The same check the search job makes, release-id fallback included, so
+    // an album the album and artist pages show as owned (beets tagged it
+    // with a release of this group under an older group id) is not queued.
+    // If ownership cannot be checked, refuse: queueing on a guess is how
+    // duplicates get downloaded, and the user can retry once beets is back.
+    let is_owned = match state.hydrator.owned_at_decision(body.rg_mbid).await {
+        Ok(by) => by.is_some(),
         Err(e) => {
-            tracing::warn!(error = %e, "beets library unavailable; ownership check skipped for add_wanted");
-            false
+            tracing::warn!(error = %e, "ownership check failed; not queueing");
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cannot check whether beets already holds this album; try again when the library is reachable".into(),
+            ));
         }
     };
     if is_owned {
