@@ -101,10 +101,42 @@ impl Store {
     }
 }
 
+/// Score at or above which a candidate is grabbed without a person.
+pub const AUTO_GRAB_FLOOR_KEY: &str = "acquisition.auto_grab_floor";
+/// Scores are in 0..=1, so 2.0 is unreachable: M4 starts with manual grabs
+/// only (plan §M4), and auto-grab is the user's decision to turn on by
+/// lowering this row.
+pub const AUTO_GRAB_FLOOR_DEFAULT: f64 = 2.0;
+
+impl Store {
+    /// The auto-grab floor, read on every decision.  An unparsable value is
+    /// treated as the default, which can only make coda more cautious.
+    pub async fn auto_grab_floor(&self) -> Result<f64, Error> {
+        Ok(self
+            .get_setting(AUTO_GRAB_FLOOR_KEY)
+            .await?
+            .and_then(|v| v.parse::<f64>().ok())
+            .filter(|v| v.is_finite())
+            .unwrap_or(AUTO_GRAB_FLOOR_DEFAULT))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::store::test_store;
+
+    #[tokio::test]
+    async fn auto_grab_floor_defaults_to_unreachable() {
+        let s = test_store().await;
+        assert_eq!(s.auto_grab_floor().await.unwrap(), 2.0);
+        s.set_setting(AUTO_GRAB_FLOOR_KEY, "nonsense")
+            .await
+            .unwrap();
+        assert_eq!(s.auto_grab_floor().await.unwrap(), 2.0);
+        s.set_setting(AUTO_GRAB_FLOOR_KEY, "0.85").await.unwrap();
+        assert_eq!(s.auto_grab_floor().await.unwrap(), 0.85);
+    }
 
     // ----------------------------------------------------- disk-space guard
 
