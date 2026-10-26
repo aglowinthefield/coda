@@ -349,7 +349,12 @@ fn decide_patch(
             "only a paused item can be monitored again; this one is {}",
             from.as_str()
         )),
-        (WantedState::Wanted | WantedState::Candidates, WantedState::Paused) => None,
+        // Unavailable items are re-searched by the sweep, so they must be
+        // unmonitorable like any other item the jobs act on.
+        (
+            WantedState::Wanted | WantedState::Candidates | WantedState::Unavailable,
+            WantedState::Paused,
+        ) => None,
         _ => Some(format!(
             "cannot unmonitor an item that is {}",
             from.as_str()
@@ -507,6 +512,16 @@ mod tests {
         let (status, _) = patch(state.clone(), id, "not json").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
+        // An owned item is done: nothing to unmonitor.
+        let owned = wanted(&state, "rg-o").await;
+        store
+            .set_wanted_state(owned, WantedState::Owned, "test", "test")
+            .await
+            .unwrap();
+        let (status, body) = patch(state.clone(), owned, r#"{"state":"paused"}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "cannot unmonitor an item that is owned");
+
         let (status, body) = patch(state.clone(), 999_999, r#"{"state":"paused"}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"], "no such wanted item");
@@ -579,5 +594,29 @@ mod tests {
             "the item changed from paused to wanted meanwhile; reload and retry"
         );
         assert_eq!(store.wanted_state_history(p).await.unwrap().len(), 3);
+    }
+
+    /// The sweep re-searches unavailable items; unmonitoring stops that.
+    #[tokio::test]
+    async fn unavailable_items_can_be_unmonitored() {
+        let state = test_state().await;
+        let id = wanted(&state, "rg-u").await;
+        state
+            .store
+            .set_wanted_state(id, WantedState::Unavailable, "no results", "search")
+            .await
+            .unwrap();
+        let (status, row) = patch(state.clone(), id, r#"{"state":"paused"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert_eq!(row["state"], "paused");
+        let h = &state.store.wanted_state_history(id).await.unwrap()[0];
+        assert_eq!(
+            (
+                h.from_state.as_deref(),
+                h.to_state.as_str(),
+                h.actor.as_str()
+            ),
+            (Some("unavailable"), "paused", "user")
+        );
     }
 }

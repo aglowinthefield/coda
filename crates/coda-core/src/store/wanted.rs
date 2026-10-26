@@ -53,7 +53,8 @@ impl WantedState {
     ///
     /// Design notes (one line per edge, grouped by from-state):
     /// - Paused is reachable from any active state (wanted/searching/candidates/
-    ///   grabbing); it always unpauses back to `wanted` because the previous
+    ///   grabbing) and from `unavailable`, which the search sweep re-searches,
+    ///   so it must be unmonitorable too; it always unpauses back to `wanted` because the previous
     ///   state is not stored.
     /// - `owned` is reachable from `wanted` (pre-search ownership check) and
     ///   from `handed_off` (betanin confirmed import).
@@ -88,7 +89,8 @@ impl WantedState {
             // ── from owned ───────────────────────────────────────────────────
             | (Self::Owned, Self::Wanted)          // user resets to re-acquire
             // ── from unavailable ─────────────────────────────────────────────
-            | (Self::Unavailable, Self::Wanted)    // user resets
+            | (Self::Unavailable, Self::Wanted)    // user resets / search sweep retries
+            | (Self::Unavailable, Self::Paused)    // user unmonitors
             // ── from paused ──────────────────────────────────────────────────
             | (Self::Paused, Self::Wanted) // user unpauses
         )
@@ -721,6 +723,27 @@ mod tests {
                 from
             );
         }
+    }
+
+    /// The search job re-searches unavailable items, so a user must be able
+    /// to stop that by unmonitoring them.
+    #[tokio::test]
+    async fn unavailable_can_be_unmonitored() {
+        let s = test_store().await;
+        s.add_wanted("rg-u", WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let id = s.wanted_by_rg_mbid("rg-u").await.unwrap().unwrap().id;
+        s.set_wanted_state(id, WantedState::Unavailable, "no results", "search")
+            .await
+            .unwrap();
+        s.set_wanted_state(id, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+        assert_eq!(
+            s.wanted_by_rg_mbid("rg-u").await.unwrap().unwrap().state,
+            "paused"
+        );
     }
 
     /// wanted → grabbing is not a valid direct transition; it must go through
