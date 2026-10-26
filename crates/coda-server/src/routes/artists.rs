@@ -7,6 +7,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use coda_core::WantedState;
 use coda_mb::{ArtistInfo, TypeFilter};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::router::OpenApiRouter;
@@ -165,8 +166,12 @@ struct Completeness {
     total: i64,
     /// Held by beets.
     owned: i64,
-    /// Not held, but tracked in the wanted list (any state).
+    /// Not held, and being acquired: wanted, searching, candidates or
+    /// grabbing.
     wanted: i64,
+    /// Not held, tracked but unmonitored (`paused`). Unavailable, handed-off
+    /// and owned rows are in neither count.
+    paused: i64,
 }
 
 /// Completeness for every group and for the groups passing the filter.
@@ -282,10 +287,18 @@ async fn get_artist(
 fn completeness<'a>(groups: impl Iterator<Item = &'a ArtistReleaseGroupOut>) -> Completeness {
     groups.fold(Completeness::default(), |mut c, g| {
         c.total += 1;
+        let state = g.wanted.as_ref().and_then(|w| WantedState::parse(&w.state));
         if g.owned {
             c.owned += 1;
-        } else if g.wanted.is_some() {
-            c.wanted += 1;
+        } else if let Some(s) = state {
+            match s {
+                WantedState::Wanted
+                | WantedState::Searching
+                | WantedState::Candidates
+                | WantedState::Grabbing => c.wanted += 1,
+                WantedState::Paused => c.paused += 1,
+                WantedState::HandedOff | WantedState::Owned | WantedState::Unavailable => {}
+            }
         }
         c
     })
@@ -394,6 +407,7 @@ mod tests {
         let filtered = &body["completeness"]["filtered"];
         assert_eq!(all["total"].as_u64().unwrap() as usize, groups.len());
         assert_eq!(all["wanted"], 1);
+        assert_eq!(all["paused"], 0);
         assert!(filtered["total"].as_i64() < all["total"].as_i64());
         assert!(filtered["owned"].as_i64().unwrap() >= 1);
     }
@@ -463,7 +477,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    fn rg(owned: bool, wanted: bool, in_filter: bool) -> ArtistReleaseGroupOut {
+    fn rg(owned: bool, wanted: Option<&str>, in_filter: bool) -> ArtistReleaseGroupOut {
         ArtistReleaseGroupOut {
             mbid: String::new(),
             title: String::new(),
@@ -471,9 +485,9 @@ mod tests {
             secondary_types: vec![],
             first_year: None,
             owned,
-            wanted: wanted.then(|| WantedRef {
+            wanted: wanted.map(|state| WantedRef {
                 id: 1,
-                state: "wanted".into(),
+                state: state.into(),
             }),
             in_filter,
         }
@@ -482,16 +496,17 @@ mod tests {
     #[test]
     fn owned_wins_over_wanted_in_counts() {
         let groups = [
-            rg(true, true, true),
-            rg(false, true, true),
-            rg(false, false, false),
+            rg(true, Some("wanted"), true),
+            rg(false, Some("wanted"), true),
+            rg(false, None, false),
         ];
         assert_eq!(
             completeness(groups.iter()),
             Completeness {
                 total: 3,
                 owned: 1,
-                wanted: 1
+                wanted: 1,
+                paused: 0,
             }
         );
         assert_eq!(
@@ -499,7 +514,37 @@ mod tests {
             Completeness {
                 total: 2,
                 owned: 1,
-                wanted: 1
+                wanted: 1,
+                paused: 0,
+            }
+        );
+    }
+
+    /// Only active states count as wanted; paused is its own count, and
+    /// done or given-up rows are in neither.
+    #[test]
+    fn wanted_counts_active_states_and_paused_separately() {
+        let groups: Vec<_> = [
+            "wanted",
+            "searching",
+            "candidates",
+            "grabbing",
+            "paused",
+            "paused",
+            "unavailable",
+            "handed_off",
+            "owned",
+        ]
+        .into_iter()
+        .map(|s| rg(false, Some(s), true))
+        .collect();
+        assert_eq!(
+            completeness(groups.iter()),
+            Completeness {
+                total: 9,
+                owned: 0,
+                wanted: 4,
+                paused: 2,
             }
         );
     }

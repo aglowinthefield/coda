@@ -526,11 +526,18 @@ export interface components {
              * @description Held by beets.
              */
             owned: number;
+            /**
+             * Format: int64
+             * @description Not held, tracked but unmonitored (`paused`). Unavailable, handed-off
+             *     and owned rows are in neither count.
+             */
+            paused: number;
             /** Format: int64 */
             total: number;
             /**
              * Format: int64
-             * @description Not held, but tracked in the wanted list (any state).
+             * @description Not held, and being acquired: wanted, searching, candidates or
+             *     grabbing.
              */
             wanted: number;
         };

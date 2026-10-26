@@ -1473,13 +1473,19 @@
         "required": [
           "total",
           "owned",
-          "wanted"
+          "wanted",
+          "paused"
         ],
         "properties": {
           "owned": {
             "type": "integer",
             "format": "int64",
             "description": "Held by beets."
+          },
+          "paused": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not held, tracked but unmonitored (`paused`). Unavailable, handed-off\nand owned rows are in neither count."
           },
           "total": {
             "type": "integer",
@@ -1488,7 +1494,7 @@
           "wanted": {
             "type": "integer",
             "format": "int64",
-            "description": "Not held, but tracked in the wanted list (any state)."
+            "description": "Not held, and being acquired: wanted, searching, candidates or\ngrabbing."
           }
         }
       },
