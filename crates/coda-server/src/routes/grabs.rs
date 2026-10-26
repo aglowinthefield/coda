@@ -1,0 +1,300 @@
+//! Grabbing a candidate by hand, the auto-grab floor, and retrying a
+//! hand-off the importer refused (plan §Stage 4 Enqueue, §Stage 5).
+
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use serde::{Deserialize, Serialize};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+use crate::Shared;
+use crate::error::{ApiError, ApiResult};
+use crate::grab::{GrabMode, GrabOutcome};
+
+pub(crate) fn router() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
+        .routes(routes!(grab_candidate))
+        .routes(routes!(retry_handoff))
+        .routes(routes!(get_floor, set_floor))
+}
+
+/// What a grab request did.
+#[derive(Serialize, utoipa::ToSchema)]
+struct GrabResultOut {
+    /// enqueued | pending | failed | owned
+    outcome: String,
+    grab_id: Option<i64>,
+    reason: Option<String>,
+}
+
+/// Grab one stored candidate now, whatever its verdict.
+///
+/// Ownership is re-checked against beets first; if the album arrived since
+/// the search the item becomes owned and nothing is downloaded.  A failed
+/// enqueue supersedes the candidate and the answer says why.
+#[utoipa::path(
+    post,
+    path = "/api/candidates/{id}/grab",
+    params(("id" = i64, Path, description = "Candidate id")),
+    responses(
+        (status = 200, description = "Grab attempted", body = GrabResultOut),
+        (status = 401, description = "Not signed in"),
+        (status = 404, description = "No such candidate"),
+        (status = 409, description = "Paused, already grabbing, or the candidate was superseded"),
+        (status = 503, description = "slskd is not configured")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "grabs"
+)]
+async fn grab_candidate(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<GrabResultOut>> {
+    let Some(grabber) = &state.grabber else {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "slskd is not configured (CODA_SLSKD_API_KEY is unset)".into(),
+        ));
+    };
+    let out = match grabber.grab(id, GrabMode::Manual).await? {
+        GrabOutcome::Enqueued { grab_id } => GrabResultOut {
+            outcome: "enqueued".into(),
+            grab_id: Some(grab_id),
+            reason: None,
+        },
+        GrabOutcome::Pending { grab_id, reason } => GrabResultOut {
+            outcome: "pending".into(),
+            grab_id: Some(grab_id),
+            reason: Some(reason),
+        },
+        GrabOutcome::Failed {
+            grab_id, reason, ..
+        } => GrabResultOut {
+            outcome: "failed".into(),
+            grab_id: Some(grab_id),
+            reason: Some(reason),
+        },
+        GrabOutcome::Owned(reason) => GrabResultOut {
+            outcome: "owned".into(),
+            grab_id: None,
+            reason: Some(reason),
+        },
+        GrabOutcome::Refused(reason) => return Err(ApiError(StatusCode::CONFLICT, reason)),
+        GrabOutcome::NotFound => {
+            return Err(ApiError(StatusCode::NOT_FOUND, "no such candidate".into()));
+        }
+    };
+    Ok(Json(out))
+}
+
+/// Send a hand-off the importer refused through it again.
+#[utoipa::path(
+    post,
+    path = "/api/handoffs/{id}/retry",
+    params(("id" = i64, Path, description = "Handoff id")),
+    responses(
+        (status = 204, description = "Queued for the next monitor pass"),
+        (status = 401, description = "Not signed in"),
+        (status = 409, description = "No refused hand-off with that id")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "grabs"
+)]
+async fn retry_handoff(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    if state.store.reset_handoff(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(
+            StatusCode::CONFLICT,
+            "no refused hand-off with that id".into(),
+        ))
+    }
+}
+
+/// The score at or above which coda grabs without asking.  Above 1.0 (the
+/// default) nothing qualifies: every grab is manual.
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
+struct FloorBody {
+    auto_grab_floor: f64,
+}
+
+/// Read the auto-grab floor.
+#[utoipa::path(
+    get,
+    path = "/api/acquisition/auto-grab-floor",
+    responses(
+        (status = 200, description = "Current floor", body = FloorBody),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn get_floor(State(state): State<Shared>) -> ApiResult<Json<FloorBody>> {
+    Ok(Json(FloorBody {
+        auto_grab_floor: state.store.auto_grab_floor().await?,
+    }))
+}
+
+/// Set the auto-grab floor.  Applies to the next search; stored verdicts
+/// keep the floor they were scored under.
+#[utoipa::path(
+    put,
+    path = "/api/acquisition/auto-grab-floor",
+    request_body = FloorBody,
+    responses(
+        (status = 200, description = "New floor", body = FloorBody),
+        (status = 400, description = "Not a finite non-negative number"),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn set_floor(
+    State(state): State<Shared>,
+    Json(body): Json<FloorBody>,
+) -> ApiResult<Json<FloorBody>> {
+    if !body.auto_grab_floor.is_finite() || body.auto_grab_floor < 0.0 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "auto_grab_floor must be a finite number >= 0".into(),
+        ));
+    }
+    state
+        .store
+        .set_setting(
+            coda_core::AUTO_GRAB_FLOOR_KEY,
+            &body.auto_grab_floor.to_string(),
+        )
+        .await?;
+    Ok(Json(body))
+}
+
+/// One grab with its hand-off, for the album and wanted pages.
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct GrabOut {
+    id: i64,
+    candidate_id: i64,
+    batch_id: String,
+    destination: String,
+    /// pending | enqueued | downloading | downloaded | complete | stalled |
+    /// failed | cancelled
+    state: String,
+    reason: Option<String>,
+    bytes_transferred: i64,
+    bytes_total: i64,
+    min_place_in_queue: Option<i64>,
+    enqueued_at: String,
+    last_progress_at: String,
+    finished_at: Option<String>,
+    album_dir: Option<String>,
+    handoff: Option<HandoffOut>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub(crate) struct HandoffOut {
+    id: i64,
+    importer: Option<String>,
+    local_dir: String,
+    /// accepted | failed; null while waiting for an answer.
+    outcome: Option<String>,
+    detail: Option<String>,
+    external_id: Option<String>,
+    at: String,
+    finished_at: Option<String>,
+}
+
+/// Every grab for a wanted item, newest first.
+pub(crate) async fn grabs_out(
+    store: &coda_core::Store,
+    wanted_id: i64,
+) -> Result<Vec<GrabOut>, coda_core::Error> {
+    let mut out = Vec::new();
+    for g in store.grabs_for_wanted(wanted_id).await? {
+        let handoff = store.handoff_for_grab(g.id).await?.map(|h| HandoffOut {
+            id: h.id,
+            importer: h.importer,
+            local_dir: h.local_dir,
+            // Rows from before ADR 0007 carry only betanin_status.
+            outcome: h.outcome.or_else(|| {
+                h.betanin_status.map(|s| {
+                    if (200..300).contains(&s) {
+                        "accepted".to_string()
+                    } else {
+                        "failed".to_string()
+                    }
+                })
+            }),
+            detail: h.detail.or(h.betanin_body),
+            external_id: h.external_id,
+            at: h.at,
+            finished_at: h.finished_at,
+        });
+        out.push(GrabOut {
+            id: g.id,
+            candidate_id: g.candidate_id,
+            batch_id: g.batch_id,
+            destination: g.destination,
+            state: g.state,
+            reason: g.reason,
+            bytes_transferred: g.bytes_transferred,
+            bytes_total: g.bytes_total,
+            min_place_in_queue: g.min_place_in_queue,
+            enqueued_at: g.enqueued_at,
+            last_progress_at: g.last_progress_at,
+            finished_at: g.finished_at,
+            album_dir: g.album_dir,
+            handoff,
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn grab_without_slskd_is_503_and_floor_round_trips() {
+        let state = crate::test_state().await;
+        let app = crate::routes::build_app(state.clone(), false);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::post("/api/candidates/1/grab")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        assert_eq!(state.store.auto_grab_floor().await.unwrap(), 2.0);
+        let res = app
+            .clone()
+            .oneshot(
+                Request::put("/api/acquisition/auto-grab-floor")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"auto_grab_floor":0.85}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(state.store.auto_grab_floor().await.unwrap(), 0.85);
+        let res = app
+            .oneshot(
+                Request::put("/api/acquisition/auto-grab-floor")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"auto_grab_floor":-1}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+}

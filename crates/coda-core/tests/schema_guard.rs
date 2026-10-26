@@ -199,6 +199,27 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
     ),
     // ── handoff ─────────────────────────────────────────────────────────────
     // Records our POST to betanin. The UNIQUE on local_dir IS the idempotency lock.
+    (
+        "grab",
+        "reason",
+        "coda's own explanation of why a grab ended",
+    ),
+    (
+        "grab",
+        "album_dir",
+        "hand-off target from a consumed event; the cursor moves past it, so it is the only copy",
+    ),
+    (
+        "grab",
+        "min_place_in_queue",
+        "stall watchdog's last observation, compared to the next to detect an advancing queue",
+    ),
+    (
+        "grab",
+        "queue_progress_at",
+        "stall watchdog anchor: when the queue position last dropped",
+    ),
+    ("grab", "finished_at", "coda-owned timestamp"),
     ("handoff", "id", "coda pk"),
     ("handoff", "grab_id", "FK to grab — coda's own linkage"),
     (
@@ -217,6 +238,27 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
         "response body from betanin — coda's record of its own POST",
     ),
     ("handoff", "at", "coda-owned timestamp"),
+    (
+        "handoff",
+        "importer",
+        "which configured importer coda handed the folder to",
+    ),
+    (
+        "handoff",
+        "outcome",
+        "coda's record of the importer's answer to its hand-off",
+    ),
+    (
+        "handoff",
+        "detail",
+        "importer response or error, kept as the reason",
+    ),
+    (
+        "handoff",
+        "external_id",
+        "importer's id for the job, for linking out",
+    ),
+    ("handoff", "finished_at", "coda-owned timestamp"),
     // ── cursor ──────────────────────────────────────────────────────────────
     // Durable cursors, e.g. slskd event-log offset.
     ("cursor", "name", "cursor name pk"),

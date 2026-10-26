@@ -1,7 +1,7 @@
 //! coda's HTTP API.
 //!
 //! Auth is on from the first route, not retrofitted. This process holds
-//! credentials for slskd and betanin, which makes it a credential vault as much
+//! credentials for slskd and the importer, which makes it a credential vault as much
 //! as a music tool -- the failure mode to avoid is Huntarr's, where an
 //! unauthenticated endpoint leaked every connected service's API key.
 //!
@@ -16,8 +16,11 @@
 
 mod discovery;
 mod error;
+mod grab;
 mod hydrator;
+mod importer;
 mod jobs;
+mod monitor;
 mod routes;
 mod search;
 
@@ -91,9 +94,38 @@ struct Args {
     #[arg(long, env = "CODA_SLSKD_API_KEY")]
     slskd_api_key: Option<ApiKey>,
 
-    /// API key for betanin. Never stored in coda.db.
-    #[arg(long, env = "CODA_BETANIN_API_KEY")]
-    betanin_api_key: Option<ApiKey>,
+    /// Who takes a finished album folder: none | betanin | wrtag | command |
+    /// webhook. `none` (the default) turns hand-off off: finished grabs wait
+    /// as `downloaded` until an importer is configured (ADR 0007).
+    #[arg(long, env = "CODA_IMPORTER", default_value = "none")]
+    importer: String,
+
+    /// betanin, wrtag or webhook base URL.
+    #[arg(long, env = "CODA_IMPORTER_URL")]
+    importer_url: Option<String>,
+
+    /// betanin X-API-Key, wrtag basic-auth password, or webhook X-API-Key.
+    /// Never stored in coda.db.
+    #[arg(long, env = "CODA_IMPORTER_API_KEY")]
+    importer_api_key: Option<ApiKey>,
+
+    /// Executable for `CODA_IMPORTER=command`: called with the album folder
+    /// as its argument and the context in CODA_* variables.
+    #[arg(long, env = "CODA_IMPORTER_COMMAND")]
+    importer_command: Option<std::path::PathBuf>,
+
+    /// wrtag operation: copy (default), move or reflink.
+    #[arg(long, env = "CODA_IMPORTER_OPERATION")]
+    importer_operation: Option<String>,
+
+    /// Seconds a `command` importer may run before it is killed. Default 600.
+    #[arg(long, env = "CODA_IMPORTER_TIMEOUT_SECS")]
+    importer_timeout_secs: Option<u64>,
+
+    /// `from:to`: slskd's download dir and the same dir as the importer sees
+    /// it, e.g. `/downloads:/slsk-downloads`. Unset passes paths through.
+    #[arg(long, env = "CODA_IMPORTER_PATH_MAP")]
+    importer_path_map: Option<String>,
 
     /// Disable session authentication. Use only on a trusted network.
     /// `CODA_NO_AUTH=1` in `.env` turns it on for dev without editing scripts.
@@ -137,9 +169,8 @@ struct AppState {
     /// None when CODA_SLSKD_API_KEY is unset. The search itself runs in the
     /// job runner; handlers only need to know whether it can.
     slskd: Option<coda_slskd::SlskdClient>,
-    /// betanin API key. Wired to the hand-off call in M4.
-    #[expect(dead_code, reason = "used by the betanin hand-off in M4")]
-    betanin_api_key: Option<ApiKey>,
+    /// None when slskd is not configured: grabbing answers 503.
+    grabber: Option<grab::Grabber<MbHydrator>>,
     throttle: routes::auth::LoginThrottle,
 }
 
@@ -216,6 +247,32 @@ async fn main() -> Result<()> {
         tracing::warn!("CODA_SLSKD_API_KEY not set; searching is disabled");
     }
     let hydrator = MbHydrator::new(mb.clone(), beets.clone());
+    let importer = importer::build(&importer::ImporterConfig {
+        kind: args.importer.clone(),
+        url: args.importer_url.clone(),
+        api_key: args.importer_api_key.map(|k| k.secret),
+        command: args.importer_command.clone(),
+        operation: args.importer_operation.clone(),
+        timeout: args
+            .importer_timeout_secs
+            .map(std::time::Duration::from_secs),
+    })?;
+    let path_map = args
+        .importer_path_map
+        .as_deref()
+        .map(importer::PathMap::parse)
+        .transpose()?;
+    if importer.is_none() {
+        tracing::warn!("CODA_IMPORTER=none; finished downloads wait as 'downloaded'");
+    }
+    let grabber = slskd.clone().map(|slskd| grab::Grabber {
+        store: store.clone(),
+        gate: coda_slskd::WriteGate::new(store.pool().clone(), slskd.clone()),
+        slskd,
+        catalog: hydrator.clone(),
+        jobs: Some(jobs.clone()),
+        events: event_tx.clone(),
+    });
     let handler = jobs::CodaJobHandler {
         queue: jobs.clone(),
         mb,
@@ -228,6 +285,7 @@ async fn main() -> Result<()> {
             slskd,
             catalog: hydrator.clone(),
             events: event_tx.clone(),
+            grabber: grabber.clone(),
         }),
     };
     let runner = JobRunner::new(
@@ -239,6 +297,15 @@ async fn main() -> Result<()> {
         },
     );
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let monitor_task = grabber.clone().map(|grabber| {
+        let monitor = monitor::Monitor {
+            grabber,
+            importer: importer.map(std::sync::Arc::from),
+            path_map,
+            stall_after: monitor::STALL_AFTER,
+        };
+        tokio::spawn(monitor.run(shutdown_rx.clone()))
+    });
     let runner_task = tokio::spawn(runner.run(shutdown_rx));
 
     let state: Shared = Arc::new(AppState {
@@ -247,7 +314,7 @@ async fn main() -> Result<()> {
         event_tx,
         jobs,
         slskd,
-        betanin_api_key: args.betanin_api_key,
+        grabber,
         throttle: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -268,6 +335,9 @@ async fn main() -> Result<()> {
     .await;
     let _ = shutdown_tx.send(true);
     runner_task.await.context("joining job runner")?;
+    if let Some(task) = monitor_task {
+        task.await.context("joining acquisition monitor")?;
+    }
     server_result?;
     Ok(())
 }
@@ -290,7 +360,7 @@ pub(crate) async fn test_state() -> Shared {
         event_tx,
         jobs,
         slskd: None,
-        betanin_api_key: None,
+        grabber: None,
         throttle: Arc::new(Mutex::new(HashMap::new())),
     })
 }

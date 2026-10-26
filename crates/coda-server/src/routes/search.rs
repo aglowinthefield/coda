@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::Shared;
 use crate::error::{ApiError, ApiResult};
+use crate::routes::grabs::{GrabOut, grabs_out};
 use crate::search::{JOB_KIND, Priority, SearchJob};
 
 pub(crate) fn router() -> OpenApiRouter<Shared> {
@@ -107,6 +108,8 @@ struct WantedDetailOut {
     history: Vec<HistoryOut>,
     /// Newest first.
     attempts: Vec<AttemptOut>,
+    /// Every download of this album, newest first, with its hand-off.
+    grabs: Vec<GrabOut>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -258,8 +261,10 @@ async fn wanted_detail(
 
     let attempts_out = attempts_out(&state.store, id, q.attempts).await?;
     let history = history_out(&state.store, id).await?;
+    let grabs = grabs_out(&state.store, id).await?;
 
     Ok(Json(WantedDetailOut {
+        grabs,
         title: meta.map(|m| m.title.clone()),
         artist_credit: subject
             .as_ref()

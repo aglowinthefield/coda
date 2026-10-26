@@ -1,8 +1,20 @@
 import { useState } from 'react'
-import { ChevronRightIcon } from 'lucide-react'
+import { ChevronRightIcon, DownloadIcon, LoaderCircleIcon } from 'lucide-react'
 import type { Candidate } from '@/api'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog'
+import { useGrab } from '@/hooks/use-monitor'
 import { formatBytes, formatDuration } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { verdictOf } from './verdict'
@@ -128,10 +140,66 @@ function Files({ candidate }: { candidate: Candidate }) {
 }
 
 /**
+ * Grabbing downloads from a stranger, so it asks first and says what will
+ * happen. The server re-checks beets before it enqueues anything.
+ */
+function GrabButton({ candidate, size }: { candidate: Candidate; size: number }) {
+  const [open, setOpen] = useState(false)
+  const grab = useGrab()
+  const rejected = candidate.verdict === 'rejected'
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger asChild>
+        <Button variant={rejected ? 'ghost' : 'outline'} size="sm" disabled={grab.isPending}>
+          {grab.isPending ? <LoaderCircleIcon className="animate-spin" /> : <DownloadIcon />}
+          Grab
+        </Button>
+      </DialogTrigger>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>Grab this folder?</DialogTitle>
+          <DialogDescription>
+            slskd downloads {candidate.files.length} files ({formatBytes(size)}) from {candidate.username}.
+            When every file is in, coda hands the folder to the configured importer.
+          </DialogDescription>
+        </DialogHeader>
+        <p className="truncate text-sm" title={candidate.remote_folder}>{folderName(candidate.remote_folder)}</p>
+        {rejected && (
+          <p className="text-sm text-destructive">
+            The scorer rejected this folder: {candidate.reasons.filter((r) => r.delta < 0).map((r) => r.detail).join('; ') || 'see the reasons'}.
+          </p>
+        )}
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Cancel</Button>
+          </DialogClose>
+          <Button
+            onClick={() => grab.mutate(candidate.id, { onSettled: () => setOpen(false) })}
+            disabled={grab.isPending}
+          >
+            {grab.isPending && <LoaderCircleIcon className="animate-spin" />}
+            Grab
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/**
  * One scored Soulseek folder. Reasons are always visible: they are why coda
  * took or skipped it. The component table and file list open on demand.
  */
-export function CandidateCard({ candidate, rank }: { candidate: Candidate; rank: number }) {
+export function CandidateCard({
+  candidate,
+  rank,
+  grabbable = false,
+}: {
+  candidate: Candidate
+  rank: number
+  /** The album can take a grab now (no download running, not owned). */
+  grabbable?: boolean
+}) {
   const [open, setOpen] = useState(false)
   const verdict = verdictOf(candidate.verdict)
   const rejected = candidate.verdict === 'rejected'
@@ -151,6 +219,11 @@ export function CandidateCard({ candidate, rank }: { candidate: Candidate; rank:
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="outline" className={verdict.className}>{verdict.label}</Badge>
             <span className="truncate font-medium" title={candidate.remote_folder}>{folderName(candidate.remote_folder)}</span>
+            {grabbable && candidate.verdict !== 'superseded' && (
+              <span className="ml-auto">
+                <GrabButton candidate={candidate} size={size} />
+              </span>
+            )}
           </div>
           <div className="mt-0.5 text-xs text-muted-foreground">
             from {candidate.username}, {candidate.files.length} files, {exts.join('/')}, {formatBytes(size)}

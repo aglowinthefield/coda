@@ -26,7 +26,7 @@ function verdictCounts(a: Attempt) {
   return [...n.entries()].map(([v, k]) => `${k} ${verdictOf(v).label.toLowerCase()}`).join(', ')
 }
 
-function AttemptBlock({ attempt, defaultOpen }: { attempt: Attempt; defaultOpen: boolean }) {
+function AttemptBlock({ attempt, defaultOpen, grabbable }: { attempt: Attempt; defaultOpen: boolean; grabbable: boolean }) {
   const [open, setOpen] = useState(defaultOpen)
   const [all, setAll] = useState(false)
   const outcome = attempt.outcome ? OUTCOME[attempt.outcome] : null
@@ -73,7 +73,7 @@ function AttemptBlock({ attempt, defaultOpen }: { attempt: Attempt; defaultOpen:
         ) : (
           <>
             <ol className="flex flex-col gap-2">
-              {shown.map((c, i) => <CandidateCard key={c.id} candidate={c} rank={i + 1} />)}
+              {shown.map((c, i) => <CandidateCard key={c.id} candidate={c} rank={i + 1} grabbable={grabbable} />)}
             </ol>
             {attempt.candidates.length > FIRST_CANDIDATES && (
               <Button variant="ghost" size="sm" className="mt-2" onClick={() => setAll((v) => !v)}>
@@ -87,11 +87,16 @@ function AttemptBlock({ attempt, defaultOpen }: { attempt: Attempt; defaultOpen:
   )
 }
 
-/** Search attempts, newest first; only the newest starts open. */
-export function Attempts({ attempts }: { attempts: Attempt[] }) {
+/**
+ * Search attempts, newest first; only the newest starts open. Grab buttons
+ * show on the newest attempt's folders only: older lists are stale.
+ */
+export function Attempts({ attempts, grabbable = false }: { attempts: Attempt[]; grabbable?: boolean }) {
   return (
     <div className="flex flex-col gap-3">
-      {attempts.map((a, i) => <AttemptBlock key={a.id} attempt={a} defaultOpen={i === 0} />)}
+      {attempts.map((a, i) => (
+        <AttemptBlock key={a.id} attempt={a} defaultOpen={i === 0} grabbable={grabbable && i === 0 && a.outcome != null} />
+      ))}
     </div>
   )
 }

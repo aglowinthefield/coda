@@ -77,8 +77,9 @@ impl WantedState {
             | (Self::Candidates, Self::Unavailable)// all candidates rejected
             | (Self::Candidates, Self::Wanted)     // rejected, reset for retry
             | (Self::Candidates, Self::Paused)     // user pauses
+            | (Self::Candidates, Self::Owned)      // owned at the pre-enqueue check
             // ── from grabbing ────────────────────────────────────────────────
-            | (Self::Grabbing, Self::HandedOff)    // download complete, betanin posted
+            | (Self::Grabbing, Self::HandedOff)    // download complete, importer took it
             | (Self::Grabbing, Self::Candidates)   // stall re-source: more candidates
             | (Self::Grabbing, Self::Wanted)       // stall, all candidates tried
             | (Self::Grabbing, Self::Unavailable)  // stall, max attempts reached
@@ -91,6 +92,8 @@ impl WantedState {
             // ── from unavailable ─────────────────────────────────────────────
             | (Self::Unavailable, Self::Wanted)    // user resets / search sweep retries
             | (Self::Unavailable, Self::Paused)    // user unmonitors
+            | (Self::Unavailable, Self::Grabbing)  // manual grab of a below-floor candidate
+            | (Self::Unavailable, Self::Owned)     // owned at the pre-enqueue check
             // ── from paused ──────────────────────────────────────────────────
             | (Self::Paused, Self::Wanted) // user unpauses
         )

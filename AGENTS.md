@@ -1,12 +1,13 @@
 # coda
 
 A music acquisition manager: it decides what to want, finds it on Soulseek, grabs it,
-and hands the finished folder to betanin. Read `README.md` for the boundary and
+and hands the finished folder to the configured importer (betanin, wrtag, or a command). Read `README.md` for the boundary and
 `docs/plan.md` for the milestone your task belongs to before writing code.
 
 ## The boundary
 
-coda's job ends when it POSTs a directory to betanin. beets owns the library, so coda
+coda's job ends when it hands a directory to the configured importer (betanin, wrtag,
+or a command; ADR 0007). coda never writes the library itself. beets owns it, so coda
 reads audio metadata and ownership from the MusicBrainz replica and beets' `library.db`,
 at the moment of each decision, every time.
 

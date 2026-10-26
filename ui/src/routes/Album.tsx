@@ -5,6 +5,7 @@ import { api, type Album as AlbumData } from '@/api'
 import { AlbumMonitorToggle } from '@/components/album-monitor-toggle'
 import { AlbumStatus } from '@/components/album-status'
 import { Attempts } from '@/components/album/attempts'
+import { ACTIVE_GRAB, Grabs } from '@/components/album/grabs'
 import { HistoryTimeline } from '@/components/album/history'
 import { LibraryCopies } from '@/components/album/library-copies'
 import { ReleasesTable } from '@/components/album/releases-table'
@@ -60,8 +61,10 @@ export function Album() {
     queryKey: ['album', rgMbid, release ?? null],
     queryFn: () => api.album(rgMbid, release),
     placeholderData: keepPreviousData,
-    // Poll only while a search this page started is running.
-    refetchInterval: pending ? 3000 : false,
+    // Poll while a search this page started runs (3 s), or while a download
+    // moves (5 s; the monitor itself polls slskd every 15 s).
+    refetchInterval: (q) =>
+      pending ? 3000 : q.state.data?.grabs.some((g) => ACTIVE_GRAB.has(g.state)) ? 5000 : false,
   })
 
   if (album.isPending) return <section className="mx-auto max-w-6xl"><AlbumSkeleton /></section>
@@ -79,6 +82,12 @@ export function Album() {
   const runtime = a.tracklist.tracks.reduce((s, t) => s + (t.length_ms ?? 0), 0)
   const types = [a.primary_type, ...a.secondary_types].filter(Boolean) as string[]
   const firstArtist = a.artists[0]
+  // Mirrors the server's checks (grab.rs): a wanted row waiting on a person,
+  // nothing in flight. The server re-checks and answers 409 otherwise.
+  const grabbable =
+    !a.owned &&
+    (a.wanted?.state === 'candidates' || a.wanted?.state === 'unavailable') &&
+    !a.grabs.some((g) => ACTIVE_GRAB.has(g.state))
 
   return (
     <section className="mx-auto max-w-6xl">
@@ -125,13 +134,18 @@ export function Album() {
               <ReleasesTable rgMbid={a.rg_mbid} releases={a.releases} selected={a.tracklist.release_mbid} />
             </AlbumSection>
           )}
+          {a.grabs.length > 0 && (
+            <AlbumSection title="Downloads">
+              <Grabs grabs={a.grabs} />
+            </AlbumSection>
+          )}
           {(a.attempts.length > 0 || a.wanted) && (
             <AlbumSection
               title="Search attempts"
               aside={a.attempts.length > 0 ? 'Every folder scored, rejected ones included' : undefined}
             >
               {a.attempts.length > 0 ? (
-                <Attempts attempts={a.attempts} />
+                <Attempts attempts={a.attempts} grabbable={grabbable} />
               ) : (
                 <p className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
                   coda has not searched for this yet.

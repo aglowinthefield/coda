@@ -1,0 +1,1123 @@
+//! Grabbing one stored candidate: the only code that enqueues on slskd
+//! (plan §Stage 4 Enqueue, issue #18).
+//!
+//! Order matters and is the crash-safety argument:
+//!
+//! 1. ownership is asked of beets again (check point 3; a betanin import may
+//!    have landed since the search),
+//! 2. the wanted item moves `candidates -> grabbing` by compare-and-set, so a
+//!    user's pause between the click and the write is never undone,
+//! 3. the grab row is inserted as `pending` with a batch id coda minted,
+//! 4. only then is `POST /transfers/downloads/batches` sent, through the
+//!    write gate so the kill switch holds.
+//!
+//! A crash between 3 and 4 leaves a `pending` row that the monitor resubmits
+//! with the same batch id; if the first POST did land, slskd answers 409 and
+//! the grab is reconciled from the batch instead of enqueued twice.
+
+use std::time::Duration;
+
+use anyhow::Context;
+use coda_core::job::{JobEvent, JobEventKind, JobQueue};
+use coda_core::{ACTIVE_GRAB_STATES, Grab, Store, WantedState};
+use coda_slskd::{
+    EnqueueBatchRequest, EnqueueFailure, EnqueueFile, EnqueueOptions, EnqueueOutcome, SlskdClient,
+    SlskdFile, WriteGate, WriteGateError,
+};
+use serde::Serialize;
+use tokio::sync::broadcast;
+use uuid::Uuid;
+
+use crate::search::{self, Catalog, Priority, SearchJob};
+
+const ACTOR: &str = "acquire";
+/// The job_kind on grab events sent over `/api/events`.
+pub(crate) const EVENT_KIND: &str = "grab";
+/// Plan §Stage 4: no fresh search while the stored candidate list is under
+/// a day old; the next candidate is tried, or the item waits.
+pub(crate) const FRESH_CANDIDATES: Duration = Duration::from_secs(24 * 3600);
+/// A run of auto-grabs stops here even if every candidate fails at once, so
+/// a broken slskd cannot burn through a long candidate list in one call.
+const MAX_CHAIN: usize = 5;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum GrabMode {
+    /// A person chose this candidate; any verdict but superseded goes.
+    Manual,
+    /// coda chose it; only `auto_grab` verdicts at or above the floor go.
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum GrabOutcome {
+    /// slskd accepted the batch (201, or 409 reconciled to an existing batch).
+    Enqueued {
+        grab_id: i64,
+    },
+    /// The POST did not get an answer (transport error, or the kill switch
+    /// went on between the state write and the POST).  The row stays
+    /// `pending` and the monitor resubmits it with the same batch id.
+    Pending {
+        grab_id: i64,
+        reason: String,
+    },
+    /// slskd took none of it, or only part and coda cancelled the rest.
+    /// `next` is the candidate to try next, when one qualifies for auto.
+    Failed {
+        grab_id: i64,
+        reason: String,
+        next: Option<i64>,
+    },
+    /// beets has the album now; the item became `owned` without a download.
+    Owned(String),
+    /// Nothing was written: paused, wrong state, wrong verdict.
+    Refused(String),
+    NotFound,
+}
+
+#[derive(Clone)]
+pub(crate) struct Grabber<C> {
+    pub store: Store,
+    pub gate: WriteGate,
+    /// Reads only (batch lookups); writes go through `gate`.
+    pub slskd: SlskdClient,
+    pub catalog: C,
+    /// For the re-search once the candidate list is exhausted and stale.
+    pub jobs: Option<JobQueue>,
+    pub events: broadcast::Sender<JobEvent>,
+}
+
+impl<C: Catalog> Grabber<C> {
+    /// Grab `candidate_id`, then follow failures down the candidate list
+    /// while the next one qualifies for auto-grab.
+    pub(crate) async fn grab(
+        &self,
+        candidate_id: i64,
+        mode: GrabMode,
+    ) -> anyhow::Result<GrabOutcome> {
+        let first = self.grab_once(candidate_id, mode).await?;
+        self.follow(first).await
+    }
+
+    /// After a search: grab the best stored candidate if it clears the floor.
+    pub(crate) async fn auto_grab(&self, wanted_id: i64) -> anyhow::Result<Option<GrabOutcome>> {
+        let Some(item) = self.store.get_wanted(wanted_id).await? else {
+            return Ok(None);
+        };
+        if item.state != WantedState::Candidates.as_str() || self.gate.is_paused().await? {
+            return Ok(None);
+        }
+        let Some(next) = self.next_auto(wanted_id).await? else {
+            return Ok(None);
+        };
+        Ok(Some(self.grab(next, GrabMode::Auto).await?))
+    }
+
+    /// Chase `Failed { next }` through the candidate list.
+    pub(crate) async fn follow(&self, mut out: GrabOutcome) -> anyhow::Result<GrabOutcome> {
+        for _ in 0..MAX_CHAIN {
+            match out {
+                GrabOutcome::Failed {
+                    next: Some(next), ..
+                } => out = self.grab_once(next, GrabMode::Auto).await?,
+                _ => break,
+            }
+        }
+        Ok(out)
+    }
+
+    async fn grab_once(&self, candidate_id: i64, mode: GrabMode) -> anyhow::Result<GrabOutcome> {
+        let Some(ctx) = self.store.get_candidate(candidate_id).await? else {
+            return Ok(GrabOutcome::NotFound);
+        };
+        let c = &ctx.row.candidate;
+        let refuse = |msg: String| Ok(GrabOutcome::Refused(msg));
+        if c.verdict == "superseded" {
+            return refuse("this candidate was superseded by an earlier grab".into());
+        }
+        if mode == GrabMode::Auto {
+            let floor = self.store.auto_grab_floor().await?;
+            if c.verdict != "auto_grab" || c.score < floor {
+                return refuse(format!(
+                    "auto-grab needs verdict auto_grab and score >= {floor}, got {} {:.2}",
+                    c.verdict, c.score
+                ));
+            }
+        }
+        if self.gate.is_paused().await? {
+            return refuse("acquisition is paused".into());
+        }
+        let Some(item) = self.store.get_wanted(ctx.wanted_id).await? else {
+            return Ok(GrabOutcome::NotFound);
+        };
+        let from = match WantedState::parse(&item.state) {
+            Some(s @ WantedState::Candidates) => s,
+            // Nothing cleared the floor, but a person may still pick one.
+            Some(s @ WantedState::Unavailable) if mode == GrabMode::Manual => s,
+            _ => return refuse(format!("not grabbable while {}", item.state)),
+        };
+        let active = self.store.grabs_for_wanted(ctx.wanted_id).await?;
+        if let Some(g) = active
+            .iter()
+            .find(|g| ACTIVE_GRAB_STATES.contains(&g.state.as_str()))
+        {
+            return refuse(format!("grab {} is still {}", g.id, g.state));
+        }
+
+        // Check point 3: beets may have imported it since the search.
+        let rg: Uuid = item.rg_mbid.parse().context("wanted.rg_mbid")?;
+        if let Some(by) = self.catalog.owned(rg).await? {
+            let reason = format!("owned in beets ({by:?}) at grab time; nothing enqueued");
+            if !self
+                .store
+                .set_wanted_state_if(ctx.wanted_id, from, WantedState::Owned, &reason, ACTOR)
+                .await?
+            {
+                return self.moved(ctx.wanted_id).await;
+            }
+            return Ok(GrabOutcome::Owned(reason));
+        }
+
+        let why = format!(
+            "{} grab of {}'s {} (score {:.2})",
+            match mode {
+                GrabMode::Manual => "manual",
+                GrabMode::Auto => "auto",
+            },
+            c.username,
+            c.remote_folder,
+            c.score
+        );
+        if !self
+            .store
+            .set_wanted_state_if(ctx.wanted_id, from, WantedState::Grabbing, &why, ACTOR)
+            .await?
+        {
+            return self.moved(ctx.wanted_id).await;
+        }
+        if mode == GrabMode::Manual && c.verdict != "auto_grab" {
+            self.store
+                .set_candidate_verdict(candidate_id, "manual_grab")
+                .await?;
+        }
+        let batch = Uuid::new_v4();
+        let destination = destination(ctx.wanted_id, batch);
+        let grab_id = self
+            .store
+            .insert_pending_grab(
+                ctx.wanted_id,
+                candidate_id,
+                &batch.to_string(),
+                &destination,
+            )
+            .await?;
+        self.emit(grab_id, "pending", None);
+        self.submit(grab_id).await
+    }
+
+    /// POST a `pending` grab's batch.  Safe to repeat: the batch id is fixed
+    /// at insert, so a second POST of a batch that landed is a 409.
+    pub(crate) async fn submit(&self, grab_id: i64) -> anyhow::Result<GrabOutcome> {
+        let grab = self
+            .store
+            .get_grab(grab_id)
+            .await?
+            .context("grab row vanished")?;
+        if grab.state != "pending" {
+            return Ok(GrabOutcome::Refused(format!(
+                "grab {grab_id} is {}",
+                grab.state
+            )));
+        }
+        let ctx = self
+            .store
+            .get_candidate(grab.candidate_id)
+            .await?
+            .context("grab's candidate vanished")?;
+        let files: Vec<SlskdFile> =
+            serde_json::from_str(&ctx.row.candidate.files).context("candidate.files")?;
+        let req = EnqueueBatchRequest {
+            id: grab.batch_id.parse().context("grab.batch_id")?,
+            // Candidates do not keep their search id, and slskd does not
+            // need it: it only links the batch to the search in its UI.
+            search_id: None,
+            username: ctx.row.candidate.username.clone(),
+            files: files
+                .iter()
+                .map(|f| EnqueueFile {
+                    filename: f.filename.clone(),
+                    size: f.size,
+                })
+                .collect(),
+            options: EnqueueOptions {
+                destination: grab.destination.clone(),
+            },
+        };
+        let writer = match self.gate.try_acquire().await {
+            Ok(w) => w,
+            Err(WriteGateError::Paused { reason }) => {
+                return Ok(GrabOutcome::Pending {
+                    grab_id,
+                    reason: format!("acquisition paused before the enqueue: {reason}"),
+                });
+            }
+            Err(e) => return Err(e.into()),
+        };
+        // No answer, or a 5xx: the batch may or may not exist.  Keep the row
+        // pending; the resubmit either enqueues it or gets the 409.
+        let unsure = match writer.enqueue_batch(&req).await {
+            Ok(EnqueueOutcome::Rejected { status, body }) if status >= 500 => {
+                format!("slskd answered HTTP {status} ({body}); will resubmit")
+            }
+            Ok(o) => return self.answered(&grab, &ctx, &req, &writer, o).await,
+            Err(e) => format!("no answer from slskd; will resubmit: {e:#}"),
+        };
+        tracing::warn!(grab_id, reason = %unsure, "enqueue");
+        self.store
+            .set_grab_state_if(grab_id, "pending", "pending", Some(&unsure))
+            .await?;
+        Ok(GrabOutcome::Pending {
+            grab_id,
+            reason: unsure,
+        })
+    }
+
+    async fn answered(
+        &self,
+        grab: &Grab,
+        ctx: &coda_core::CandidateContext,
+        req: &EnqueueBatchRequest,
+        writer: &coda_slskd::SlskdWriter,
+        sent: EnqueueOutcome,
+    ) -> anyhow::Result<GrabOutcome> {
+        match sent {
+            EnqueueOutcome::Enqueued(_) => {
+                self.enqueued(grab, ctx.row.attempt_id, "slskd enqueued every file")
+                    .await
+            }
+            // Plan: 409 means the batch exists, i.e. an earlier POST of this
+            // very row landed.  Reconcile from the batch; never retry.
+            EnqueueOutcome::Conflict => match self.slskd.get_batch(&grab.batch_id).await? {
+                Some(_) => {
+                    self.enqueued(
+                        grab,
+                        ctx.row.attempt_id,
+                        "slskd already had this batch (409); reconciled",
+                    )
+                    .await
+                }
+                None => {
+                    self.fail(
+                        grab,
+                        "slskd answered 409 for this batch id but has no such batch",
+                    )
+                    .await
+                }
+            },
+            // 207: cancel what was enqueued and move on.  A partial album
+            // cannot import as the album that was wanted, and the files
+            // that failed will not appear later on their own; keeping the
+            // rest would fill the disk with a folder no importer accepts.
+            EnqueueOutcome::Partial { batch, failures } => {
+                let transfers = match batch {
+                    Some(b) => b.transfers,
+                    None => self
+                        .slskd
+                        .get_batch(&grab.batch_id)
+                        .await?
+                        .map(|b| b.transfers)
+                        .unwrap_or_default(),
+                };
+                let mut cancelled = 0;
+                for t in transfers.iter().filter(|t| !t.is_terminal()) {
+                    match writer.cancel_download(&t.username, &t.id).await {
+                        Ok(_) => cancelled += 1,
+                        Err(e) => tracing::warn!(grab_id = grab.id, id = %t.id, "cancel: {e:#}"),
+                    }
+                }
+                let reason = format!(
+                    "slskd enqueued {} of {} files; cancelled {cancelled} to keep no partial album: {}",
+                    req.files.len().saturating_sub(failures.len()),
+                    req.files.len(),
+                    first_failure(&failures)
+                );
+                self.fail(grab, &reason).await
+            }
+            EnqueueOutcome::AllFailed(failures) => {
+                let reason = format!(
+                    "slskd enqueued none of {} files: {}",
+                    req.files.len(),
+                    first_failure(&failures)
+                );
+                self.fail(grab, &reason).await
+            }
+            // 400/403/429: slskd refused the request, not the candidate;
+            // keep the candidate and give the item back to the user.
+            EnqueueOutcome::Rejected { status, body } => {
+                let reason = format!("slskd rejected the enqueue (HTTP {status}): {body}");
+                self.store
+                    .set_grab_state_if(grab.id, "pending", "failed", Some(&reason))
+                    .await?;
+                self.store
+                    .set_wanted_state_if(
+                        grab.wanted_id,
+                        WantedState::Grabbing,
+                        WantedState::Candidates,
+                        &reason,
+                        ACTOR,
+                    )
+                    .await?;
+                self.emit(grab.id, "failed", Some(&reason));
+                Ok(GrabOutcome::Failed {
+                    grab_id: grab.id,
+                    reason,
+                    next: None,
+                })
+            }
+        }
+    }
+
+    async fn enqueued(
+        &self,
+        grab: &Grab,
+        attempt_id: i64,
+        reason: &str,
+    ) -> anyhow::Result<GrabOutcome> {
+        self.store
+            .set_grab_state_if(grab.id, "pending", "enqueued", Some(reason))
+            .await?;
+        self.store.mark_attempt_grabbed(attempt_id).await?;
+        self.emit(grab.id, "enqueued", Some(reason));
+        Ok(GrabOutcome::Enqueued { grab_id: grab.id })
+    }
+
+    /// The candidate did not work out: record why, supersede it, and settle
+    /// the item on what comes next.
+    async fn fail(&self, grab: &Grab, reason: &str) -> anyhow::Result<GrabOutcome> {
+        self.store
+            .set_grab_state_if(grab.id, &grab.state, "failed", Some(reason))
+            .await?;
+        self.emit(grab.id, "failed", Some(reason));
+        let next = self
+            .give_up_on(grab.wanted_id, grab.candidate_id, reason)
+            .await?;
+        Ok(GrabOutcome::Failed {
+            grab_id: grab.id,
+            reason: reason.to_string(),
+            next,
+        })
+    }
+
+    /// Supersede `candidate_id` and move the `grabbing` item on.  Returns the
+    /// candidate to auto-grab next, with the item already in `candidates`.
+    ///
+    /// - an untried `auto_grab` candidate above the floor: try it,
+    /// - other untried candidates: wait in `candidates` for a person,
+    /// - none, list under 24h old: `unavailable`, no new search (plan),
+    /// - none, list older: `wanted` and a background search.
+    pub(crate) async fn give_up_on(
+        &self,
+        wanted_id: i64,
+        candidate_id: i64,
+        reason: &str,
+    ) -> anyhow::Result<Option<i64>> {
+        self.store.supersede_candidate(candidate_id, reason).await?;
+        let (left, finished_at) = self.store.untried_candidates(wanted_id).await?;
+        let next = if self.gate.is_paused().await? {
+            None
+        } else {
+            self.next_auto(wanted_id).await?
+        };
+        let cas = |to: WantedState, why: String| {
+            let store = self.store.clone();
+            async move {
+                store
+                    .set_wanted_state_if(wanted_id, WantedState::Grabbing, to, &why, ACTOR)
+                    .await
+            }
+        };
+        if let Some(next) = next {
+            let ok = cas(
+                WantedState::Candidates,
+                format!("{reason}; trying the next auto-grab candidate"),
+            )
+            .await?;
+            return Ok(ok.then_some(next));
+        }
+        if !left.is_empty() {
+            cas(
+                WantedState::Candidates,
+                format!(
+                    "{reason}; {} stored candidate(s) left for you to choose from",
+                    left.len()
+                ),
+            )
+            .await?;
+            return Ok(None);
+        }
+        let cutoff = coda_core::clock::to_iso(self.store.clock().now() - FRESH_CANDIDATES);
+        if finished_at.as_deref().is_some_and(|f| f > cutoff.as_str()) {
+            cas(
+                WantedState::Unavailable,
+                format!(
+                    "{reason}; no candidates left, and the list is under 24h old, so no new search yet"
+                ),
+            )
+            .await?;
+            return Ok(None);
+        }
+        let moved = cas(
+            WantedState::Wanted,
+            format!("{reason}; no candidates left; searching again"),
+        )
+        .await?;
+        if moved && let Some(jobs) = &self.jobs {
+            let payload = serde_json::to_string(&SearchJob {
+                wanted_id,
+                priority: Priority::Background,
+            })?;
+            jobs.enqueue(search::JOB_KIND, &payload).await?;
+        }
+        Ok(None)
+    }
+
+    async fn next_auto(&self, wanted_id: i64) -> anyhow::Result<Option<i64>> {
+        let floor = self.store.auto_grab_floor().await?;
+        let (left, _) = self.store.untried_candidates(wanted_id).await?;
+        Ok(left
+            .iter()
+            .find(|c| c.candidate.verdict == "auto_grab" && c.candidate.score >= floor)
+            .map(|c| c.id))
+    }
+
+    async fn moved(&self, wanted_id: i64) -> anyhow::Result<GrabOutcome> {
+        let now = self
+            .store
+            .get_wanted(wanted_id)
+            .await?
+            .map_or_else(|| "deleted".to_string(), |w| w.state);
+        Ok(GrabOutcome::Refused(format!(
+            "item became {now} before the grab; nothing enqueued"
+        )))
+    }
+
+    /// Best effort, like every job event: no subscriber is not an error.
+    pub(crate) fn emit(&self, grab_id: i64, step: &str, reason: Option<&str>) {
+        let _ = self.events.send(grab_event(
+            grab_id,
+            serde_json::json!({
+                "step": step, "grab_id": grab_id, "reason": reason,
+            }),
+        ));
+    }
+}
+
+pub(crate) fn grab_event(grab_id: i64, detail: serde_json::Value) -> JobEvent {
+    JobEvent {
+        event_kind: JobEventKind::Progress,
+        id: grab_id,
+        job_kind: EVENT_KIND.into(),
+        attempt: None,
+        error: None,
+        is_terminal: None,
+        detail: Some(detail),
+    }
+}
+
+/// `coda/<wanted_id>-<8 hex of the batch id>`: one relative segment under
+/// slskd's download dir, unique per grab, and recognisable in events so
+/// soularr's downloads are never mistaken for coda's.
+pub(crate) fn destination(wanted_id: i64, batch: Uuid) -> String {
+    format!("coda/{wanted_id}-{}", &batch.simple().to_string()[..8])
+}
+
+fn first_failure(failures: &[EnqueueFailure]) -> String {
+    failures.first().map_or_else(
+        || "no failure detail".into(),
+        |f| format!("{}: {}", f.filename, f.message),
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    use axum::Json;
+    use axum::extract::{Path, Query, State};
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{delete, get, post};
+    use coda_core::clock::TestClock;
+    use coda_core::{NewCandidate, WantedSource};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::search::tests::{RG, StubCatalog, subject};
+
+    /// A scripted slskd transfer API.  `enqueue` is the status to answer
+    /// `POST /transfers/downloads/batches` with; `transfers` is what
+    /// `GET /transfers/downloads` and the batch lookup return.
+    pub(crate) struct MockTransfers {
+        pub enqueue: Mutex<u16>,
+        /// Files that fail on a 207.
+        pub fail_files: Mutex<Vec<String>>,
+        pub batches: Mutex<HashMap<String, Value>>,
+        pub events: Mutex<Vec<Value>>,
+        pub log: Mutex<Vec<String>>,
+        /// Answer the enqueue with a dropped connection, after recording it.
+        pub drop_enqueue: Mutex<bool>,
+    }
+
+    impl Default for MockTransfers {
+        fn default() -> Self {
+            Self {
+                enqueue: Mutex::new(201),
+                fail_files: Mutex::default(),
+                batches: Mutex::default(),
+                events: Mutex::default(),
+                log: Mutex::default(),
+                drop_enqueue: Mutex::new(false),
+            }
+        }
+    }
+
+    impl MockTransfers {
+        pub(crate) fn log(&self) -> Vec<String> {
+            self.log.lock().unwrap().clone()
+        }
+
+        /// Set every transfer of a batch to `state` with `bytes` done.
+        pub(crate) fn set_batch(&self, batch_id: &str, f: impl Fn(&mut Value)) {
+            let mut b = self.batches.lock().unwrap();
+            for t in b
+                .get_mut(batch_id)
+                .unwrap()
+                .get_mut("transfers")
+                .unwrap()
+                .as_array_mut()
+                .unwrap()
+            {
+                f(t);
+            }
+        }
+    }
+
+    pub(crate) fn transfer(batch_id: &str, user: &str, i: usize, f: &Value) -> Value {
+        json!({
+            "id": format!("{batch_id}-{i}"), "batchId": batch_id, "username": user,
+            "direction": "Download", "filename": f["filename"], "size": f["size"],
+            "state": "Queued, Remotely", "bytesTransferred": 0, "placeInQueue": 5,
+            "requestedAt": "2026-01-01T00:00:00Z", "averageSpeed": 0.0,
+            "bytesRemaining": f["size"], "percentComplete": 0.0
+        })
+    }
+
+    async fn enqueue(State(m): State<Arc<MockTransfers>>, Json(body): Json<Value>) -> Response {
+        let id = body["id"].as_str().unwrap().to_string();
+        let user = body["username"].as_str().unwrap().to_string();
+        m.log.lock().unwrap().push(format!(
+            "POST batches {id} dest={} files={}",
+            body["options"]["destination"].as_str().unwrap(),
+            body["files"].as_array().unwrap().len()
+        ));
+        if m.batches.lock().unwrap().contains_key(&id) {
+            return (
+                StatusCode::CONFLICT,
+                "A batch with the same ID already exists",
+            )
+                .into_response();
+        }
+        let status = *m.enqueue.lock().unwrap();
+        let failing = m.fail_files.lock().unwrap().clone();
+        let files = body["files"].as_array().unwrap();
+        let (ok, bad): (Vec<_>, Vec<_>) = files.iter().partition(|f| {
+            status == 201
+                || (status == 207
+                    && !failing.contains(&f["filename"].as_str().unwrap().to_string()))
+        });
+        let transfers: Vec<Value> = ok
+            .iter()
+            .enumerate()
+            .map(|(i, f)| transfer(&id, &user, i, f))
+            .collect();
+        let batch = json!({"id": id, "username": user, "direction": "Download",
+                           "createdAt": "2026-01-01T00:00:00Z", "transfers": transfers});
+        if !transfers.is_empty() {
+            m.batches.lock().unwrap().insert(id.clone(), batch.clone());
+        }
+        let dropped = *m.drop_enqueue.lock().unwrap();
+        if dropped {
+            *m.drop_enqueue.lock().unwrap() = false;
+            // The batch landed, the answer did not.
+            return (StatusCode::INTERNAL_SERVER_ERROR, "boom").into_response();
+        }
+        let failures: Vec<Value> = bad
+            .iter()
+            .map(|f| json!({"filename": f["filename"], "message": "File not shared."}))
+            .collect();
+        let code = StatusCode::from_u16(status).unwrap();
+        match status {
+            201 | 207 | 200 => {
+                (code, Json(json!({"batch": batch, "failures": failures}))).into_response()
+            }
+            _ => (code, "nope").into_response(),
+        }
+    }
+
+    async fn get_batch(State(m): State<Arc<MockTransfers>>, Path(id): Path<String>) -> Response {
+        match m.batches.lock().unwrap().get(&id) {
+            Some(b) => Json(b.clone()).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
+    }
+
+    async fn downloads(State(m): State<Arc<MockTransfers>>) -> Json<Value> {
+        let mut by_user: HashMap<String, Vec<Value>> = HashMap::new();
+        for b in m.batches.lock().unwrap().values() {
+            for t in b["transfers"].as_array().unwrap() {
+                by_user
+                    .entry(t["username"].as_str().unwrap().into())
+                    .or_default()
+                    .push(t.clone());
+            }
+        }
+        Json(Value::Array(
+            by_user
+                .into_iter()
+                .map(|(u, files)| json!({"username": u, "directories": [{"directory": "d", "fileCount": files.len(), "files": files}]}))
+                .collect(),
+        ))
+    }
+
+    async fn cancel(
+        State(m): State<Arc<MockTransfers>>,
+        Path((user, id)): Path<(String, String)>,
+    ) -> StatusCode {
+        m.log.lock().unwrap().push(format!("DELETE {user}/{id}"));
+        for b in m.batches.lock().unwrap().values_mut() {
+            for t in b["transfers"].as_array_mut().unwrap() {
+                if t["id"] == id.as_str() {
+                    t["state"] = json!("Completed, Cancelled");
+                }
+            }
+        }
+        StatusCode::NO_CONTENT
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Page {
+        offset: usize,
+        limit: usize,
+    }
+
+    async fn events(State(m): State<Arc<MockTransfers>>, Query(p): Query<Page>) -> Json<Value> {
+        m.log
+            .lock()
+            .unwrap()
+            .push(format!("GET events {} {}", p.offset, p.limit));
+        let ev = m.events.lock().unwrap();
+        Json(Value::Array(
+            ev.iter().skip(p.offset).take(p.limit).cloned().collect(),
+        ))
+    }
+
+    pub(crate) async fn serve_transfers(mock: MockTransfers) -> (String, Arc<MockTransfers>) {
+        let mock = Arc::new(mock);
+        let app = axum::Router::new()
+            .route("/api/v0/transfers/downloads/batches", post(enqueue))
+            .route("/api/v0/transfers/downloads/batches/{id}", get(get_batch))
+            .route("/api/v0/transfers/downloads", get(downloads))
+            .route("/api/v0/transfers/downloads/{user}/{id}", delete(cancel))
+            .route("/api/v0/events", get(events))
+            .with_state(mock.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (url, mock)
+    }
+
+    pub(crate) fn files_json(n: usize, folder: &str) -> String {
+        let files: Vec<Value> = (1..=n)
+            .map(|i| json!({"filename": format!("{folder}\\{i:02} Track.flac"), "size": 1000 * i, "code": 1, "extension": "flac", "isLocked": false}))
+            .collect();
+        serde_json::to_string(&files).unwrap()
+    }
+
+    pub(crate) fn cand(user: &str, score: f64, verdict: &str, files: String) -> NewCandidate {
+        NewCandidate {
+            username: user.into(),
+            remote_folder: format!("@@{user}\\Music\\Album"),
+            files,
+            score,
+            score_breakdown: "{}".into(),
+            reasons: "[]".into(),
+            matched_release_mbid: Some(crate::search::tests::RELEASE.into()),
+            verdict: verdict.into(),
+        }
+    }
+
+    pub(crate) struct Fx {
+        pub g: Grabber<StubCatalog>,
+        pub wanted: i64,
+        pub cands: Vec<i64>,
+        pub mock: Arc<MockTransfers>,
+        pub clock: Arc<TestClock>,
+    }
+
+    /// A wanted item in `candidates` with the given stored candidates (in
+    /// the order given) on one finished attempt.
+    pub(crate) async fn fixture(mock: MockTransfers, cands: Vec<NewCandidate>) -> Fx {
+        let dir = std::env::temp_dir().join(format!("coda-grab-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(TestClock::fixed(
+            std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000),
+        ));
+        let store = Store::open_with_clock(dir.join("coda.db"), clock.clone())
+            .await
+            .unwrap();
+        store
+            .add_wanted(RG, WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let wanted = store.list_wanted("wanted", 1).await.unwrap()[0].id;
+        let attempt = store.add_attempt(wanted, &store.now_iso()).await.unwrap();
+        let result = coda_core::AttemptResult {
+            outcome: "candidates".into(),
+            reason: None,
+            queries: vec![],
+            slskd_search_ids: vec![],
+            response_count: 0,
+            file_count: 0,
+        };
+        store
+            .finish_attempt(attempt, &store.now_iso(), &result, &cands)
+            .await
+            .unwrap();
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM candidate ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+        for (from, to) in [
+            (WantedState::Wanted, WantedState::Searching),
+            (WantedState::Searching, WantedState::Candidates),
+        ] {
+            store
+                .set_wanted_state_if(wanted, from, to, "t", "test")
+                .await
+                .unwrap();
+        }
+        let (url, mock) = serve_transfers(mock).await;
+        let slskd = SlskdClient::new(url, "k");
+        let g = Grabber {
+            gate: WriteGate::new(store.pool().clone(), slskd.clone()),
+            slskd,
+            store: store.clone(),
+            catalog: StubCatalog {
+                owned: false,
+                subject: Some(subject()),
+                pause_in: None,
+            },
+            jobs: Some(JobQueue::new(store.clone())),
+            events: JobQueue::new(store).event_sender(),
+        };
+        Fx {
+            g,
+            wanted,
+            cands: ids,
+            mock,
+            clock,
+        }
+    }
+
+    pub(crate) async fn state(g: &Grabber<StubCatalog>, id: i64) -> String {
+        g.store.get_wanted(id).await.unwrap().unwrap().state
+    }
+
+    async fn verdicts(g: &Grabber<StubCatalog>) -> Vec<String> {
+        sqlx::query_scalar("SELECT verdict FROM candidate ORDER BY id")
+            .fetch_all(g.store.pool())
+            .await
+            .unwrap()
+    }
+
+    fn three() -> Vec<NewCandidate> {
+        vec![
+            cand(
+                "alice",
+                0.95,
+                "auto_grab",
+                files_json(3, "@@alice\\Music\\Album"),
+            ),
+            cand(
+                "bob",
+                0.90,
+                "auto_grab",
+                files_json(3, "@@bob\\Music\\Album"),
+            ),
+            cand(
+                "carol",
+                0.60,
+                "below_floor",
+                files_json(3, "@@carol\\Music\\Album"),
+            ),
+        ]
+    }
+
+    #[tokio::test]
+    async fn manual_grab_201_records_the_row_first_and_enqueues_once() {
+        let fx = fixture(MockTransfers::default(), three()).await;
+        let out = fx.g.grab(fx.cands[2], GrabMode::Manual).await.unwrap();
+        let GrabOutcome::Enqueued { grab_id } = out else {
+            panic!("{out:?}")
+        };
+        let grab = fx.g.store.get_grab(grab_id).await.unwrap().unwrap();
+        assert_eq!(grab.state, "enqueued");
+        assert_eq!(grab.candidate_id, fx.cands[2]);
+        assert_eq!(
+            grab.destination,
+            format!(
+                "coda/{}-{}",
+                fx.wanted,
+                &grab.batch_id.replace('-', "")[..8]
+            )
+        );
+        assert_eq!(
+            fx.mock.log(),
+            [format!(
+                "POST batches {} dest={} files=3",
+                grab.batch_id, grab.destination
+            )]
+        );
+        assert_eq!(state(&fx.g, fx.wanted).await, "grabbing");
+        assert_eq!(verdicts(&fx.g).await[2], "manual_grab");
+        let outcome: String = sqlx::query_scalar("SELECT outcome FROM attempt")
+            .fetch_one(fx.g.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(outcome, "grabbed");
+        // A second grab while one is active is refused without a POST.
+        let again = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert!(matches!(again, GrabOutcome::Refused(_)), "{again:?}");
+        assert_eq!(fx.mock.log().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn auto_grab_needs_the_floor_which_starts_unreachable() {
+        let fx = fixture(MockTransfers::default(), three()).await;
+        assert_eq!(fx.g.auto_grab(fx.wanted).await.unwrap(), None);
+        let out = fx.g.grab(fx.cands[0], GrabMode::Auto).await.unwrap();
+        assert!(
+            matches!(&out, GrabOutcome::Refused(m) if m.contains(">= 2")),
+            "{out:?}"
+        );
+        assert!(fx.mock.log().is_empty());
+        fx.g.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        let out = fx.g.auto_grab(fx.wanted).await.unwrap().unwrap();
+        assert!(matches!(out, GrabOutcome::Enqueued { .. }), "{out:?}");
+        // The best one, and its verdict stays auto_grab.
+        let g = &fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap()[0];
+        assert_eq!(g.candidate_id, fx.cands[0]);
+        assert_eq!(verdicts(&fx.g).await[0], "auto_grab");
+    }
+
+    #[tokio::test]
+    async fn pause_is_respected_before_any_write() {
+        let fx = fixture(MockTransfers::default(), three()).await;
+        fx.g.store.set_acquisition_paused(true).await.unwrap();
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert_eq!(out, GrabOutcome::Refused("acquisition is paused".into()));
+        assert!(fx.mock.log().is_empty());
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+        assert!(
+            fx.g.store
+                .grabs_for_wanted(fx.wanted)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn owned_at_grab_time_enqueues_nothing() {
+        let mut fx = fixture(MockTransfers::default(), three()).await;
+        fx.g.catalog.owned = true;
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert!(matches!(out, GrabOutcome::Owned(_)), "{out:?}");
+        assert_eq!(state(&fx.g, fx.wanted).await, "owned");
+        assert!(fx.mock.log().is_empty());
+    }
+
+    #[tokio::test]
+    async fn all_failed_200_supersedes_and_moves_to_the_next_auto_candidate() {
+        let fx = fixture(
+            MockTransfers {
+                enqueue: Mutex::new(200),
+                ..Default::default()
+            },
+            three(),
+        )
+        .await;
+        fx.g.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        // alice failed, bob (auto) was tried and failed too; carol is below
+        // the floor, so the item waits for a person.
+        assert!(
+            matches!(&out, GrabOutcome::Failed { next: None, reason, .. } if reason.contains("none of 3")),
+            "{out:?}"
+        );
+        assert_eq!(fx.mock.log().len(), 2);
+        assert_eq!(
+            verdicts(&fx.g).await,
+            ["superseded", "superseded", "below_floor"]
+        );
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+        let reasons: String = sqlx::query_scalar("SELECT reasons FROM candidate WHERE id = ?1")
+            .bind(fx.cands[0])
+            .fetch_one(fx.g.store.pool())
+            .await
+            .unwrap();
+        assert!(reasons.contains("File not shared."), "{reasons}");
+    }
+
+    #[tokio::test]
+    async fn partial_207_cancels_what_was_enqueued() {
+        let fx = fixture(
+            MockTransfers {
+                enqueue: Mutex::new(207),
+                fail_files: Mutex::new(vec!["@@carol\\Music\\Album\\02 Track.flac".into()]),
+                ..Default::default()
+            },
+            three(),
+        )
+        .await;
+        let out = fx.g.grab(fx.cands[2], GrabMode::Manual).await.unwrap();
+        let GrabOutcome::Failed {
+            grab_id, reason, ..
+        } = out
+        else {
+            panic!("{out:?}")
+        };
+        assert!(reason.contains("2 of 3"), "{reason}");
+        let grab = fx.g.store.get_grab(grab_id).await.unwrap().unwrap();
+        assert_eq!(grab.state, "failed");
+        let log = fx.mock.log();
+        assert_eq!(
+            log[1..],
+            [
+                format!("DELETE carol/{}-0", grab.batch_id),
+                format!("DELETE carol/{}-1", grab.batch_id)
+            ]
+        );
+        // alice and bob are untried auto_grab candidates but the floor is
+        // unreachable, so the item waits for a person.
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    #[tokio::test]
+    async fn conflict_409_is_reconciled_never_retried() {
+        let fx = fixture(
+            MockTransfers {
+                drop_enqueue: Mutex::new(true),
+                ..Default::default()
+            },
+            three(),
+        )
+        .await;
+        // The POST lands but the answer is lost: the row stays pending.
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        let GrabOutcome::Pending { grab_id, .. } = out else {
+            panic!("{out:?}")
+        };
+        assert_eq!(
+            fx.g.store.get_grab(grab_id).await.unwrap().unwrap().state,
+            "pending"
+        );
+        // Resubmitting the same row: slskd says 409, coda reconciles.
+        let out = fx.g.submit(grab_id).await.unwrap();
+        assert_eq!(out, GrabOutcome::Enqueued { grab_id });
+        let grab = fx.g.store.get_grab(grab_id).await.unwrap().unwrap();
+        assert_eq!(grab.state, "enqueued");
+        assert!(grab.reason.unwrap().contains("409"));
+        assert_eq!(fx.mock.log().len(), 2, "one resubmit, no further retry");
+        assert_eq!(fx.mock.batches.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rejected_request_keeps_the_candidate() {
+        let fx = fixture(
+            MockTransfers {
+                enqueue: Mutex::new(400),
+                ..Default::default()
+            },
+            three(),
+        )
+        .await;
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert!(
+            matches!(out, GrabOutcome::Failed { next: None, .. }),
+            "{out:?}"
+        );
+        assert_eq!(verdicts(&fx.g).await[0], "auto_grab");
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    #[tokio::test]
+    async fn exhausted_fresh_list_waits_without_a_new_search() {
+        let fx = fixture(
+            MockTransfers {
+                enqueue: Mutex::new(200),
+                ..Default::default()
+            },
+            vec![cand(
+                "alice",
+                0.95,
+                "auto_grab",
+                files_json(2, "@@alice\\Music\\Album"),
+            )],
+        )
+        .await;
+        fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert_eq!(state(&fx.g, fx.wanted).await, "unavailable");
+        let searches: i64 = sqlx::query_scalar("SELECT count(*) FROM job WHERE kind = 'search'")
+            .fetch_one(fx.g.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(searches, 0);
+    }
+
+    #[tokio::test]
+    async fn exhausted_stale_list_searches_again() {
+        let fx = fixture(
+            MockTransfers {
+                enqueue: Mutex::new(200),
+                ..Default::default()
+            },
+            vec![cand(
+                "alice",
+                0.95,
+                "auto_grab",
+                files_json(2, "@@alice\\Music\\Album"),
+            )],
+        )
+        .await;
+        fx.clock.advance(FRESH_CANDIDATES + Duration::from_secs(60));
+        fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert_eq!(state(&fx.g, fx.wanted).await, "wanted");
+        let payload: String = sqlx::query_scalar("SELECT payload FROM job WHERE kind = 'search'")
+            .fetch_one(fx.g.store.pool())
+            .await
+            .unwrap();
+        assert_eq!(
+            payload,
+            format!(r#"{{"wanted_id":{},"priority":"background"}}"#, fx.wanted)
+        );
+    }
+}

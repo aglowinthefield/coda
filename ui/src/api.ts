@@ -34,6 +34,9 @@ export type Candidate = components['schemas']['CandidateOut']
 export type WantedRow = components['schemas']['WantedRowOut']
 export type MonitorState = components['schemas']['MonitorState']
 export type SearchQueued = components['schemas']['SearchQueuedOut']
+export type Grab = components['schemas']['GrabOut']
+export type Handoff = components['schemas']['HandoffOut']
+export type GrabResult = components['schemas']['GrabResultOut']
 export type WatchFilters = NonNullable<components['schemas']['AddWatchBody']['filters']>
 
 // The spec only says `string` for the state field; the valid values are
@@ -136,6 +139,12 @@ export const api = {
 
   /** Queues an interactive search; the result lands on the album's attempts. */
   searchNow: (id: number) => req<SearchQueued>(`/api/wanted/${id}/search`, { method: 'POST' }),
+
+  /** Grab one candidate by hand; 409 carries why not (paused, busy, superseded). */
+  grab: (candidateId: number) => req<GrabResult>(`/api/candidates/${candidateId}/grab`, { method: 'POST' }),
+
+  /** Send a hand-off the importer refused through it again. */
+  retryHandoff: (id: number) => req<void>(`/api/handoffs/${id}/retry`, { method: 'POST' }),
 
   replica: () => req<ReplicaInfo>('/api/replica'),
 

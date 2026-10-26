@@ -94,3 +94,29 @@ export function useSearchNow() {
     onSettled: () => void qc.invalidateQueries({ queryKey: ['album'] }),
   })
 }
+
+/** Grab a candidate; the result toasts and the album page refetches. */
+export function useGrab() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (candidateId: number) => api.grab(candidateId),
+    onSuccess: (r) => {
+      if (r.outcome === 'enqueued') toast.success('Sent to slskd')
+      else if (r.outcome === 'pending') toast.warning(`Waiting to send: ${r.reason}`)
+      else if (r.outcome === 'owned') toast.info(r.reason ?? 'Already in the library')
+      else toast.error(`Grab failed: ${r.reason}`)
+    },
+    onError: (e: Error) => toast.error(`Not grabbed: ${reason(e)}`),
+    onSettled: () => invalidateMonitoring(qc),
+  })
+}
+
+export function useRetryHandoff() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (handoffId: number) => api.retryHandoff(handoffId),
+    onSuccess: () => toast.info('Hand-off queued; the importer is called within 15 s'),
+    onError: (e: Error) => toast.error(`Not retried: ${reason(e)}`),
+    onSettled: () => void qc.invalidateQueries({ queryKey: ['album'] }),
+  })
+}

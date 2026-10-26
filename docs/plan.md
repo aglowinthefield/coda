@@ -21,7 +21,8 @@ Upstream is ~300k LOC of inherited Sonarr scaffolding (`NzbDrone.*` namespaces, 
 with 97 commits in the trailing year. Forking further is a losing position.
 
 **Outcome:** a small Rust service that owns discovery → wanted list → Soulseek acquisition, hands
-finished folders to betanin exactly as `soulport.py` does today, and reads ownership straight from
+finished folders to the configured importer (betanin exactly as `soulport.py` does today, wrtag, or a
+command), and reads ownership straight from
 beets. Metadata comes from a local MusicBrainz subset. No hosted metadata dependency, no silent
 rejections, no second source of truth about what we own.
 
@@ -208,7 +209,7 @@ candidate (id, attempt_id, username, remote_folder, files JSON, score,
 grab      (id, wanted_id, candidate_id, batch_id UNIQUE, destination UNIQUE,
            state, enqueued_at, bytes_transferred, bytes_total, last_progress_at)
 
-handoff   (id, grab_id, local_dir UNIQUE, betanin_status, betanin_body, at)
+handoff   (id, grab_id, local_dir UNIQUE, importer, outcome, detail, external_id, at, finished_at)
           -- the UNIQUE on local_dir IS the idempotency lock
 
 cursor    (name PK, value)       -- slskd event offset
@@ -374,12 +375,13 @@ by event `id`. The `data` field is a **JSON string — parse twice**. Filter
 `DownloadDirectoryComplete` where `localDirectoryName` starts with our `destination`; everything else
 is soularr's. **This is what lets both systems run side by side without double hand-off.**
 
-**Hand-off preserves soulport's exact contract:**
+**Hand-off goes to the configured importer (betanin, wrtag, or a command; ADR 0007).** The
+betanin importer preserves soulport's exact contract:
 `POST {betanin}/api/torrents/`, `X-API-Key`, form `path=<parent dir, betanin-side>` + `name=<album dir>`.
 
 Idempotency: `INSERT INTO handoff (local_dir, …)` **first** — the UNIQUE constraint is the lock; on
-conflict, stop. Then POST, then record status. A crash between insert and POST leaves
-`betanin_status IS NULL` for a reconciler to retry. Strictly better than soulport's read-modify-write
+conflict, stop. Then call the importer, then record its outcome. A crash between insert and call
+leaves `outcome IS NULL` for a reconciler to retry. Strictly better than soulport's read-modify-write
 `state.json`, which loses entries on concurrent writes and unclean shutdown.
 
 **Unicode:** take `localDirectoryName` **verbatim**. Never reconstruct from `remoteDirectoryName`,
@@ -401,7 +403,7 @@ candidate list is <24h old** — the second big reason to persist candidates, an
 the search budget.
 
 **⚠ Multi-disc hazard — most likely correctness bug in the design.** `DownloadDirectoryComplete`
-fires **per directory**, so a `CD1/`+`CD2/` album emits two events and naive consumption hands betanin
+fires **per directory**, so a `CD1/`+`CD2/` album emits two events and naive consumption hands the importer
 two half-albums, which it will import as two broken albums into the real library. Treat the event as a
 *trigger to check the batch*, not the hand-off decision: hold until every transfer in `grab.batch_id`
 is terminal (`GET /transfers/downloads/batches/{id}`), then hand off the **common parent**.
@@ -455,7 +457,7 @@ displayed; **`POST .../batches` is not wired up.** Most important staging decisi
 iterate the matcher against live Soulseek data with zero download risk and zero soularr interaction.
 
 **M4 — enqueue + monitor + hand-off (~1 week).** Batch enqueue, poller, event consumer, stall
-watchdog, re-sourcing, betanin hand-off. Start with `auto_grab_floor` impossibly high — **manual
+watchdog, re-sourcing, hand-off to the configured importer. Start with `auto_grab_floor` impossibly high — **manual
 grabs only** — then lower as confidence grows.
 
 **M5 — parallel run, then cutover (2 weeks).** coda writes `destination=coda/…`; soularr keeps its
@@ -484,7 +486,7 @@ MB replication · cover art · anything touching audio files.
 | M1 | Row counts vs MB statistics ±1%. Spot-check 5 of 32 labels against musicbrainz.org. `EXPLAIN ANALYZE` each of the 4 query shapes <100ms. Ownership: true for 20 known-owned RGs, false for 20 known-wanted. |
 | M2 | Discovery over all 32 labels; eyeball vs the current Lidarr list. Kill mid-job → resumes without duplicating. |
 | M3 | precision@1 on the golden 50. Inspect 20 rejections, confirm each reason correct and legible. Candidates-in ≡ candidates-stored (zero silent drops). |
-| M4 | Grab an already-owned album to a scratch destination, hand off to a **third betanin** on a throwaway beets library. Kill coda mid-download → no double hand-off. Replay a batch id → 409 handled. Grab from a dead peer → stall path fires. |
+| M4 | Grab an already-owned album to a scratch destination, hand off to a **throwaway importer** (a third betanin, or wrtag) on a throwaway beets library. Kill coda mid-download → no double hand-off. Replay a batch id → 409 handled. Grab from a dead peer → stall path fires. |
 | M5 | Two weeks parallel; zero duplicate downloads; diff coda's grabs vs soularr's. |
 
 **Not disturbing the live stack — non-negotiable:**
@@ -493,7 +495,7 @@ MB replication · cover art · anything touching audio files.
   land where soulport looks.
 - **M1–M3 make zero write calls to slskd.** The only slskd writes in the entire system are
   `POST /searches` and `POST .../batches`.
-- Test hand-offs go to a third betanin with a throwaway library until M5.
+- Test hand-offs go to a throwaway importer (a third betanin, or wrtag) with a throwaway library until M5.
 - **⚠ During parallel running, two systems drive searches on one Soulseek account** — roughly double
   ban exposure. Either run coda's governor very low (1 search / 2 min) during overlap, or pause
   soularr during coda evaluation windows. Do not run both at full tilt.
