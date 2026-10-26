@@ -3,11 +3,12 @@
 //! Plain data owned by coda-mb, loaded fresh per decision: track lengths and
 //! aliases are MB facts, so nothing here is ever persisted in coda.db.
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{Error, MbReplica};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchSubject {
     pub rg_mbid: Uuid,
     pub title: String,
@@ -21,7 +22,7 @@ pub struct MatchSubject {
     pub releases: Vec<ReleaseTracklist>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtistAlias {
     pub artist_mbid: Uuid,
     pub name: String,
@@ -33,7 +34,7 @@ pub struct ArtistAlias {
     pub alias_type: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTracklist {
     pub release_mbid: Uuid,
     pub title: String,

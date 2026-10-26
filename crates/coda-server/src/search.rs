@@ -537,6 +537,8 @@ fn to_new_candidate((c, card): &(CandidateFolder, ScoreCard)) -> NewCandidate {
     }
 }
 
+#[cfg(test)]
+mod golden;
 
 #[cfg(test)]
 pub(crate) mod tests {
