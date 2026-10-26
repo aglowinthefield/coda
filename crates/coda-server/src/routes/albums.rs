@@ -175,13 +175,7 @@ async fn album_detail(
 ) -> ApiResult<Json<AlbumOut>> {
     // Unlike list views, this page has nothing to show without MB, so an
     // outage is an error rather than a degraded page.
-    let album = state.hydrator.album(rg).await.map_err(|e| {
-        tracing::warn!(error = %e, "MB replica unavailable for album page");
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "MusicBrainz replica unavailable".into(),
-        )
-    })?;
+    let album = state.hydrator.album(rg).await.map_err(replica_error)?;
     let Some(album) = album else {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -216,13 +210,7 @@ async fn album_detail(
         state.hydrator.beets_albums(&rg_str, &release_ids),
         state.store.wanted_by_rg_mbid(&rg_str),
     );
-    let tracks = tracks.map_err(|e| {
-        tracing::warn!(error = %e, "MB replica unavailable for tracklist");
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "MusicBrainz replica unavailable".into(),
-        )
-    })?;
+    let tracks = tracks.map_err(replica_error)?;
     // A beets outage degrades the page rather than failing it, and says so
     // in `library_available` so "not owned" is not read as a fact.
     let (library, library_available) = match library {
@@ -332,6 +320,29 @@ async fn album_detail(
     }))
 }
 
+/// Only a connection or pool failure means the replica is unavailable.
+/// Query and decode bugs must surface as internal errors, not outages.
+fn replica_error(error: coda_mb::Error) -> ApiError {
+    let coda_mb::Error::Sqlx(ref source) = error;
+    let unavailable = matches!(
+        source,
+        sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+    );
+    if unavailable {
+        tracing::warn!(error = %error, "MB replica unavailable for album page");
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MusicBrainz replica unavailable".into(),
+        )
+    } else {
+        tracing::error!(error = %error, "MB query failed for album page");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -374,6 +385,27 @@ mod tests {
             .await
             .unwrap();
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn query_errors_are_not_reported_as_outages() {
+        for error in [
+            sqlx::Error::RowNotFound,
+            sqlx::Error::ColumnNotFound("title".into()),
+        ] {
+            let out = super::replica_error(error.into());
+            assert_eq!(out.0, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(out.1, "internal error");
+        }
+        for error in [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::PoolClosed,
+            sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+        ] {
+            let out = super::replica_error(error.into());
+            assert_eq!(out.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(out.1, "MusicBrainz replica unavailable");
+        }
     }
 
     #[tokio::test]
