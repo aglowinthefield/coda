@@ -43,7 +43,11 @@ pub struct SearchRequest {
     /// after a 429 reuses it.
     pub id: Uuid,
     pub search_text: String,
-    /// Seconds; the spec's minimum is 5.
+    /// Milliseconds, despite the spec's "in seconds" (default 15, min 5).
+    /// slskd 0.26.2 hands the value to Soulseek.NET unscaled: a live search
+    /// sent with 20 ended `Completed, TimedOut` 25 ms after it started, with
+    /// no responses, for every query; the same query with 20000 ran 23 s and
+    /// returned 31 responses (M3 acceptance, docs/acceptance/m3.md).
     pub search_timeout: u32,
     pub filter_responses: bool,
     /// Server-side drop of responses with fewer files; set from MB's minimum
@@ -62,7 +66,7 @@ impl SearchRequest {
         Self {
             id: Uuid::new_v4(),
             search_text: search_text.into(),
-            search_timeout: 20,
+            search_timeout: 20_000,
             filter_responses: true,
             minimum_response_file_count: 1,
             minimum_peer_upload_speed: 30_000,

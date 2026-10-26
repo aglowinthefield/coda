@@ -134,7 +134,7 @@ fn request_carries_plan_defaults_in_camel_case() {
         serde_json::json!({
             "id": req.id.to_string(),
             "searchText": "Faye Wong",
-            "searchTimeout": 20,
+            "searchTimeout": 20000,
             "filterResponses": true,
             "minimumResponseFileCount": 1,
             "minimumPeerUploadSpeed": 30000,
