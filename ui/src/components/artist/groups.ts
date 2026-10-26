@@ -24,9 +24,13 @@ export function byYear(a: ArtistReleaseGroup, b: ArtistReleaseGroup) {
   return (a.first_year ?? 9999) - (b.first_year ?? 9999) || a.title.localeCompare(b.title)
 }
 
-export type GroupStatus = 'owned' | 'wanted' | 'missing'
+export type GroupStatus = 'owned' | 'wanted' | 'paused' | 'missing'
+
+/** Wanted states coda is still acting on; the server's completeness counts use the same set. */
+const ACTIVE = new Set(['wanted', 'searching', 'candidates', 'grabbing'])
 
 export function statusOf(g: ArtistReleaseGroup): GroupStatus {
   if (g.owned) return 'owned'
-  return g.wanted ? 'wanted' : 'missing'
+  if (g.wanted?.state === 'paused') return 'paused'
+  return g.wanted && ACTIVE.has(g.wanted.state) ? 'wanted' : 'missing'
 }

@@ -7,6 +7,7 @@ import { CompletenessMeter } from '@/components/artist/completeness-meter'
 import { BUCKET_TITLE, TYPE_BUCKETS, bucketOf, byYear, type TypeBucket } from '@/components/artist/groups'
 import { MonitorArtist } from '@/components/artist/monitor-artist'
 import { ReleaseGroupTable } from '@/components/artist/release-group-table'
+import { LibraryUnavailable } from '@/components/library-unavailable'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -77,6 +78,7 @@ export function Artist() {
         <MonitorArtist key={page.watch?.id ?? 'none'} page={page} />
       </header>
 
+      <LibraryUnavailable available={page.library_available} />
       <CompletenessMeter page={page} />
 
       <div className="mt-8 mb-5 flex flex-wrap items-center justify-between gap-4">

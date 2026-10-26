@@ -12,6 +12,7 @@ import type { PendingSearch } from '@/components/album/pending-search'
 import { SearchNowButton } from '@/components/album/search-now'
 import { AlbumSection } from '@/components/album/section'
 import { Tracklist } from '@/components/album/tracklist'
+import { LibraryUnavailable } from '@/components/library-unavailable'
 import { Badge } from '@/components/ui/badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatDuration, plural } from '@/lib/format'
@@ -90,6 +91,7 @@ export function Album() {
           ‹ {firstArtist.name}
         </Link>
       )}
+      <LibraryUnavailable available={a.library_available} />
       <header className="mb-8 flex flex-wrap items-start justify-between gap-x-6 gap-y-4">
         <div className="min-w-0">
           <h1 className="font-heading text-4xl font-semibold tracking-tight text-balance">{a.title}</h1>
