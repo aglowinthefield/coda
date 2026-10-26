@@ -651,7 +651,7 @@
             "description": "No such wanted item"
           },
           "409": {
-            "description": "Transition not allowed from the current state"
+            "description": "Transition not allowed from the current state, or the state changed between the read and the write"
           }
         },
         "security": [

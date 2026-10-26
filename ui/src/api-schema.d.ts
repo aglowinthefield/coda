@@ -1361,7 +1361,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Transition not allowed from the current state */
+            /** @description Transition not allowed from the current state, or the state changed between the read and the write */
             409: {
                 headers: {
                     [name: string]: unknown;
