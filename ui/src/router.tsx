@@ -4,6 +4,7 @@ import {
   createRouter,
   redirect,
 } from '@tanstack/react-router'
+import { Library } from './routes/Library'
 import { Login } from './routes/Login'
 import { RootLayout } from './routes/RootLayout'
 import { Watches } from './routes/Watches'
@@ -26,6 +27,13 @@ async function requireAuth() {
     throw redirect({ to: '/login' })
   }
 }
+
+const libraryRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/library',
+  beforeLoad: requireAuth,
+  component: Library,
+})
 
 const watchesRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -52,6 +60,7 @@ const indexRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   indexRoute,
   loginRoute,
+  libraryRoute,
   watchesRoute,
   wantedRoute,
 ])
