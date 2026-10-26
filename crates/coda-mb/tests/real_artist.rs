@@ -57,6 +57,16 @@ async fn exact_name_ranks_first() {
 }
 
 #[tokio::test]
+async fn common_word_search_keeps_exact_matches_first() {
+    let mb = replica!();
+    let hits = mb.search_artists("the", 5).await.unwrap();
+    assert_eq!(hits[0].name.to_lowercase(), "the");
+    let hits = mb.search_artists("the the", 5).await.unwrap();
+    assert_eq!(hits[0].mbid, id("a7409219-a681-4072-adb2-5285106ce6f2"));
+    assert_eq!(hits[0].name, "The The");
+}
+
+#[tokio::test]
 async fn search_is_case_insensitive() {
     let mb = replica!();
     let hits = mb.search_artists("boards of canada", 5).await.unwrap();
@@ -97,10 +107,12 @@ async fn artist_info_reads_the_header_and_misses_cleanly() {
 #[tokio::test]
 async fn all_release_groups_are_unfiltered_with_years_and_releases() {
     let mb = replica!();
-    let groups = mb
-        .artist_all_release_groups(id(BOARDS_OF_CANADA))
+    let page = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA), 2000)
         .await
         .unwrap();
+    assert_eq!(page.total, page.groups.len() as i64);
+    let groups = page.groups;
     let find = |m: &str| {
         groups
             .iter()
@@ -124,4 +136,24 @@ async fn all_release_groups_are_unfiltered_with_years_and_releases() {
         groups.iter().any(|g| !TypeFilter::default().accepts(g)),
         "expected compilations/singles/live groups the default filter rejects"
     );
+}
+
+/// The cap keeps the oldest groups, in the same order as the uncapped list,
+/// and `total` still counts every group.
+#[tokio::test]
+async fn release_groups_cap_keeps_the_oldest_and_reports_the_total() {
+    let mb = replica!();
+    let all = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA), 2000)
+        .await
+        .unwrap();
+    let cut = mb
+        .artist_all_release_groups(id(BOARDS_OF_CANADA), 3)
+        .await
+        .unwrap();
+    assert_eq!(cut.total, all.total);
+    assert_eq!(cut.groups, all.groups[..3]);
+    // Oldest first: BoC's earliest groups predate Music Has the Right to
+    // Children (1998).
+    assert!(cut.groups.iter().all(|g| g.first_year.unwrap() < 1998));
 }

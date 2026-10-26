@@ -7,6 +7,7 @@
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use coda_core::WantedState;
 use coda_mb::{ArtistInfo, TypeFilter};
 use serde::{Deserialize, Serialize};
 use utoipa_axum::router::OpenApiRouter;
@@ -78,6 +79,16 @@ struct ArtistSearchHit {
     watch_id: Option<i64>,
 }
 
+/// Artist search results.
+#[derive(Serialize, utoipa::ToSchema)]
+struct ArtistSearchOut {
+    /// False when beets could not be read: every `in_library` is then 0
+    /// because nothing is known, not because nothing is held.
+    library_available: bool,
+    /// Best match first.
+    artists: Vec<ArtistSearchHit>,
+}
+
 /// Search MusicBrainz artists by name.
 ///
 /// Exact name matches rank first, then exact sort-name or alias matches (so
@@ -87,7 +98,7 @@ struct ArtistSearchHit {
     path = "/api/artists/search",
     params(ArtistSearchQuery),
     responses(
-        (status = 200, description = "Matching artists, best first", body = Vec<ArtistSearchHit>),
+        (status = 200, description = "Matching artists, best first", body = ArtistSearchOut),
         (status = 401, description = "Not signed in")
     ),
     security(("cookieAuth" = [])),
@@ -96,22 +107,25 @@ struct ArtistSearchHit {
 async fn search_artists(
     State(state): State<Shared>,
     Query(q): Query<ArtistSearchQuery>,
-) -> ApiResult<Json<Vec<ArtistSearchHit>>> {
+) -> ApiResult<Json<ArtistSearchOut>> {
     let limit = q.limit.clamp(1, 100);
-    let hits = state.hydrator.search_artists(&q.q, limit).await?;
+    let found = state.hydrator.search_artists(&q.q, limit).await?;
 
-    let ids: Vec<String> = hits.iter().map(|(a, _)| a.mbid.to_string()).collect();
+    let ids: Vec<String> = found.hits.iter().map(|(a, _)| a.mbid.to_string()).collect();
     let watches = state.store.artist_watches_by_mbids(&ids).await?;
 
-    Ok(Json(
-        hits.into_iter()
+    Ok(Json(ArtistSearchOut {
+        library_available: found.library_available,
+        artists: found
+            .hits
+            .into_iter()
             .map(|(a, in_library)| ArtistSearchHit {
                 watch_id: watches.get(&a.mbid.to_string()).map(|w| w.id),
                 in_library,
                 artist: a.into(),
             })
             .collect(),
-    ))
+    }))
 }
 
 /// The artist watch behind the "monitor artist" toggle.
@@ -152,11 +166,17 @@ struct Completeness {
     total: i64,
     /// Held by beets.
     owned: i64,
-    /// Not held, but tracked in the wanted list (any state).
+    /// Not held, and being acquired: wanted, searching, candidates or
+    /// grabbing.
     wanted: i64,
+    /// Not held, tracked but unmonitored (`paused`). Unavailable, handed-off
+    /// and owned rows are in neither count.
+    paused: i64,
 }
 
-/// Completeness for every group and for the groups passing the filter.
+/// Completeness for every listed group and for the listed groups passing
+/// the filter. When the page is `truncated` these cover the listed groups
+/// only: ownership of the rest is not checked.
 #[derive(Serialize, utoipa::ToSchema)]
 struct ArtistCompleteness {
     all: Completeness,
@@ -176,10 +196,20 @@ struct EffectiveFilter {
 #[derive(Serialize, utoipa::ToSchema)]
 struct ArtistPageOut {
     artist: ArtistHeader,
+    /// False when beets could not be read: every `owned` is then false and
+    /// the owned counts 0 because nothing is known, not because nothing is
+    /// held.
+    library_available: bool,
     watch: Option<ArtistWatchOut>,
     filter: EffectiveFilter,
     completeness: ArtistCompleteness,
-    /// Every release group the artist leads, oldest first. Unfiltered: the
+    /// How many release groups the artist leads in all.
+    total_release_groups: i64,
+    /// True when `release_groups` holds only the oldest of
+    /// `total_release_groups` (the cap is 2000); `completeness` then covers
+    /// the listed groups only.
+    truncated: bool,
+    /// The release groups the artist leads, oldest first. Unfiltered: the
     /// UI filters.
     release_groups: Vec<ArtistReleaseGroupOut>,
 }
@@ -227,6 +257,8 @@ async fn get_artist(
         .map(|w| type_filter_from_json(&w.filters))
         .unwrap_or_default();
 
+    let total_release_groups = page.total_release_groups;
+    let truncated = (page.release_groups.len() as i64) < total_release_groups;
     let release_groups: Vec<ArtistReleaseGroupOut> = page
         .release_groups
         .into_iter()
@@ -247,6 +279,7 @@ async fn get_artist(
 
     Ok(Json(ArtistPageOut {
         artist: page.artist.into(),
+        library_available: page.library_available,
         completeness: ArtistCompleteness {
             all: completeness(release_groups.iter()),
             filtered: completeness(release_groups.iter().filter(|g| g.in_filter)),
@@ -257,6 +290,8 @@ async fn get_artist(
             enabled: w.enabled,
             filters: serde_json::from_str(&w.filters).unwrap_or(serde_json::Value::Null),
         }),
+        total_release_groups,
+        truncated,
         release_groups,
     }))
 }
@@ -264,10 +299,18 @@ async fn get_artist(
 fn completeness<'a>(groups: impl Iterator<Item = &'a ArtistReleaseGroupOut>) -> Completeness {
     groups.fold(Completeness::default(), |mut c, g| {
         c.total += 1;
+        let state = g.wanted.as_ref().and_then(|w| WantedState::parse(&w.state));
         if g.owned {
             c.owned += 1;
-        } else if g.wanted.is_some() {
-            c.wanted += 1;
+        } else if let Some(s) = state {
+            match s {
+                WantedState::Wanted
+                | WantedState::Searching
+                | WantedState::Candidates
+                | WantedState::Grabbing => c.wanted += 1,
+                WantedState::Paused => c.paused += 1,
+                WantedState::HandedOff | WantedState::Owned | WantedState::Unavailable => {}
+            }
         }
         c
     })
@@ -324,7 +367,8 @@ mod tests {
         let (status, body) =
             call(state, "/api/artists/search?q=Boards%20of%20Canada&limit=5").await;
         assert_eq!(status, StatusCode::OK);
-        let top = &body[0];
+        assert_eq!(body["library_available"], true);
+        let top = &body["artists"][0];
         assert_eq!(top["mbid"], BOC);
         assert_eq!(top["name"], "Boards of Canada");
         assert_eq!(top["type"], "Group");
@@ -332,6 +376,29 @@ mod tests {
         assert_eq!(top["begin_year"], 1986);
         assert_eq!(top["watch_id"], watch);
         assert!(top["in_library"].as_i64().unwrap() >= 10, "{top}");
+    }
+
+    /// Bach leads 5,779 groups in the replica: the page keeps the oldest
+    /// 2000 and says so, and completeness covers what is listed.
+    #[tokio::test]
+    async fn a_giant_artist_page_is_capped_and_flagged() {
+        const BACH: &str = "24f1766e-9635-4d58-a4d4-9413f9f98a4c";
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let (status, body) = call(state, &format!("/api/artists/{BACH}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["artist"]["name"], "Johann Sebastian Bach");
+        assert_eq!(body["truncated"], true);
+        assert_eq!(body["total_release_groups"], 5779);
+        let groups = body["release_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 2000);
+        assert_eq!(body["completeness"]["all"]["total"], 2000);
+        let years: Vec<i64> = groups
+            .iter()
+            .map(|g| g["first_year"].as_i64().unwrap_or(i64::MAX))
+            .collect();
+        assert!(years.is_sorted(), "oldest first");
     }
 
     #[tokio::test]
@@ -347,6 +414,7 @@ mod tests {
         let (status, body) = call(state, &format!("/api/artists/{BOC}")).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["artist"]["name"], "Boards of Canada");
+        assert_eq!(body["library_available"], true);
         assert_eq!(body["watch"], Value::Null);
         // Not watched: discovery's default filter applies.
         assert_eq!(
@@ -370,10 +438,16 @@ mod tests {
         assert_eq!(catalog["wanted"]["state"], "wanted");
         assert!(catalog["wanted"]["id"].as_i64().is_some());
 
+        assert_eq!(body["truncated"], false);
+        assert_eq!(
+            body["total_release_groups"].as_u64().unwrap() as usize,
+            groups.len()
+        );
         let all = &body["completeness"]["all"];
         let filtered = &body["completeness"]["filtered"];
         assert_eq!(all["total"].as_u64().unwrap() as usize, groups.len());
         assert_eq!(all["wanted"], 1);
+        assert_eq!(all["paused"], 0);
         assert!(filtered["total"].as_i64() < all["total"].as_i64());
         assert!(filtered["owned"].as_i64().unwrap() >= 1);
     }
@@ -408,6 +482,32 @@ mod tests {
         );
     }
 
+    /// A beets outage is flagged, not passed off as "owns nothing".
+    #[tokio::test]
+    async fn beets_down_is_flagged_on_search_and_page() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let mut inner = std::sync::Arc::into_inner(state).unwrap();
+        inner.hydrator = inner.hydrator.with_beets_down().await;
+        let state = std::sync::Arc::new(inner);
+
+        let (status, body) = call(
+            state.clone(),
+            "/api/artists/search?q=Boards%20of%20Canada&limit=1",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["library_available"], false);
+        assert_eq!(body["artists"][0]["mbid"], BOC);
+        assert_eq!(body["artists"][0]["in_library"], 0);
+
+        let (status, body) = call(state, &format!("/api/artists/{BOC}")).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["library_available"], false);
+        assert_eq!(body["completeness"]["all"]["owned"], 0);
+    }
+
     #[tokio::test]
     async fn unknown_artist_is_404() {
         let Some(state) = live_state().await else {
@@ -417,7 +517,7 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
-    fn rg(owned: bool, wanted: bool, in_filter: bool) -> ArtistReleaseGroupOut {
+    fn rg(owned: bool, wanted: Option<&str>, in_filter: bool) -> ArtistReleaseGroupOut {
         ArtistReleaseGroupOut {
             mbid: String::new(),
             title: String::new(),
@@ -425,9 +525,9 @@ mod tests {
             secondary_types: vec![],
             first_year: None,
             owned,
-            wanted: wanted.then(|| WantedRef {
+            wanted: wanted.map(|state| WantedRef {
                 id: 1,
-                state: "wanted".into(),
+                state: state.into(),
             }),
             in_filter,
         }
@@ -436,16 +536,17 @@ mod tests {
     #[test]
     fn owned_wins_over_wanted_in_counts() {
         let groups = [
-            rg(true, true, true),
-            rg(false, true, true),
-            rg(false, false, false),
+            rg(true, Some("wanted"), true),
+            rg(false, Some("wanted"), true),
+            rg(false, None, false),
         ];
         assert_eq!(
             completeness(groups.iter()),
             Completeness {
                 total: 3,
                 owned: 1,
-                wanted: 1
+                wanted: 1,
+                paused: 0,
             }
         );
         assert_eq!(
@@ -453,7 +554,37 @@ mod tests {
             Completeness {
                 total: 2,
                 owned: 1,
-                wanted: 1
+                wanted: 1,
+                paused: 0,
+            }
+        );
+    }
+
+    /// Only active states count as wanted; paused is its own count, and
+    /// done or given-up rows are in neither.
+    #[test]
+    fn wanted_counts_active_states_and_paused_separately() {
+        let groups: Vec<_> = [
+            "wanted",
+            "searching",
+            "candidates",
+            "grabbing",
+            "paused",
+            "paused",
+            "unavailable",
+            "handed_off",
+            "owned",
+        ]
+        .into_iter()
+        .map(|s| rg(false, Some(s), true))
+        .collect();
+        assert_eq!(
+            completeness(groups.iter()),
+            Completeness {
+                total: 9,
+                owned: 0,
+                wanted: 4,
+                paused: 2,
             }
         );
     }

@@ -181,7 +181,8 @@ async fn list_wanted(
         (status = 201, description = "Added to wanted list", body = AddWantedOut),
         (status = 200, description = "Already tracked or already owned", body = AddWantedOut),
         (status = 401, description = "Not signed in"),
-        (status = 404, description = "MBID not in replica")
+        (status = 404, description = "MBID not in replica"),
+        (status = 503, description = "Ownership could not be checked (beets or the replica unreachable); nothing queued")
     ),
     security(("cookieAuth" = [])),
     tag = "wanted"
@@ -215,13 +216,19 @@ async fn add_wanted(
         ));
     }
 
-    // If beets is down, skip the ownership check and add the item. A false
-    // "not owned" is safer than refusing to queue music the user wants.
-    let is_owned = match state.hydrator.owns(&mbid, &[]).await {
-        Ok(result) => result.is_some(),
+    // The same check the search job makes, release-id fallback included, so
+    // an album the album and artist pages show as owned (beets tagged it
+    // with a release of this group under an older group id) is not queued.
+    // If ownership cannot be checked, refuse: queueing on a guess is how
+    // duplicates get downloaded, and the user can retry once beets is back.
+    let is_owned = match state.hydrator.owned_at_decision(body.rg_mbid).await {
+        Ok(by) => by.is_some(),
         Err(e) => {
-            tracing::warn!(error = %e, "beets library unavailable; ownership check skipped for add_wanted");
-            false
+            tracing::warn!(error = %e, "ownership check failed; not queueing");
+            return Err(ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "cannot check whether beets already holds this album; try again when the library is reachable".into(),
+            ));
         }
     };
     if is_owned {
@@ -280,7 +287,7 @@ async fn add_wanted(
         (status = 400, description = "Body is not {state: paused|wanted}"),
         (status = 401, description = "Not signed in"),
         (status = 404, description = "No such wanted item"),
-        (status = 409, description = "Transition not allowed from the current state")
+        (status = 409, description = "Transition not allowed from the current state, or the state changed between the read and the write")
     ),
     security(("cookieAuth" = [])),
     tag = "wanted"
@@ -305,47 +312,13 @@ async fn patch_wanted(
             "no such wanted item".into(),
         ));
     };
-    let from = WantedState::parse(&item.state);
-    let (to, reason) = match body.state {
-        MonitorState::Paused => (WantedState::Paused, "unmonitored"),
-        MonitorState::Wanted => (WantedState::Wanted, "monitored"),
-    };
-
-    if from != Some(to) {
-        let refusal = match (from, to) {
-            (Some(WantedState::Searching), WantedState::Paused) => {
-                Some("a search is running; unmonitor after it finishes".to_string())
-            }
-            (Some(WantedState::Grabbing), WantedState::Paused) => {
-                Some("a download is in progress; unmonitor after it finishes".to_string())
-            }
-            // Re-monitoring is only for paused items: owned, handed-off and
-            // unavailable items have their own ways back to wanted.
-            (Some(WantedState::Paused), WantedState::Wanted) => None,
-            (_, WantedState::Wanted) => Some(format!(
-                "only a paused item can be monitored again; this one is {}",
-                item.state
-            )),
-            (Some(WantedState::Wanted | WantedState::Candidates), WantedState::Paused) => None,
-            _ => Some(format!("cannot unmonitor an item that is {}", item.state)),
-        };
-        if let Some(msg) = refusal {
-            return Err(ApiError(StatusCode::CONFLICT, msg));
-        }
-        match state.store.set_wanted_state(id, to, reason, "user").await {
-            Ok(()) => {}
-            // The state moved between our read and the write.
-            Err(coda_core::Error::IllegalTransition { from, .. }) => {
-                return Err(ApiError(
-                    StatusCode::CONFLICT,
-                    format!(
-                        "state changed to {} meanwhile; reload and retry",
-                        from.as_str()
-                    ),
-                ));
-            }
-            Err(e) => return Err(e.into()),
-        }
+    // The DB CHECK admits only known states.
+    let from = WantedState::parse(&item.state).ok_or_else(|| {
+        tracing::error!(id, state = %item.state, "unknown wanted.state");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+    })?;
+    if let Some((to, reason)) = decide_patch(from, body.state)? {
+        apply_patch(&state.store, id, from, to, reason).await?;
     }
 
     let row = state
@@ -356,6 +329,79 @@ async fn patch_wanted(
     Ok(Json(row.into()))
 }
 
+/// The transition a PATCH asks for from `from`: `None` when the item is
+/// already there (a no-op), 409 with the reason when it is refused.
+fn decide_patch(
+    from: WantedState,
+    want: MonitorState,
+) -> ApiResult<Option<(WantedState, &'static str)>> {
+    let (to, reason) = match want {
+        MonitorState::Paused => (WantedState::Paused, "unmonitored"),
+        MonitorState::Wanted => (WantedState::Wanted, "monitored"),
+    };
+    if from == to {
+        return Ok(None);
+    }
+    let refusal = match (from, to) {
+        (WantedState::Searching, WantedState::Paused) => {
+            Some("a search is running; unmonitor after it finishes".to_string())
+        }
+        (WantedState::Grabbing, WantedState::Paused) => {
+            Some("a download is in progress; unmonitor after it finishes".to_string())
+        }
+        // Re-monitoring is only for paused items: owned, handed-off and
+        // unavailable items have their own ways back to wanted.
+        (WantedState::Paused, WantedState::Wanted) => None,
+        (_, WantedState::Wanted) => Some(format!(
+            "only a paused item can be monitored again; this one is {}",
+            from.as_str()
+        )),
+        // Unavailable items are re-searched by the sweep, so they must be
+        // unmonitorable like any other item the jobs act on.
+        (
+            WantedState::Wanted | WantedState::Candidates | WantedState::Unavailable,
+            WantedState::Paused,
+        ) => None,
+        _ => Some(format!(
+            "cannot unmonitor an item that is {}",
+            from.as_str()
+        )),
+    };
+    match refusal {
+        Some(msg) => Err(ApiError(StatusCode::CONFLICT, msg)),
+        None => Ok(Some((to, reason))),
+    }
+}
+
+/// Write the decided transition only if the item is still in `from`. A job
+/// can move it (wanted -> searching) between the read and this write, and
+/// the decision made for `from` says nothing about the new state.
+async fn apply_patch(
+    store: &coda_core::Store,
+    id: i64,
+    from: WantedState,
+    to: WantedState,
+    reason: &str,
+) -> ApiResult<()> {
+    if store
+        .set_wanted_state_if(id, from, to, reason, "user")
+        .await?
+    {
+        return Ok(());
+    }
+    let now = store
+        .get_wanted(id)
+        .await?
+        .map_or_else(|| "deleted".to_string(), |w| w.state);
+    Err(ApiError(
+        StatusCode::CONFLICT,
+        format!(
+            "the item changed from {} to {now} meanwhile; reload and retry",
+            from.as_str()
+        ),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -364,6 +410,7 @@ mod tests {
     use serde_json::Value;
     use tower::ServiceExt;
 
+    use super::{MonitorState, apply_patch, decide_patch};
     use crate::routes::build_app;
     use crate::test_state;
 
@@ -472,6 +519,16 @@ mod tests {
         let (status, _) = patch(state.clone(), id, "not json").await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
 
+        // An owned item is done: nothing to unmonitor.
+        let owned = wanted(&state, "rg-o").await;
+        store
+            .set_wanted_state(owned, WantedState::Owned, "test", "test")
+            .await
+            .unwrap();
+        let (status, body) = patch(state.clone(), owned, r#"{"state":"paused"}"#).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "cannot unmonitor an item that is owned");
+
         let (status, body) = patch(state.clone(), 999_999, r#"{"state":"paused"}"#).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"], "no such wanted item");
@@ -481,6 +538,92 @@ mod tests {
         assert_eq!(
             store.get_wanted(searching).await.unwrap().unwrap().state,
             "searching"
+        );
+    }
+
+    /// A job moves the item between the handler's decision and its write:
+    /// the write is refused with 409 and nothing is recorded.
+    #[tokio::test]
+    async fn a_state_change_between_decision_and_write_is_a_conflict() {
+        let state = test_state().await;
+        let store = &state.store;
+        let id = wanted(&state, "rg-race").await;
+
+        // Handler read `wanted` and decided to pause.
+        let (to, reason) = decide_patch(WantedState::Wanted, MonitorState::Paused)
+            .unwrap()
+            .unwrap();
+        // The search job claims the item before the write.
+        store
+            .set_wanted_state(id, WantedState::Searching, "search started", "search")
+            .await
+            .unwrap();
+        let err = apply_patch(store, id, WantedState::Wanted, to, reason)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(
+            err.1,
+            "the item changed from wanted to searching meanwhile; reload and retry"
+        );
+        assert_eq!(
+            store.get_wanted(id).await.unwrap().unwrap().state,
+            "searching"
+        );
+        let to: Vec<_> = store
+            .wanted_state_history(id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| h.to_state)
+            .collect();
+        assert_eq!(to, ["searching", "wanted"]);
+
+        // Re-monitor race: decided from paused, a reset moved it on.
+        let p = wanted(&state, "rg-race-2").await;
+        store
+            .set_wanted_state(p, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+        let (to, reason) = decide_patch(WantedState::Paused, MonitorState::Wanted)
+            .unwrap()
+            .unwrap();
+        store
+            .set_wanted_state(p, WantedState::Wanted, "monitored", "user")
+            .await
+            .unwrap();
+        let err = apply_patch(store, p, WantedState::Paused, to, reason)
+            .await
+            .unwrap_err();
+        assert_eq!(err.0, StatusCode::CONFLICT);
+        assert_eq!(
+            err.1,
+            "the item changed from paused to wanted meanwhile; reload and retry"
+        );
+        assert_eq!(store.wanted_state_history(p).await.unwrap().len(), 3);
+    }
+
+    /// The sweep re-searches unavailable items; unmonitoring stops that.
+    #[tokio::test]
+    async fn unavailable_items_can_be_unmonitored() {
+        let state = test_state().await;
+        let id = wanted(&state, "rg-u").await;
+        state
+            .store
+            .set_wanted_state(id, WantedState::Unavailable, "no results", "search")
+            .await
+            .unwrap();
+        let (status, row) = patch(state.clone(), id, r#"{"state":"paused"}"#).await;
+        assert_eq!(status, StatusCode::OK, "{row}");
+        assert_eq!(row["state"], "paused");
+        let h = &state.store.wanted_state_history(id).await.unwrap()[0];
+        assert_eq!(
+            (
+                h.from_state.as_deref(),
+                h.to_state.as_str(),
+                h.actor.as_str()
+            ),
+            (Some("unavailable"), "paused", "user")
         );
     }
 }

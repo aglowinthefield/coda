@@ -58,7 +58,8 @@ impl BeetsLibrary {
             format!(" OR a.mb_albumid IN ({placeholders})")
         };
         let sql = format!(
-            "SELECT a.id, a.mb_albumid, a.mb_releasegroupid, a.albumartist, a.album,
+            "SELECT a.id, a.mb_albumid, a.mb_releasegroupid,
+                    coalesce(a.albumartist, '') AS albumartist, coalesce(a.album, '') AS album,
                     min(i.path) AS first_path, count(i.id) AS track_count,
                     group_concat(DISTINCT i.format) AS formats,
                     min(i.bitrate), max(i.bitrate), max(i.samplerate), max(i.bitdepth)
@@ -162,6 +163,14 @@ mod tests {
         ] {
             sqlx::query(stmt).execute(&lib.pool).await.unwrap();
         }
+
+        sqlx::query("INSERT INTO albums VALUES (4, 'rel-null', 'rg-null', NULL, NULL)")
+            .execute(&lib.pool)
+            .await
+            .unwrap();
+        let nulls = lib.albums_for_release_group("rg-null", &[]).await.unwrap();
+        assert_eq!(nulls[0].albumartist, "");
+        assert_eq!(nulls[0].album, "");
 
         let got = lib
             .albums_for_release_group("rg", &["rel-b".into()])

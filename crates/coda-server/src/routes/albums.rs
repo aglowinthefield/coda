@@ -51,6 +51,9 @@ struct AlbumOut {
     tracklist: TracklistOut,
     /// True when beets holds any release of the group. Asked now, not cached.
     owned: bool,
+    /// False when beets could not be read: `owned` is then false and
+    /// `library` empty because nothing is known, not because nothing is held.
+    library_available: bool,
     /// The beets albums that matched, by group id or by release id.
     library: Vec<LibraryAlbumOut>,
     /// coda's wanted row; null when the group is not monitored.
@@ -172,13 +175,7 @@ async fn album_detail(
 ) -> ApiResult<Json<AlbumOut>> {
     // Unlike list views, this page has nothing to show without MB, so an
     // outage is an error rather than a degraded page.
-    let album = state.hydrator.album(rg).await.map_err(|e| {
-        tracing::warn!(error = %e, "MB replica unavailable for album page");
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "MusicBrainz replica unavailable".into(),
-        )
-    })?;
+    let album = state.hydrator.album(rg).await.map_err(replica_error)?;
     let Some(album) = album else {
         return Err(ApiError(
             StatusCode::NOT_FOUND,
@@ -213,19 +210,16 @@ async fn album_detail(
         state.hydrator.beets_albums(&rg_str, &release_ids),
         state.store.wanted_by_rg_mbid(&rg_str),
     );
-    let tracks = tracks.map_err(|e| {
-        tracing::warn!(error = %e, "MB replica unavailable for tracklist");
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "MusicBrainz replica unavailable".into(),
-        )
-    })?;
-    // Like the list views, a beets outage reads as "not owned" rather than
-    // failing the page; the health banner says why.
-    let library = library.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "beets library unavailable; album shown as not owned");
-        vec![]
-    });
+    let tracks = tracks.map_err(replica_error)?;
+    // A beets outage degrades the page rather than failing it, and says so
+    // in `library_available` so "not owned" is not read as a fact.
+    let (library, library_available) = match library {
+        Ok(l) => (l, true),
+        Err(e) => {
+            tracing::warn!(error = %e, "beets library unavailable; ownership unknown");
+            (vec![], false)
+        }
+    };
     let wanted = wanted?;
 
     let (history, attempts) = match &wanted {
@@ -303,6 +297,7 @@ async fn album_detail(
                 .collect(),
         },
         owned: !library.is_empty(),
+        library_available,
         library: library
             .into_iter()
             .map(|b| LibraryAlbumOut {
@@ -325,6 +320,29 @@ async fn album_detail(
     }))
 }
 
+/// Only a connection or pool failure means the replica is unavailable.
+/// Query and decode bugs must surface as internal errors, not outages.
+fn replica_error(error: coda_mb::Error) -> ApiError {
+    let coda_mb::Error::Sqlx(ref source) = error;
+    let unavailable = matches!(
+        source,
+        sqlx::Error::Io(_)
+            | sqlx::Error::Tls(_)
+            | sqlx::Error::PoolTimedOut
+            | sqlx::Error::PoolClosed
+    );
+    if unavailable {
+        tracing::warn!(error = %error, "MB replica unavailable for album page");
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MusicBrainz replica unavailable".into(),
+        )
+    } else {
+        tracing::error!(error = %error, "MB query failed for album page");
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -335,7 +353,7 @@ mod tests {
     use serde_json::{Value, json};
     use tower::ServiceExt;
 
-    use crate::hydrator::MbHydrator;
+    use crate::hydrator::live_state;
     use crate::routes::build_app;
     use crate::test_state;
 
@@ -369,41 +387,25 @@ mod tests {
         (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
     }
 
-    /// A test state wired to the live replica and beets library, found the
-    /// same way the crate live tests find them. Fails when either is
-    /// unreachable; None only under CODA_SKIP_LIVE=1.
-    pub(super) async fn live_state() -> Option<crate::Shared> {
-        dotenvy::dotenv().ok();
-        let url = std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
-            let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-            format!("postgres://coda:{pass}@localhost:5433/coda_mb")
-        });
-        let beets = std::env::var("CODA_BEETS_DB").unwrap_or_else(|_| {
-            format!(
-                "{}/.config/beets/library.db",
-                std::env::var("HOME").unwrap_or_default()
-            )
-        });
-        let skip = std::env::var("CODA_SKIP_LIVE").is_ok_and(|v| v == "1");
-        let mb = match coda_mb::MbReplica::connect(&url).await {
-            Ok(mb) => mb,
-            Err(e) if skip => {
-                eprintln!("skipping (CODA_SKIP_LIVE): replica unreachable: {e}");
-                return None;
-            }
-            Err(e) => panic!("MusicBrainz replica unreachable: {e}"),
-        };
-        let beets = match coda_beets::BeetsLibrary::open(std::path::Path::new(&beets)).await {
-            Ok(b) => b,
-            Err(e) if skip => {
-                eprintln!("skipping (CODA_SKIP_LIVE): beets unreachable: {e}");
-                return None;
-            }
-            Err(e) => panic!("cannot open beets library at {beets}: {e}"),
-        };
-        let mut inner = Arc::into_inner(test_state().await).unwrap();
-        inner.hydrator = MbHydrator::new(mb, beets);
-        Some(Arc::new(inner))
+    #[test]
+    fn query_errors_are_not_reported_as_outages() {
+        for error in [
+            sqlx::Error::RowNotFound,
+            sqlx::Error::ColumnNotFound("title".into()),
+        ] {
+            let out = super::replica_error(error.into());
+            assert_eq!(out.0, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(out.1, "internal error");
+        }
+        for error in [
+            sqlx::Error::PoolTimedOut,
+            sqlx::Error::PoolClosed,
+            sqlx::Error::Io(std::io::Error::from(std::io::ErrorKind::ConnectionRefused)),
+        ] {
+            let out = super::replica_error(error.into());
+            assert_eq!(out.0, StatusCode::SERVICE_UNAVAILABLE);
+            assert_eq!(out.1, "MusicBrainz replica unavailable");
+        }
     }
 
     #[tokio::test]
@@ -469,6 +471,7 @@ mod tests {
         assert_eq!(a["tracklist"]["tracks"][0]["position"], 1);
 
         assert_eq!(a["owned"], true);
+        assert_eq!(a["library_available"], true);
         let lib = &a["library"][0];
         assert_eq!(lib["beets_id"], 3124);
         assert_eq!(lib["release_mbid"], MATADOR_CD);
@@ -636,5 +639,86 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(out["reason"], "already tracked");
         assert_eq!(out["id"], id);
+    }
+
+    /// Structures (Abercrombie, Gomez, Jackson): beets album 7265 is tagged
+    /// with a release of this group under an older group id, so only the
+    /// release-id fallback sees it as owned.
+    const STRUCTURES: &str = "517a2d09-c200-3729-9ab0-aff57a1f04fe";
+
+    /// Monitoring a group owned only by release id is refused like any owned
+    /// group: the album page shows it owned, so it must not be queued.
+    #[tokio::test]
+    async fn monitor_owned_by_release_id_only() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let (_, page) = call(
+            state.clone(),
+            "GET",
+            &format!("/api/albums/{STRUCTURES}"),
+            None,
+        )
+        .await;
+        assert_eq!(page["owned"], true, "{page}");
+        assert_eq!(page["library"][0]["beets_id"], 7265);
+
+        let (status, out) = call(
+            state.clone(),
+            "POST",
+            "/api/wanted",
+            Some(json!({"rg_mbid": STRUCTURES})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{out}");
+        assert_eq!(out["reason"], "already owned");
+        assert_eq!(out["added"], false);
+        assert!(
+            state
+                .store
+                .wanted_by_rg_mbid(STRUCTURES)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    /// With beets unreachable ownership is unknown, so nothing is queued.
+    #[tokio::test]
+    async fn monitor_with_beets_down_is_503() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        let mut inner = Arc::into_inner(state).unwrap();
+        inner.hydrator = inner.hydrator.with_beets_down().await;
+        let state = Arc::new(inner);
+        let (status, out) = call(
+            state.clone(),
+            "POST",
+            "/api/wanted",
+            Some(json!({"rg_mbid": CATALOG_3})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{out}");
+        assert_eq!(
+            out["error"],
+            "cannot check whether beets already holds this album; try again when the library is reachable"
+        );
+        assert!(
+            state
+                .store
+                .wanted_by_rg_mbid(CATALOG_3)
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // The page still renders from MB, flagged.
+        let (status, page) = call(state, "GET", &format!("/api/albums/{MHTRTC}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["title"], "Music Has the Right to Children");
+        assert_eq!(page["library_available"], false);
+        assert_eq!(page["owned"], false);
+        assert_eq!(page["library"], json!([]));
     }
 }

@@ -74,18 +74,23 @@ impl MbReplica {
     /// wins, which is what puts the grunge Nirvana above the four others.
     /// Elsewhere trigram similarity orders the rest.
     ///
-    /// Indexes: `ix_artist_trgm` (GIN trigram on `artist.name`) serves every
-    /// ILIKE branch, `ix_artist_ts` serves the word branch. `artist_alias`
-    /// has only `ix_artist_alias` (on `artist`), so the alias branch is an exact-match
-    /// seq scan over 549k rows (~25 ms, run once thanks to MATERIALIZED).
-    /// Each fuzzy branch is capped at 200 candidates before ranking so a
-    /// one-letter query cannot rank half the table.
+    /// Indexes: `ix_artist_lower_name` (btree on `lower(name)`,
+    /// `text_pattern_ops`) serves the exact and prefix branches, so neither
+    /// depends on how common the query's trigrams are; `ix_artist_trgm` (GIN
+    /// trigram on `artist.name`) serves the contains branch, `ix_artist_ts`
+    /// the word branch. `artist_alias` has only `ix_artist_alias` (on
+    /// `artist`), so the alias branch is an exact-match seq scan over 549k
+    /// rows (~15 ms, run once thanks to MATERIALIZED). Each fuzzy branch is
+    /// capped at 200 candidates before ranking so a one-letter query cannot
+    /// rank half the table.
     ///
-    /// EXPLAIN ANALYZE against the live replica (warm, limit 5): "Boards of
-    /// Canada" 76 ms, "nirvana" 43 ms, "王菲" 43 ms, "faye wong" 62 ms,
-    /// "鈴木昭男" 70 ms, "aphex" 54 ms, "a" 95 ms. A very common short word
-    /// is the worst case: "the" 300 ms, because the exact-match ILIKE has to
-    /// recheck the 135k trigram hits for "the".
+    /// EXPLAIN ANALYZE against the live replica (warm, limit 5): "the" 18 ms
+    /// (was 300 ms: the exact branch was an uncapped trigram ILIKE that
+    /// rechecked 135k rows), "Boards of Canada" 18 ms, "nirvana" 18 ms,
+    /// "王菲" 18 ms, "faye wong" 17 ms, "鈴木昭男" 18 ms, "aphex" 18 ms,
+    /// "a" 23 ms. The remaining worst case is a query made only of very
+    /// common trigrams, such as "the the" at 177 ms: the contains branch
+    /// rechecks the same 135k trigram hits to find its 55 matches.
     pub async fn search_artists(&self, query: &str, limit: i64) -> Result<Vec<ArtistInfo>, Error> {
         let query = query.trim();
         if query.is_empty() {
@@ -94,7 +99,6 @@ impl MbReplica {
         let esc = escape_like(query);
         let rows: Vec<ArtistInfo> = sqlx::query_as(SEARCH_SQL)
             .bind(query)
-            .bind(&esc)
             .bind(format!("{esc}%"))
             .bind(format!("%{esc}%"))
             .bind(limit)
@@ -114,25 +118,59 @@ impl MbReplica {
         Ok(row)
     }
 
-    /// Every release group the artist leads (position 0 in the credit, as in
-    /// discovery), with no type filtering, oldest first.
+    /// The release groups the artist leads (position 0 in the credit, as in
+    /// discovery), with no type filtering, oldest first, at most `cap` of
+    /// them, plus how many there are in all.
     ///
-    /// First years come from the same query here, unlike
-    /// `hydrate_first_years`: the lateral runs once per *group* (not per
-    /// pre-DISTINCT row, the trap described above `LABEL_SQL`), all by index.
+    /// The cap exists for the giants: Various Artists leads 294,490 groups
+    /// (334,545 releases), Bach 5,779, Mozart 5,466. Unbounded, the old shape
+    /// took 10.6 s for Various Artists and 2.2 s for a cold Bach, and shipped
+    /// every release id to beets. Ordering by year still needs every group's
+    /// first year, so the giants pay for that pass; the per-group details
+    /// (types, status, release ids) run only for the groups kept.
     ///
-    /// EXPLAIN ANALYZE against the live replica (warm): Boards of Canada 2.4 ms
-    /// (41 groups), Philip Glass 13.5 ms (330 groups), 坂本龍一 10.3 ms
-    /// (198 groups). A cold cache costs up to ~740 ms on the first visit.
+    /// EXPLAIN ANALYZE against the live replica (warm, cap 2000): Boards of
+    /// Canada 5-9 ms (41 groups), Philip Glass 32 ms (330), Bach 240-270 ms,
+    /// Mozart 270-300 ms, Various Artists 3.9 s.
     pub async fn artist_all_release_groups(
         &self,
         artist: Uuid,
-    ) -> Result<Vec<ArtistReleaseGroup>, Error> {
-        let rows: Vec<ArtistReleaseGroup> = sqlx::query_as(ARTIST_ALL_RG_SQL)
+        cap: i64,
+    ) -> Result<ArtistReleaseGroups, Error> {
+        let rows: Vec<(ArtistReleaseGroup, i64)> = sqlx::query_as::<_, RgRow>(ARTIST_ALL_RG_SQL)
             .bind(artist)
+            .bind(cap)
             .fetch_all(&self.pool)
-            .await?;
-        Ok(rows)
+            .await?
+            .into_iter()
+            .map(|r| (r.0, r.1))
+            .collect();
+        let total = rows.first().map_or(0, |(_, t)| *t);
+        Ok(ArtistReleaseGroups {
+            groups: rows.into_iter().map(|(g, _)| g).collect(),
+            total,
+        })
+    }
+}
+
+/// [`MbReplica::artist_all_release_groups`]: the kept groups and the count
+/// before the cap. `groups.len() < total` means the list was cut.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistReleaseGroups {
+    pub groups: Vec<ArtistReleaseGroup>,
+    pub total: i64,
+}
+
+/// A group row plus the uncapped total the window function puts on every row.
+struct RgRow(ArtistReleaseGroup, i64);
+
+impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for RgRow {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row;
+        Ok(Self(
+            ArtistReleaseGroup::from_row(row)?,
+            row.try_get("total")?,
+        ))
     }
 }
 
@@ -148,26 +186,29 @@ fn escape_like(s: &str) -> String {
     out
 }
 
-// $1 raw query, $2 escaped (exact ILIKE), $3 escaped prefix, $4 escaped
-// contains, $5 limit.
+// $1 raw query, $2 escaped prefix, $3 escaped contains, $4 limit.
 //
 // Rejected shapes, measured: matching aliases with lower(name) = lower($1)
 // costs a parallel seq scan per call (52 ms) and an unbounded contains branch
 // took 4.8 s for "the". The alias branch therefore compares the raw query and
 // its initcap form, which covers how aliases are actually capitalised, and
-// every fuzzy branch is LIMITed.
+// every fuzzy branch is LIMITed. The exact branch was `name ILIKE $1`
+// through the trigram index; a LIMIT cannot help there, since the few exact
+// hits sit among every trigram hit (135k for "the"), so it is an equality on
+// `ix_artist_lower_name` instead (0.03 ms), and the prefix branch a LIKE on
+// the same `text_pattern_ops` index.
 const SEARCH_SQL: &str = r#"
 WITH alias_hit AS MATERIALIZED (
     SELECT DISTINCT al.artist AS id FROM artist_alias al
     WHERE al.name::text IN ($1, initcap($1))
 ), cand AS (
-    (SELECT a.id FROM artist a WHERE a.name ILIKE $2)
+    (SELECT a.id FROM artist a WHERE lower(a.name) = lower($1))
     UNION
     (SELECT id FROM alias_hit)
     UNION
-    (SELECT a.id FROM artist a WHERE a.name ILIKE $3 LIMIT 200)
+    (SELECT a.id FROM artist a WHERE lower(a.name) LIKE lower($2) LIMIT 200)
     UNION
-    (SELECT a.id FROM artist a WHERE char_length($1) >= 3 AND a.name ILIKE $4 LIMIT 200)
+    (SELECT a.id FROM artist a WHERE char_length($1) >= 3 AND a.name ILIKE $3 LIMIT 200)
     UNION
     (SELECT a.id FROM artist a WHERE a.ts @@ plainto_tsquery('simple', $1) LIMIT 200)
 ), ranked AS (
@@ -175,7 +216,7 @@ WITH alias_hit AS MATERIALIZED (
         CASE WHEN lower(a.name) = lower($1) THEN 0
              WHEN lower(a.sort_name) = lower($1)
                OR a.id IN (SELECT id FROM alias_hit) THEN 1
-             WHEN a.name ILIKE $3 THEN 2
+             WHEN lower(a.name) LIKE lower($2) THEN 2
              ELSE 3 END AS tier,
         similarity(a.name, $1) AS sim
     FROM cand JOIN artist a ON a.id = cand.id
@@ -192,7 +233,7 @@ ORDER BY r.tier,
              (SELECT count(*) FROM artist_credit_name acn WHERE acn.artist = a.id)
          END DESC NULLS LAST,
          r.sim DESC, a.name
-LIMIT $5
+LIMIT $4
 "#;
 
 const ARTIST_INFO_SQL: &str = r#"
@@ -208,34 +249,48 @@ WHERE a.gid = $1
 // Position 0 only, matching ARTIST_SQL, so the page and discovery agree on
 // what "this artist's release groups" means. The primary type is a LEFT join
 // here: the page shows untyped groups even though no filter accepts them.
+//
+// `page` computes only the first year, per group by index, and cuts to $2;
+// `count(*) OVER ()` runs before the LIMIT, so `total` is the uncapped count.
+// rg.id breaks ties so the cut is deterministic. Measured alternative: a
+// hash join of every release against release_country for the years is
+// faster for Various Artists alone (2.7 s vs 2.0 s for the year pass) but
+// 3x slower for Bach, and normal artists matter more.
 const ARTIST_ALL_RG_SQL: &str = r#"
-SELECT rg.gid AS mbid, rg.name AS title, pt.name AS primary_type,
-       ARRAY(SELECT st.name FROM release_group_secondary_type_join j
-             JOIN release_group_secondary_type st ON st.id = j.secondary_type
-             WHERE j.release_group = rg.id ORDER BY st.name)::text[] AS secondary_types,
-       rel.first_year, rel.has_official_release,
-       coalesce(rel.release_mbids, '{}') AS release_mbids
-FROM artist a
-JOIN artist_credit_name acn ON acn.artist = a.id AND acn.position = 0
-JOIN release_group rg ON rg.artist_credit = acn.artist_credit
-LEFT JOIN release_group_primary_type pt ON pt.id = rg.type
-CROSS JOIN LATERAL (
-    SELECT coalesce(bool_or(rs.name = 'Official'), false) AS has_official_release,
-           min(d.y)::int AS first_year,
-           array_agg(r.gid) AS release_mbids
-    FROM release r
-    LEFT JOIN release_status rs ON rs.id = r.status
-    LEFT JOIN LATERAL (
-        SELECT min(u.y) AS y FROM (
+WITH page AS MATERIALIZED (
+    SELECT rg.id, d.first_year, count(*) OVER () AS total
+    FROM artist a
+    JOIN artist_credit_name acn ON acn.artist = a.id AND acn.position = 0
+    JOIN release_group rg ON rg.artist_credit = acn.artist_credit
+    CROSS JOIN LATERAL (
+        SELECT min(u.y)::int AS first_year FROM release r, LATERAL (
             SELECT rc.date_year AS y FROM release_country rc WHERE rc.release = r.id
             UNION ALL
             SELECT ruc.date_year FROM release_unknown_country ruc WHERE ruc.release = r.id
         ) u
-    ) d ON true
+        WHERE r.release_group = rg.id
+    ) d
+    WHERE a.gid = $1
+    ORDER BY d.first_year NULLS LAST, rg.name, rg.id
+    LIMIT $2
+)
+SELECT rg.gid AS mbid, rg.name AS title, pt.name AS primary_type,
+       ARRAY(SELECT st.name FROM release_group_secondary_type_join j
+             JOIN release_group_secondary_type st ON st.id = j.secondary_type
+             WHERE j.release_group = rg.id ORDER BY st.name)::text[] AS secondary_types,
+       page.first_year, rel.has_official_release,
+       coalesce(rel.release_mbids, '{}') AS release_mbids, page.total
+FROM page
+JOIN release_group rg ON rg.id = page.id
+LEFT JOIN release_group_primary_type pt ON pt.id = rg.type
+CROSS JOIN LATERAL (
+    SELECT coalesce(bool_or(rs.name = 'Official'), false) AS has_official_release,
+           array_agg(r.gid) AS release_mbids
+    FROM release r
+    LEFT JOIN release_status rs ON rs.id = r.status
     WHERE r.release_group = rg.id
 ) rel
-WHERE a.gid = $1
-ORDER BY rel.first_year NULLS LAST, rg.name
+ORDER BY page.first_year NULLS LAST, rg.name, rg.id
 "#;
 
 impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for ArtistInfo {

@@ -204,10 +204,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/ArtistSearchHit"
-                  }
+                  "$ref": "#/components/schemas/ArtistSearchOut"
                 }
               }
             }
@@ -539,6 +536,9 @@
           },
           "404": {
             "description": "MBID not in replica"
+          },
+          "503": {
+            "description": "Ownership could not be checked (beets or the replica unreachable); nothing queued"
           }
         },
         "security": [
@@ -651,7 +651,7 @@
             "description": "No such wanted item"
           },
           "409": {
-            "description": "Transition not allowed from the current state"
+            "description": "Transition not allowed from the current state, or the state changed between the read and the write"
           }
         },
         "security": [
@@ -942,6 +942,7 @@
           "releases",
           "tracklist",
           "owned",
+          "library_available",
           "library",
           "history",
           "attempts"
@@ -984,6 +985,10 @@
               "$ref": "#/components/schemas/LibraryAlbumOut"
             },
             "description": "The beets albums that matched, by group id or by release id."
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: `owned` is then false and\n`library` empty because nothing is known, not because nothing is held."
           },
           "owned": {
             "type": "boolean",
@@ -1100,7 +1105,7 @@
       },
       "ArtistCompleteness": {
         "type": "object",
-        "description": "Completeness for every group and for the groups passing the filter.",
+        "description": "Completeness for every listed group and for the listed groups passing\nthe filter. When the page is `truncated` these cover the listed groups\nonly: ownership of the rest is not checked.",
         "required": [
           "all",
           "filtered"
@@ -1172,8 +1177,11 @@
         "description": "An artist page.",
         "required": [
           "artist",
+          "library_available",
           "filter",
           "completeness",
+          "total_release_groups",
+          "truncated",
           "release_groups"
         ],
         "properties": {
@@ -1186,12 +1194,25 @@
           "filter": {
             "$ref": "#/components/schemas/EffectiveFilter"
           },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: every `owned` is then false and\nthe owned counts 0 because nothing is known, not because nothing is\nheld."
+          },
           "release_groups": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ArtistReleaseGroupOut"
             },
-            "description": "Every release group the artist leads, oldest first. Unfiltered: the\nUI filters."
+            "description": "The release groups the artist leads, oldest first. Unfiltered: the\nUI filters."
+          },
+          "total_release_groups": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many release groups the artist leads in all."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when `release_groups` holds only the oldest of\n`total_release_groups` (the cap is 2000); `completeness` then covers\nthe listed groups only."
           },
           "watch": {
             "oneOf": [
@@ -1290,6 +1311,27 @@
           }
         ],
         "description": "One artist search result."
+      },
+      "ArtistSearchOut": {
+        "type": "object",
+        "description": "Artist search results.",
+        "required": [
+          "library_available",
+          "artists"
+        ],
+        "properties": {
+          "artists": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtistSearchHit"
+            },
+            "description": "Best match first."
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: every `in_library` is then 0\nbecause nothing is known, not because nothing is held."
+          }
+        }
       },
       "ArtistWatchOut": {
         "type": "object",
@@ -1453,13 +1495,19 @@
         "required": [
           "total",
           "owned",
-          "wanted"
+          "wanted",
+          "paused"
         ],
         "properties": {
           "owned": {
             "type": "integer",
             "format": "int64",
             "description": "Held by beets."
+          },
+          "paused": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not held, tracked but unmonitored (`paused`). Unavailable, handed-off\nand owned rows are in neither count."
           },
           "total": {
             "type": "integer",
@@ -1468,7 +1516,7 @@
           "wanted": {
             "type": "integer",
             "format": "int64",
-            "description": "Not held, but tracked in the wanted list (any state)."
+            "description": "Not held, and being acquired: wanted, searching, candidates or\ngrabbing."
           }
         }
       },

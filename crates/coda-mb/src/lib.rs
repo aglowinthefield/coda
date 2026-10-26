@@ -33,7 +33,7 @@ mod ladder;
 mod subject;
 
 pub use album::{Album, AlbumRelease, AlbumTrack, CreditedArtist, ReleaseLabel, format_summary};
-pub use artist::{ArtistInfo, ArtistReleaseGroup};
+pub use artist::{ArtistInfo, ArtistReleaseGroup, ArtistReleaseGroups};
 pub use ladder::{max_track_count, min_track_count, search_ladder};
 pub use subject::{ArtistAlias, MatchSubject, ReleaseTracklist};
 

@@ -376,6 +376,11 @@ export interface components {
             history: components["schemas"]["HistoryOut"][];
             /** @description The beets albums that matched, by group id or by release id. */
             library: components["schemas"]["LibraryAlbumOut"][];
+            /**
+             * @description False when beets could not be read: `owned` is then false and
+             *     `library` empty because nothing is known, not because nothing is held.
+             */
+            library_available: boolean;
             /** @description True when beets holds any release of the group. Asked now, not cached. */
             owned: boolean;
             primary_type?: string | null;
@@ -404,7 +409,11 @@ export interface components {
             /** Format: int32 */
             track_count?: number | null;
         };
-        /** @description Completeness for every group and for the groups passing the filter. */
+        /**
+         * @description Completeness for every listed group and for the listed groups passing
+         *     the filter. When the page is `truncated` these cover the listed groups
+         *     only: ownership of the rest is not checked.
+         */
         ArtistCompleteness: {
             all: components["schemas"]["Completeness"];
             filtered: components["schemas"]["Completeness"];
@@ -429,10 +438,27 @@ export interface components {
             completeness: components["schemas"]["ArtistCompleteness"];
             filter: components["schemas"]["EffectiveFilter"];
             /**
-             * @description Every release group the artist leads, oldest first. Unfiltered: the
+             * @description False when beets could not be read: every `owned` is then false and
+             *     the owned counts 0 because nothing is known, not because nothing is
+             *     held.
+             */
+            library_available: boolean;
+            /**
+             * @description The release groups the artist leads, oldest first. Unfiltered: the
              *     UI filters.
              */
             release_groups: components["schemas"]["ArtistReleaseGroupOut"][];
+            /**
+             * Format: int64
+             * @description How many release groups the artist leads in all.
+             */
+            total_release_groups: number;
+            /**
+             * @description True when `release_groups` holds only the oldest of
+             *     `total_release_groups` (the cap is 2000); `completeness` then covers
+             *     the listed groups only.
+             */
+            truncated: boolean;
             watch?: components["schemas"]["ArtistWatchOut"] | null;
         };
         /** @description One release group by the artist. */
@@ -465,6 +491,16 @@ export interface components {
              * @description The artist watch, if this artist is monitored.
              */
             watch_id?: number | null;
+        };
+        /** @description Artist search results. */
+        ArtistSearchOut: {
+            /** @description Best match first. */
+            artists: components["schemas"]["ArtistSearchHit"][];
+            /**
+             * @description False when beets could not be read: every `in_library` is then 0
+             *     because nothing is known, not because nothing is held.
+             */
+            library_available: boolean;
         };
         /** @description The artist watch behind the "monitor artist" toggle. */
         ArtistWatchOut: {
@@ -514,11 +550,18 @@ export interface components {
              * @description Held by beets.
              */
             owned: number;
+            /**
+             * Format: int64
+             * @description Not held, tracked but unmonitored (`paused`). Unavailable, handed-off
+             *     and owned rows are in neither count.
+             */
+            paused: number;
             /** Format: int64 */
             total: number;
             /**
              * Format: int64
-             * @description Not held, but tracked in the wanted list (any state).
+             * @description Not held, and being acquired: wanted, searching, candidates or
+             *     grabbing.
              */
             wanted: number;
         };
@@ -1014,7 +1057,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ArtistSearchHit"][];
+                    "application/json": components["schemas"]["ArtistSearchOut"];
                 };
             };
             /** @description Not signed in */
@@ -1282,6 +1325,13 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description Ownership could not be checked (beets or the replica unreachable); nothing queued */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     wanted_detail: {
@@ -1370,7 +1420,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Transition not allowed from the current state */
+            /** @description Transition not allowed from the current state, or the state changed between the read and the write */
             409: {
                 headers: {
                     [name: string]: unknown;
