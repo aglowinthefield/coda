@@ -55,3 +55,5 @@ utoipa-axum = "0.3"
 [dev-dependencies]
 # ServiceExt::oneshot for router integration tests.
 tower = { version = "0.5", features = ["util"] }
+# The golden-50 capture (search/golden.rs) proxies slskd to record it.
+reqwest.workspace = true

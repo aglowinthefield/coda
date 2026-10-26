@@ -45,8 +45,9 @@ struct Args {
     #[arg(long, default_value = "fixtures/captured")]
     out: PathBuf,
 
-    /// Search timeout in seconds (from time of last response).
-    #[arg(long, default_value_t = 20)]
+    /// Search timeout in milliseconds (from time of last response); slskd
+    /// passes it to Soulseek.NET unscaled, see `SearchRequest::search_timeout`.
+    #[arg(long, default_value_t = 20_000)]
     search_timeout: u32,
 
     /// Maximum number of peer responses to accept.
