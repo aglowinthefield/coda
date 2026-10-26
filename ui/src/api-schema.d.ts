@@ -44,6 +44,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/albums/{rg_mbid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * One release group with its releases, a tracklist, beets ownership and
+         *     coda's wanted state.
+         * @description Works for any group in the replica, wanted or not; `wanted` is null for
+         *     one coda does not track. Monitor with `POST /api/wanted`, unmonitor with
+         *     `PATCH /api/wanted/{id}`.
+         */
+        get: operations["album_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/artists/search": {
         parameters: {
             query?: never;
@@ -216,7 +239,14 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Monitor or unmonitor a wanted item.
+         * @description `{"state":"paused"}` unmonitors; `{"state":"wanted"}` monitors a paused item
+         *     again. Rows are never deleted, so attempt and candidate history survives.
+         *     Setting the current state is a no-op. Pausing mid-search or mid-grab is
+         *     refused: the running job would otherwise overwrite the pause.
+         */
+        patch: operations["patch_wanted"];
         trace?: never;
     };
     "/api/wanted/{id}/search": {
@@ -300,6 +330,12 @@ export interface components {
         AddWantedOut: {
             added: boolean;
             artist: string;
+            /**
+             * Format: int64
+             * @description The wanted row's id, new or existing. Null only when nothing was
+             *     tracked because beets already holds the album.
+             */
+            id?: number | null;
             reason: string;
             title: string;
         };
@@ -314,6 +350,50 @@ export interface components {
             /** Format: int64 */
             id: number;
             name: string;
+        };
+        /** @description One release group as the album page shows it. */
+        AlbumOut: {
+            /** @description Display string with MusicBrainz join phrases, e.g. "Artist A & Artist B". */
+            artist_credit: string;
+            artists: components["schemas"]["CreditedArtistOut"][];
+            /**
+             * @description The newest search attempts with scored candidates, newest first.
+             *     Empty when unwanted or never searched.
+             */
+            attempts: components["schemas"]["AttemptOut"][];
+            /** Format: int32 */
+            first_year?: number | null;
+            /** @description The wanted row's state transitions, newest first. Empty when unwanted. */
+            history: components["schemas"]["HistoryOut"][];
+            /** @description The beets albums that matched, by group id or by release id. */
+            library: components["schemas"]["LibraryAlbumOut"][];
+            /** @description True when beets holds any release of the group. Asked now, not cached. */
+            owned: boolean;
+            primary_type?: string | null;
+            /** @description Every release in the group, earliest first; undated last. */
+            releases: components["schemas"]["AlbumReleaseOut"][];
+            rg_mbid: string;
+            secondary_types: string[];
+            title: string;
+            tracklist: components["schemas"]["TracklistOut"];
+            wanted?: components["schemas"]["WantedRowOut"] | null;
+        };
+        AlbumReleaseOut: {
+            country?: string | null;
+            /** @description "YYYY", "YYYY-MM" or "YYYY-MM-DD", as precise as MusicBrainz knows. */
+            date?: string | null;
+            /** @description Medium formats summarised, e.g. "2×CD" or "CD + DVD". */
+            format?: string | null;
+            /** @description One entry per medium, in medium order. */
+            formats: string[];
+            /** @description True when beets has this exact release. */
+            in_library: boolean;
+            labels: components["schemas"]["ReleaseLabelOut"][];
+            mbid: string;
+            status?: string | null;
+            title: string;
+            /** Format: int32 */
+            track_count?: number | null;
         };
         /** @description Completeness for every group and for the groups passing the filter. */
         ArtistCompleteness: {
@@ -446,6 +526,15 @@ export interface components {
              */
             weight: number;
         };
+        CreditedArtistOut: {
+            /** @description The name as printed on this credit. */
+            credited_as: string;
+            /** @description Text after this artist in the credit, e.g. " & ". */
+            join_phrase: string;
+            mbid: string;
+            /** @description The artist's canonical name. */
+            name: string;
+        };
         DepHealth: {
             error?: string | null;
             /** Format: int64 */
@@ -499,6 +588,34 @@ export interface components {
             reason: string;
             to_state: string;
         };
+        LibraryAlbumOut: {
+            album: string;
+            albumartist: string;
+            /**
+             * Format: int64
+             * @description beets' album id.
+             */
+            beets_id: number;
+            /** @description Distinct track formats, e.g. ["FLAC"]. */
+            formats: string[];
+            /** Format: int64 */
+            max_bitdepth?: number | null;
+            /** Format: int64 */
+            max_bitrate?: number | null;
+            /** Format: int64 */
+            max_samplerate?: number | null;
+            /**
+             * Format: int64
+             * @description Track bitrate range in bits per second.
+             */
+            min_bitrate?: number | null;
+            /** @description Directory of the album's tracks as beets stores it. */
+            path?: string | null;
+            /** @description The MB release beets tagged it as. */
+            release_mbid?: string | null;
+            /** Format: int64 */
+            track_count: number;
+        };
         /** @description One artist in the beets library. */
         LibraryArtistOut: {
             /** Format: int64 */
@@ -534,11 +651,25 @@ export interface components {
         LoginOk: {
             ok: boolean;
         };
+        /** @enum {string} */
+        MonitorState: "paused" | "wanted";
+        /**
+         * @description PATCH body: the only states a user sets directly. `paused` unmonitors
+         *     (searches and discovery leave it alone), `wanted` monitors again.
+         */
+        PatchWantedBody: {
+            state: components["schemas"]["MonitorState"];
+        };
         ReasonOut: {
             code: string;
             /** Format: double */
             delta: number;
             detail: string;
+        };
+        ReleaseLabelOut: {
+            catalog_number?: string | null;
+            mbid?: string | null;
+            name?: string | null;
         };
         ReleaseOut: {
             country?: string | null;
@@ -603,6 +734,31 @@ export interface components {
             /** Format: int32 */
             position: number;
         };
+        TrackOut: {
+            artist_credit: string;
+            /** Format: int32 */
+            length_ms?: number | null;
+            /** Format: int32 */
+            medium: number;
+            medium_format: string;
+            medium_title: string;
+            /** @description Printed track number, e.g. "A1" on vinyl. */
+            number: string;
+            /** Format: int32 */
+            position: number;
+            title: string;
+        };
+        TracklistOut: {
+            /**
+             * @description "requested" when chosen by `?release=`; otherwise "representative":
+             *     the earliest Official release (else the earliest of any status), the
+             *     same release the matcher lists first.
+             */
+            chosen_by: string;
+            /** @description Null only when the group has no releases. */
+            release_mbid?: string | null;
+            tracks: components["schemas"]["TrackOut"][];
+        };
         /**
          * @description One wanted album: MB metadata and tracklists, ownership, state history and
          *     the latest attempts with every candidate considered.
@@ -648,6 +804,25 @@ export interface components {
             /** Format: int64 */
             id: number;
             state: string;
+        };
+        /**
+         * @description A wanted row as coda stores it: its own decisions only, no MB or beets
+         *     facts. `watch_name` is coda's own label for the watch that added it.
+         */
+        WantedRowOut: {
+            added_at: string;
+            /** Format: int64 */
+            id: number;
+            last_searched_at?: string | null;
+            rg_mbid: string;
+            /** Format: int64 */
+            search_attempts: number;
+            source: string;
+            /** Format: int64 */
+            source_watch_id?: number | null;
+            state: string;
+            state_changed_at: string;
+            watch_name?: string | null;
         };
         /** @description A watch entry — one label, artist, or series being monitored. */
         WatchOut: {
@@ -745,6 +920,65 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    album_detail: {
+        parameters: {
+            query?: {
+                /**
+                 * @description Show this release's tracklist instead of the representative one. Must
+                 *     belong to the group.
+                 */
+                release?: string | null;
+                /** @description How many recent search attempts to include, 1 to 50. */
+                attempts?: number;
+            };
+            header?: never;
+            path: {
+                /** @description MusicBrainz release group id */
+                rg_mbid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Album page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AlbumOut"];
+                };
+            };
+            /** @description `release` is not in this group */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Release group not in the replica */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description MusicBrainz replica unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1074,6 +1308,61 @@ export interface operations {
             };
             /** @description No such wanted item */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    patch_wanted: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Wanted item id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatchWantedBody"];
+            };
+        };
+        responses: {
+            /** @description State after the change */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WantedRowOut"];
+                };
+            };
+            /** @description Body is not {state: paused|wanted} */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such wanted item */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Transition not allowed from the current state */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -126,6 +126,24 @@ pub struct WantedItem {
     pub added_at: String,
 }
 
+/// A wanted row with every column the album page shows, including the name
+/// of the watch that added it.
+#[derive(Debug, Clone)]
+pub struct WantedRecord {
+    pub id: i64,
+    pub rg_mbid: String,
+    pub source: String,
+    pub state: String,
+    /// Null once the watch is deleted, and for manual/API/seed items.
+    pub source_watch_id: Option<i64>,
+    /// coda's own display copy from `watch.name`.
+    pub watch_name: Option<String>,
+    pub added_at: String,
+    pub state_changed_at: String,
+    pub last_searched_at: Option<String>,
+    pub search_attempts: i64,
+}
+
 /// One row from `wanted_state_history`. `from_state` is None only for the
 /// initial "added as wanted" row; all transitions have both states.
 #[derive(Debug, Clone)]
@@ -232,6 +250,34 @@ impl Store {
             state: r.get("state"),
             priority: r.get("priority"),
             added_at: r.get("added_at"),
+        }))
+    }
+
+    /// The wanted row for a release group, if coda tracks it. Served by the
+    /// UNIQUE index on `rg_mbid`.
+    pub async fn wanted_by_rg_mbid(&self, rg_mbid: &str) -> Result<Option<WantedRecord>, Error> {
+        let row = sqlx::query(
+            "SELECT w.id, w.rg_mbid, w.source, w.state, w.source_watch_id,
+                    wt.name AS watch_name, w.added_at, w.state_changed_at,
+                    w.last_searched_at, w.search_attempts
+             FROM wanted w
+             LEFT JOIN watch wt ON wt.id = w.source_watch_id
+             WHERE w.rg_mbid = ?1",
+        )
+        .bind(rg_mbid)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| WantedRecord {
+            id: r.get("id"),
+            rg_mbid: r.get("rg_mbid"),
+            source: r.get("source"),
+            state: r.get("state"),
+            source_watch_id: r.get("source_watch_id"),
+            watch_name: r.get("watch_name"),
+            added_at: r.get("added_at"),
+            state_changed_at: r.get("state_changed_at"),
+            last_searched_at: r.get("last_searched_at"),
+            search_attempts: r.get("search_attempts"),
         }))
     }
 
@@ -433,6 +479,41 @@ mod tests {
         );
 
         assert!(s.list_wanted("wanted", 10).await.unwrap().is_empty());
+    }
+
+    /// A paused item stays paused when its watch rediscovers it: unmonitoring
+    /// is the user's decision, and discovery only ever inserts.
+    #[tokio::test]
+    async fn rediscovery_does_not_unpause() {
+        let s = test_store().await;
+        let watch = s
+            .upsert_watch(crate::WatchKind::Label, "label-1", "Warp", "{}")
+            .await
+            .unwrap();
+        assert!(
+            s.add_wanted("rg-p", WantedSource::Watch, Some(watch))
+                .await
+                .unwrap()
+        );
+        let w = s.wanted_by_rg_mbid("rg-p").await.unwrap().unwrap();
+        assert_eq!(w.source_watch_id, Some(watch));
+        assert_eq!(w.watch_name.as_deref(), Some("Warp"));
+        assert_eq!(w.search_attempts, 0);
+        assert!(w.last_searched_at.is_none());
+        s.set_wanted_state(w.id, WantedState::Paused, "unmonitored", "user")
+            .await
+            .unwrap();
+
+        assert!(
+            !s.add_wanted("rg-p", WantedSource::Watch, Some(watch))
+                .await
+                .unwrap()
+        );
+        let after = s.wanted_by_rg_mbid("rg-p").await.unwrap().unwrap();
+        assert_eq!(after.id, w.id);
+        assert_eq!(after.state, "paused");
+        assert_eq!(s.wanted_state_history(w.id).await.unwrap().len(), 2);
+        assert!(s.wanted_by_rg_mbid("rg-none").await.unwrap().is_none());
     }
 
     #[tokio::test]

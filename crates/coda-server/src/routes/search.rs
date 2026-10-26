@@ -122,7 +122,7 @@ struct ReleaseOut {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
-struct HistoryOut {
+pub(crate) struct HistoryOut {
     from_state: Option<String>,
     to_state: String,
     reason: String,
@@ -131,7 +131,7 @@ struct HistoryOut {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
-struct AttemptOut {
+pub(crate) struct AttemptOut {
     id: i64,
     started_at: String,
     finished_at: Option<String>,
@@ -148,7 +148,7 @@ struct AttemptOut {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
-struct CandidateOut {
+pub(crate) struct CandidateOut {
     id: i64,
     username: String,
     /// Verbatim Soulseek path, `\`-separated.
@@ -164,7 +164,7 @@ struct CandidateOut {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
-struct FileOut {
+pub(crate) struct FileOut {
     /// Full verbatim Soulseek path.
     filename: String,
     size: i64,
@@ -179,7 +179,7 @@ struct FileOut {
 // verbatim.  Parsing is strict: a shape drift is a 500, not an empty list.
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
-struct ComponentOut {
+pub(crate) struct ComponentOut {
     /// duration | track_count | format | peer | title | negative_tokens
     name: String,
     value: f64,
@@ -190,14 +190,14 @@ struct ComponentOut {
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
-struct ReasonOut {
+pub(crate) struct ReasonOut {
     code: String,
     detail: String,
     delta: f64,
 }
 
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
-struct TrackMatchOut {
+pub(crate) struct TrackMatchOut {
     medium: u32,
     position: u32,
     mb_length_ms: Option<u32>,
@@ -256,47 +256,8 @@ async fn wanted_detail(
     };
     let meta = hydrated.as_ref().and_then(|h| h.meta.as_ref());
 
-    let attempts = state
-        .store
-        .latest_attempts(id, q.attempts.clamp(1, 50))
-        .await?;
-    let ids: Vec<i64> = attempts.iter().map(|a| a.id).collect();
-    let mut candidates = state.store.candidates_for_attempts(&ids).await?;
-    let mut attempts_out = Vec::with_capacity(attempts.len());
-    for a in attempts {
-        // Rows come grouped by attempt, best score first.
-        let (mine, rest) = candidates.into_iter().partition(|c| c.attempt_id == a.id);
-        candidates = rest;
-        attempts_out.push(AttemptOut {
-            candidates: mine
-                .into_iter()
-                .map(candidate_out)
-                .collect::<Result<_, _>>()?,
-            id: a.id,
-            started_at: a.started_at,
-            finished_at: a.finished_at,
-            queries: a.queries,
-            slskd_search_ids: a.slskd_search_ids,
-            response_count: a.response_count,
-            file_count: a.file_count,
-            outcome: a.outcome,
-            reason: a.reason,
-        });
-    }
-
-    let history = state
-        .store
-        .wanted_state_history(id)
-        .await?
-        .into_iter()
-        .map(|h| HistoryOut {
-            from_state: h.from_state,
-            to_state: h.to_state,
-            reason: h.reason,
-            actor: h.actor,
-            at: h.at,
-        })
-        .collect();
+    let attempts_out = attempts_out(&state.store, id, q.attempts).await?;
+    let history = history_out(&state.store, id).await?;
 
     Ok(Json(WantedDetailOut {
         title: meta.map(|m| m.title.clone()),
@@ -329,6 +290,60 @@ async fn wanted_detail(
         source: item.source,
         added_at: item.added_at,
     }))
+}
+
+/// The newest `limit` search attempts for a wanted item (clamped to 1..=50),
+/// each with its scored candidates best first. Shared by the wanted detail
+/// and album pages so both render the same shape.
+pub(crate) async fn attempts_out(
+    store: &coda_core::Store,
+    wanted_id: i64,
+    limit: i64,
+) -> ApiResult<Vec<AttemptOut>> {
+    let attempts = store.latest_attempts(wanted_id, limit.clamp(1, 50)).await?;
+    let ids: Vec<i64> = attempts.iter().map(|a| a.id).collect();
+    let mut candidates = store.candidates_for_attempts(&ids).await?;
+    let mut attempts_out = Vec::with_capacity(attempts.len());
+    for a in attempts {
+        // Rows come grouped by attempt, best score first.
+        let (mine, rest) = candidates.into_iter().partition(|c| c.attempt_id == a.id);
+        candidates = rest;
+        attempts_out.push(AttemptOut {
+            candidates: mine
+                .into_iter()
+                .map(candidate_out)
+                .collect::<Result<_, _>>()?,
+            id: a.id,
+            started_at: a.started_at,
+            finished_at: a.finished_at,
+            queries: a.queries,
+            slskd_search_ids: a.slskd_search_ids,
+            response_count: a.response_count,
+            file_count: a.file_count,
+            outcome: a.outcome,
+            reason: a.reason,
+        });
+    }
+    Ok(attempts_out)
+}
+
+/// A wanted item's state transitions, newest first.
+pub(crate) async fn history_out(
+    store: &coda_core::Store,
+    wanted_id: i64,
+) -> ApiResult<Vec<HistoryOut>> {
+    Ok(store
+        .wanted_state_history(wanted_id)
+        .await?
+        .into_iter()
+        .map(|h| HistoryOut {
+            from_state: h.from_state,
+            to_state: h.to_state,
+            reason: h.reason,
+            actor: h.actor,
+            at: h.at,
+        })
+        .collect())
 }
 
 fn candidate_out(row: coda_core::CandidateRow) -> Result<CandidateOut, serde_json::Error> {

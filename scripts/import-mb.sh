@@ -259,6 +259,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_series_gid        ON series (gid);
 -- (b) label -> releases -> release groups
 CREATE INDEX IF NOT EXISTS ix_release_label_label ON release_label (label);
 CREATE INDEX IF NOT EXISTS ix_release_rg          ON release (release_group);
+-- release -> its labels and catalogue numbers (album page). Without it each
+-- release seq-scans 5M release_label rows: 7.1 s for a 16-release group.
+CREATE INDEX IF NOT EXISTS ix_release_label_release ON release_label (release);
 
 -- (c) series -> release groups / releases
 CREATE INDEX IF NOT EXISTS ix_lrgs_entity1 ON l_release_group_series (entity1);
@@ -277,6 +280,9 @@ CREATE INDEX IF NOT EXISTS ix_release_unknown_country_release ON release_unknown
 -- artist watches
 CREATE INDEX IF NOT EXISTS ix_acn_artist     ON artist_credit_name (artist);
 CREATE INDEX IF NOT EXISTS ix_rg_ac          ON release_group (artist_credit);
+-- credit -> credited artists. The dump gives artist_credit_name no primary
+-- key, so without this every credit lookup seq-scans 7.3M rows (2.2 s cold).
+CREATE INDEX IF NOT EXISTS ix_acn_artist_credit ON artist_credit_name (artist_credit, position);
 CREATE INDEX IF NOT EXISTS ix_artist_alias   ON artist_alias (artist);
 SQL
   mark_done index

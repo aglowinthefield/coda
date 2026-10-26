@@ -6,6 +6,7 @@
 //! test pins to health and login).
 
 mod acquisition;
+mod albums;
 mod artists;
 pub(crate) mod auth;
 mod events;
@@ -45,6 +46,7 @@ fn protected() -> OpenApiRouter<Shared> {
         .merge(artists::router())
         .merge(library::router())
         .merge(wanted::router())
+        .merge(albums::router())
         .merge(search::router())
         .merge(acquisition::router())
         .merge(replica::router())
