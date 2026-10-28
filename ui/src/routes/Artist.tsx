@@ -29,7 +29,13 @@ function ArtistSkeleton() {
 
 export function Artist() {
   const { mbid } = useParams({ from: '/artist/$mbid' })
-  const artist = useQuery({ queryKey: ['artist', mbid], queryFn: () => api.artist(mbid) })
+  // While discovery runs for a just-saved watch, the wanted albums are still
+  // landing; poll so the switches turn on without a manual refresh.
+  const artist = useQuery({
+    queryKey: ['artist', mbid],
+    queryFn: () => api.artist(mbid),
+    refetchInterval: (q) => (q.state.data?.watch?.discovering ? 1000 : false),
+  })
   const [tab, setTab] = useState<TypeTab>('all')
   const [missingOnly, setMissingOnly] = useState(false)
   const [monitoredOnly, setMonitoredOnly] = useState(false)

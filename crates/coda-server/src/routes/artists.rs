@@ -134,6 +134,9 @@ struct ArtistWatchOut {
     id: i64,
     enabled: bool,
     filters: serde_json::Value,
+    /// Discovery is running or due now: albums are still being added, so
+    /// the page polls until this is false.
+    discovering: bool,
 }
 
 /// A wanted item, as far as the artist page needs it.
@@ -243,6 +246,12 @@ async fn get_artist(
         .artist_watches_by_mbids(&[mbid.to_string()])
         .await?
         .remove(&mbid.to_string());
+    let discovering = match &watch {
+        Some(w) => crate::discovery::discovering_watch_ids(&state.store)
+            .await?
+            .contains(&w.id),
+        None => false,
+    };
     let rg_ids: Vec<String> = page
         .release_groups
         .iter()
@@ -289,6 +298,7 @@ async fn get_artist(
             id: w.id,
             enabled: w.enabled,
             filters: serde_json::from_str(&w.filters).unwrap_or(serde_json::Value::Null),
+            discovering,
         }),
         total_release_groups,
         truncated,

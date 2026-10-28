@@ -36,7 +36,11 @@ function displayLastRun(value: string | null | undefined) {
 
 export function Watches() {
   const queryClient = useQueryClient()
-  const watches = useQuery({ queryKey: ['watches'], queryFn: api.watches })
+  const watches = useQuery({
+    queryKey: ['watches'],
+    queryFn: api.watches,
+    refetchInterval: (q) => (q.state.data?.some((w) => w.discovering) ? 2000 : false),
+  })
 
   const [kind, setKind] = useState<WatchKind>('label')
   const [mbid, setMbid] = useState('')
@@ -125,7 +129,9 @@ export function Watches() {
                 </TableCell>
                 <TableCell className="text-muted-foreground">{kindLabel(watch.kind)}</TableCell>
                 <TableCell className="text-right">{watch.wanted_count}</TableCell>
-                <TableCell className="text-muted-foreground">{displayLastRun(watch.last_run_at)}</TableCell>
+                <TableCell className="text-muted-foreground">
+                  {watch.discovering ? 'Running now…' : displayLastRun(watch.last_run_at)}
+                </TableCell>
                 <TableCell className="text-right">
                   <Button
                     variant="ghost"

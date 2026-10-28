@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { EyeIcon, EyeOffIcon } from 'lucide-react'
+import { EyeIcon, EyeOffIcon, Loader2Icon } from 'lucide-react'
 import type { ArtistPage } from '@/api'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -48,8 +48,8 @@ export function MonitorArtist({ page }: { page: ArtistPage }) {
       <PopoverTrigger asChild>
         {watch ? (
           <Button variant="outline" className="border-primary/40 text-primary hover:text-primary">
-            <EyeIcon />
-            {watch.enabled ? 'Monitored' : 'Monitored, paused'}
+            {watch.discovering ? <Loader2Icon className="animate-spin" /> : <EyeIcon />}
+            {watch.discovering ? 'Finding albums…' : watch.enabled ? 'Monitored' : 'Monitored, paused'}
           </Button>
         ) : (
           <Button>
