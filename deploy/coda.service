@@ -12,9 +12,10 @@ Documentation=file://%h/var/coda/docs/runbook.md
 Type=simple
 WorkingDirectory=%h/var/coda
 
-# .env supplies CODA_MB_URL, CODA_BEETS_DB, the slskd settings and
-# CODA_NO_AUTH.
-EnvironmentFile=%h/var/coda/.env
+# coda-server loads .env from WorkingDirectory itself. No EnvironmentFile:
+# systemd does not expand ${CODA_DBPASS} inside CODA_MB_URL, and dotenvy does
+# not override a variable already set, so the literal reached Postgres and
+# start-up failed with "password authentication failed".
 
 # Bind to loopback. There is no firewall on this host; 0.0.0.0 would be
 # LAN-wide. Tailscale Serve is the remote path.
