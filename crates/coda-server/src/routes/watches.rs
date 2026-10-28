@@ -31,6 +31,8 @@ struct WatchOut {
     filters: serde_json::Value,
     last_run_at: Option<String>,
     wanted_count: i64,
+    /// Discovery is running or due now; the wanted count is still growing.
+    discovering: bool,
 }
 
 /// List all watches.
@@ -47,6 +49,7 @@ struct WatchOut {
 async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOut>>> {
     let watches = state.store.list_watches().await?;
     let wanted_counts = state.store.count_wanted_by_watch().await?;
+    let discovering = crate::discovery::discovering_watch_ids(&state.store).await?;
     Ok(Json(
         watches
             .into_iter()
@@ -59,6 +62,7 @@ async fn list_watches(State(state): State<Shared>) -> ApiResult<Json<Vec<WatchOu
                 filters: serde_json::from_str(&w.filters).unwrap_or(serde_json::Value::Null),
                 last_run_at: w.last_run_at,
                 wanted_count: wanted_counts.get(&w.id).copied().unwrap_or(0),
+                discovering: discovering.contains(&w.id),
             })
             .collect(),
     ))
@@ -142,8 +146,9 @@ async fn add_watch(
         .store
         .upsert_watch(kind, &body.mbid.to_string(), &name, &filters)
         .await?;
-    // Without this a new watch waits for the next server start to be expanded.
-    crate::discovery::ensure_discovery_job(&state.jobs, id, &name).await?;
+    // Now, not at the next daily run: the page polls `discovering` until the
+    // albums are wanted, and a changed filter applies at once.
+    crate::discovery::discover_now(&state.jobs, id, &name).await?;
 
     Ok((StatusCode::CREATED, Json(AddWatchOut { id, name })))
 }

@@ -42,6 +42,12 @@ impl MbHydrator {
         Self { mb, beets }
     }
 
+    /// The raw handles, for tests that drive the job handlers directly.
+    #[cfg(test)]
+    pub(crate) fn sources(&self) -> (&MbReplica, &BeetsLibrary) {
+        (&self.mb, &self.beets)
+    }
+
     /// Hydrate an entire page of release groups in two queries.
     ///
     /// One `gid = ANY($1::uuid[])` against the MusicBrainz replica and one

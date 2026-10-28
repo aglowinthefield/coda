@@ -10,6 +10,8 @@
 //! On server startup, `seed_discovery_jobs` ensures every enabled watch has
 //! at least one pending job so a restart never silently drops scheduled work.
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 use coda_beets::BeetsLibrary;
 use coda_core::WantedSource;
@@ -120,15 +122,19 @@ async fn run_discover_watch(
         wanted_count,
     );
 
-    // Schedule the next daily run. The payload is the same so the next job
-    // carries the same watch_id.
-    let next_run =
-        sqlx::query_scalar::<_, String>("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 day')")
-            .fetch_one(store.pool())
+    // Schedule the next daily run, unless a run is already pending: saving
+    // the watch while this one ran queues a fresh run, and that run schedules
+    // the next day itself. Without the check each re-save would leave one
+    // more daily job behind.
+    if !has_pending_run(queue, watch_id).await? {
+        let next_run =
+            sqlx::query_scalar::<_, String>("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 day')")
+                .fetch_one(store.pool())
+                .await?;
+        queue
+            .enqueue_at("discover_watch", &job.payload, &next_run)
             .await?;
-    queue
-        .enqueue_at("discover_watch", &job.payload, &next_run)
-        .await?;
+    }
 
     Ok(())
 }
@@ -171,36 +177,195 @@ pub(crate) fn type_filter_from_json(json: &str) -> TypeFilter {
 
 /// Ensure every enabled watch has at least one pending discovery job.
 ///
-/// Called on startup so a server restart never drops scheduled work.
+/// Called on startup so a server restart never drops scheduled work. A watch
+/// whose next daily run is already pending keeps it: a restart must not run
+/// every label watch at once.
 pub async fn seed_discovery_jobs(jobs: &JobQueue) -> Result<()> {
     let store = jobs.store();
     let watches = store.list_watches().await?;
     for watch in watches {
-        if watch.enabled {
-            ensure_discovery_job(jobs, watch.id, &watch.name).await?;
+        if watch.enabled
+            && !has_pending_run(jobs, watch.id).await?
+            && !is_running(jobs, watch.id).await?
+        {
+            enqueue_now(jobs, watch.id, &watch.name).await?;
         }
     }
     Ok(())
 }
 
-/// Enqueue an immediate discovery run for one watch unless one is already
-/// pending or running. Also called when a watch is added, so monitoring an
-/// artist queues its missing albums now rather than at the next restart.
-/// Uses `json_extract` on the job payload; cheap at a few dozen watches.
-pub(crate) async fn ensure_discovery_job(jobs: &JobQueue, watch_id: i64, name: &str) -> Result<()> {
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM job \
-         WHERE kind = 'discover_watch' \
-           AND status IN ('pending','running') \
+/// Run discovery for a watch now: called when a watch is added or its filter
+/// changes, so the new albums are wanted within seconds rather than at the
+/// next daily run. A pending run, including tomorrow's, is replaced by an
+/// immediate one, which schedules the following day itself. A run already
+/// in progress may have read the old filter, so it does not count.
+pub(crate) async fn discover_now(jobs: &JobQueue, watch_id: i64, name: &str) -> Result<()> {
+    sqlx::query(
+        "DELETE FROM job \
+         WHERE kind = 'discover_watch' AND status = 'pending' \
            AND json_extract(payload, '$.watch_id') = ?1",
     )
     .bind(watch_id)
-    .fetch_one(jobs.store().pool())
+    .execute(jobs.store().pool())
     .await?;
-    if pending == 0 {
-        let payload = serde_json::json!({"watch_id": watch_id}).to_string();
-        jobs.enqueue("discover_watch", &payload).await?;
-        tracing::info!(watch_id, name, "scheduled immediate discovery");
-    }
+    enqueue_now(jobs, watch_id, name).await
+}
+
+async fn enqueue_now(jobs: &JobQueue, watch_id: i64, name: &str) -> Result<()> {
+    let payload = serde_json::json!({"watch_id": watch_id}).to_string();
+    jobs.enqueue("discover_watch", &payload).await?;
+    tracing::info!(watch_id, name, "scheduled immediate discovery");
     Ok(())
+}
+
+async fn has_pending_run(jobs: &JobQueue, watch_id: i64) -> Result<bool> {
+    count_runs(jobs, watch_id, "status = 'pending'").await
+}
+
+async fn is_running(jobs: &JobQueue, watch_id: i64) -> Result<bool> {
+    count_runs(jobs, watch_id, "status = 'running'").await
+}
+
+async fn count_runs(jobs: &JobQueue, watch_id: i64, status: &'static str) -> Result<bool> {
+    // `json_extract` on the payload: cheap at a few dozen watches.
+    let sql = format!(
+        "SELECT count(*) FROM job WHERE kind = 'discover_watch' AND {status} \
+           AND json_extract(payload, '$.watch_id') = ?1"
+    );
+    let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(watch_id)
+        .fetch_one(jobs.store().pool())
+        .await?;
+    Ok(n > 0)
+}
+
+/// Watches whose discovery is running or due now, so a page can show that
+/// albums are still being added and poll until they are. Tomorrow's
+/// scheduled run does not count.
+pub(crate) async fn discovering_watch_ids(store: &coda_core::Store) -> Result<HashSet<i64>> {
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT json_extract(payload, '$.watch_id') FROM job \
+         WHERE kind = 'discover_watch' \
+           AND (status = 'running' OR (status = 'pending' AND run_after <= ?1))",
+    )
+    .bind(store.now_iso())
+    .fetch_all(store.pool())
+    .await?;
+    Ok(ids.into_iter().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coda_core::WatchKind;
+
+    /// heavensouls: 15 release groups, 3 owned; 10 match this filter.
+    const HEAVENSOULS: &str = "de15ecbf-aee4-42e5-97c6-b538087a87dd";
+    const FILTER: &str = r#"{"primary":["Album","EP","Single"],
+        "excluded_secondary":["Compilation","Live","Remix","DJ-mix"],"official_only":true}"#;
+
+    async fn jobs_for(jobs: &JobQueue, watch_id: i64) -> Vec<(String, String)> {
+        sqlx::query_as(
+            "SELECT status, run_after FROM job WHERE kind = 'discover_watch' \
+               AND json_extract(payload, '$.watch_id') = ?1 ORDER BY id",
+        )
+        .bind(watch_id)
+        .fetch_all(jobs.store().pool())
+        .await
+        .unwrap()
+    }
+
+    /// Saving a watch whose next run is tomorrow runs it now, and the run
+    /// leaves exactly one daily job behind.
+    #[tokio::test]
+    async fn saving_a_watch_runs_discovery_now_and_keeps_one_daily_job() {
+        let Some(state) = crate::hydrator::live_state().await else {
+            return;
+        };
+        let (mb, beets) = state.hydrator.sources();
+        let jobs = &state.jobs;
+        let id = state
+            .store
+            .upsert_watch(WatchKind::Artist, HEAVENSOULS, "heavensouls", FILTER)
+            .await
+            .unwrap();
+        // As after a finished run: only tomorrow's job is pending.
+        jobs.enqueue_at(
+            "discover_watch",
+            &format!(r#"{{"watch_id":{id}}}"#),
+            "2999-01-01T00:00:00.000Z",
+        )
+        .await
+        .unwrap();
+        assert!(
+            !discovering_watch_ids(&state.store)
+                .await
+                .unwrap()
+                .contains(&id)
+        );
+
+        discover_now(jobs, id, "heavensouls").await.unwrap();
+        let pending = jobs_for(jobs, id).await;
+        assert_eq!(
+            pending,
+            vec![("pending".into(), "1970-01-01T00:00:00.000Z".into())]
+        );
+        assert!(
+            discovering_watch_ids(&state.store)
+                .await
+                .unwrap()
+                .contains(&id)
+        );
+
+        let job_id: i64 = sqlx::query_scalar("SELECT id FROM job WHERE status = 'pending'")
+            .fetch_one(state.store.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE job SET status = 'done' WHERE id = ?1")
+            .bind(job_id)
+            .execute(state.store.pool())
+            .await
+            .unwrap();
+        let job = Job {
+            id: job_id,
+            kind: "discover_watch".into(),
+            payload: format!(r#"{{"watch_id":{id}}}"#),
+            attempts: 1,
+        };
+        handle_job(jobs, mb, beets, job.clone()).await.unwrap();
+
+        let wanted: Vec<String> = sqlx::query_scalar(
+            "SELECT rg_mbid FROM wanted WHERE source_watch_id = ?1 ORDER BY rg_mbid",
+        )
+        .bind(id)
+        .fetch_all(state.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(wanted.len(), 10, "{wanted:?}");
+        assert!(
+            wanted.contains(&"60f74b78-d8df-429a-b083-9e42b19063d4".to_string()),
+            "bliss"
+        );
+        // Excluded by the filter: "mixtape 1" (Other).
+        assert!(!wanted.contains(&"12c189ab-f59c-406f-9e7f-d54715fe2aab".to_string()));
+
+        let after: Vec<String> = jobs_for(jobs, id).await.into_iter().map(|j| j.0).collect();
+        assert_eq!(after, vec!["done", "pending"], "one daily run scheduled");
+        assert!(
+            !discovering_watch_ids(&state.store)
+                .await
+                .unwrap()
+                .contains(&id)
+        );
+
+        // A save during that run queued another: the run must not add a second.
+        discover_now(jobs, id, "heavensouls").await.unwrap();
+        handle_job(jobs, mb, beets, job).await.unwrap();
+        let pending = jobs_for(jobs, id)
+            .await
+            .into_iter()
+            .filter(|j| j.0 == "pending")
+            .count();
+        assert_eq!(pending, 1);
+    }
 }

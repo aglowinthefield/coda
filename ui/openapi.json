@@ -1539,9 +1539,14 @@
         "required": [
           "id",
           "enabled",
-          "filters"
+          "filters",
+          "discovering"
         ],
         "properties": {
+          "discovering": {
+            "type": "boolean",
+            "description": "Discovery is running or due now: albums are still being added, so\nthe page polls until this is false."
+          },
           "enabled": {
             "type": "boolean"
           },
@@ -2834,9 +2839,14 @@
           "name",
           "enabled",
           "filters",
-          "wanted_count"
+          "wanted_count",
+          "discovering"
         ],
         "properties": {
+          "discovering": {
+            "type": "boolean",
+            "description": "Discovery is running or due now; the wanted count is still growing."
+          },
           "enabled": {
             "type": "boolean"
           },

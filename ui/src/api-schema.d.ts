@@ -566,6 +566,11 @@ export interface components {
         };
         /** @description The artist watch behind the "monitor artist" toggle. */
         ArtistWatchOut: {
+            /**
+             * @description Discovery is running or due now: albums are still being added, so
+             *     the page polls until this is false.
+             */
+            discovering: boolean;
             enabled: boolean;
             filters: unknown;
             /** Format: int64 */
@@ -1005,6 +1010,8 @@ export interface components {
         };
         /** @description A watch entry — one label, artist, or series being monitored. */
         WatchOut: {
+            /** @description Discovery is running or due now; the wanted count is still growing. */
+            discovering: boolean;
             enabled: boolean;
             filters: unknown;
             /** Format: int64 */
