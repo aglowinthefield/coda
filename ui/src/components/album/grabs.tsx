@@ -70,7 +70,13 @@ function GrabRow({ grab }: { grab: Grab }) {
           <span className="text-muted-foreground tabular-nums">place {grab.min_place_in_queue} in queue</span>
         )}
       </div>
-      {moving && (
+      {/* No total yet: slskd has listed no files for the batch. A batch that
+          stays empty is a failed enqueue, which the monitor fails on its
+          next pass, so this is never a lasting "0 B of 0 B". */}
+      {moving && grab.bytes_total === 0 && (
+        <p className="text-sm text-muted-foreground">Waiting for slskd to list the files</p>
+      )}
+      {moving && grab.bytes_total > 0 && (
         <div className="flex items-center gap-3">
           <Progress value={pct} className="flex-1" aria-label="Download progress" />
           <span className="shrink-0 text-xs text-muted-foreground tabular-nums">

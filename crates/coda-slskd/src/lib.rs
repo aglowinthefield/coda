@@ -17,8 +17,8 @@ pub mod types;
 pub use client::{RetryPolicy, SearchError, SlskdClient};
 pub use gate::{ACQUISITION_PAUSED_KEY, SlskdWriter, WriteGate, WriteGateError};
 pub use transfers::{
-    Batch, DirectoryComplete, EnqueueBatchRequest, EnqueueFailure, EnqueueFile, EnqueueOptions,
-    EnqueueOutcome, EventRecord, Transfer, UserTransfers,
+    Batch, DirectoryComplete, ENQUEUE_TIMEOUT, EnqueueBatchRequest, EnqueueFailure, EnqueueFile,
+    EnqueueOptions, EnqueueOutcome, EventRecord, Transfer, UserTransfers,
 };
 pub use types::{
     DirectoryListing, GoldenFixture, SearchFixture, SearchRequest, ServerState, SlskdFile,
