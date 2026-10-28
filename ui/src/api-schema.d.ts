@@ -168,6 +168,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/grabs/{id}/dismiss": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Clear a stalled or failed grab from Activity's "Needs attention".  The
+         *     grab and its reason stay on the album page.
+         */
+        post: operations["dismiss_grab"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/handoffs/{id}/retry": {
         parameters: {
             query?: never;
@@ -830,6 +850,8 @@ export interface components {
             /** Format: int64 */
             candidate_id: number;
             destination: string;
+            /** @description When the user cleared it from Activity; null if never. */
+            dismissed_at?: string | null;
             enqueued_at: string;
             finished_at?: string | null;
             handoff?: components["schemas"]["HandoffOut"] | null;
@@ -1609,6 +1631,41 @@ export interface operations {
             };
             /** @description slskd is not configured */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    dismiss_grab: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Grab id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Dismissed (or already was) */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No stalled or failed grab with that id */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

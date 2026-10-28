@@ -24,7 +24,7 @@ use std::time::Duration;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use coda_core::{Grab, WantedState};
-use coda_slskd::{EventRecord, Transfer};
+use coda_slskd::{EventRecord, Transfer, UserTransfers};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -99,7 +99,14 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
         };
         note(self.resubmit_pending().await, "resubmitting pending grabs");
         note(self.consume_events().await, "reading slskd events");
-        let snapshot = match self.poll_progress().await {
+        let listing = match self.grabber.slskd.get_downloads().await {
+            Ok(l) => l,
+            Err(e) => {
+                note(Err(e), "listing slskd downloads");
+                Vec::new()
+            }
+        };
+        let snapshot = match self.poll_progress(&listing).await {
             Ok(s) => s,
             Err(e) => {
                 note(Err(e), "polling transfers");
@@ -107,6 +114,10 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             }
         };
         note(self.watchdog(&snapshot).await, "stall watchdog");
+        note(
+            self.clear_dropped(&listing).await,
+            "clearing dropped transfers",
+        );
         note(self.hand_off().await, "hand-off");
         first.map_or(Ok(()), Err)
     }
@@ -238,7 +249,10 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
 
     /// Fold slskd's transfer list into every grab in flight.  Returns each
     /// grab's transfers for the watchdog.
-    async fn poll_progress(&self) -> anyhow::Result<HashMap<i64, Vec<Transfer>>> {
+    async fn poll_progress(
+        &self,
+        listing: &[UserTransfers],
+    ) -> anyhow::Result<HashMap<i64, Vec<Transfer>>> {
         let grabs = self
             .store()
             .grabs_in_states(&["enqueued", "downloading"])
@@ -248,13 +262,9 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             return Ok(out);
         }
         let mut by_batch: HashMap<String, Vec<Transfer>> = HashMap::new();
-        for user in self.grabber.slskd.get_downloads().await? {
-            for dir in user.directories {
-                for t in dir.files {
-                    if let Some(b) = t.batch_id.clone() {
-                        by_batch.entry(b).or_default().push(t);
-                    }
-                }
+        for t in listed(listing) {
+            if let Some(b) = t.batch_id.clone() {
+                by_batch.entry(b).or_default().push(t.clone());
             }
         }
         for grab in grabs {
@@ -410,6 +420,44 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
 
     /// End `grab` as `to`, supersede its candidate and move on, auto-grabbing
     /// the next one when it clears the floor.
+    /// Take the finished transfers of grabs coda gave up on (stalled,
+    /// failed, cancelled) off slskd's downloads list, so they do not pile up
+    /// there.  Works from the listing taken at the start of the tick: a
+    /// transfer the watchdog cancels this tick still shows as running and
+    /// is removed on the next, once slskd has marked it cancelled.
+    async fn clear_dropped(&self, listing: &[UserTransfers]) -> anyhow::Result<()> {
+        let finished: Vec<&Transfer> = listed(listing)
+            .filter(|t| t.is_terminal() && t.batch_id.is_some())
+            .collect();
+        if finished.is_empty() {
+            return Ok(());
+        }
+        let mut batches: Vec<String> = finished.iter().filter_map(|t| t.batch_id.clone()).collect();
+        batches.sort();
+        batches.dedup();
+        let dropped = self.store().dropped_grab_batches(&batches).await?;
+        if dropped.is_empty() {
+            return Ok(());
+        }
+        // Removing is a write; the kill switch stops it.
+        if self.grabber.gate.is_paused().await? {
+            return Ok(());
+        }
+        let writer = self.grabber.gate.try_acquire().await?;
+        let mut removed = 0;
+        for t in finished
+            .iter()
+            .filter(|t| t.batch_id.as_ref().is_some_and(|b| dropped.contains(b)))
+        {
+            match writer.remove_download(&t.username, &t.id).await {
+                Ok(_) => removed += 1,
+                Err(e) => tracing::warn!(id = %t.id, "remove: {e:#}"),
+            }
+        }
+        tracing::info!(removed, "cleared dropped transfers from slskd");
+        Ok(())
+    }
+
     async fn re_source(&self, grab: &Grab, to: &str, reason: &str) -> anyhow::Result<()> {
         if !self
             .store()
@@ -545,6 +593,14 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
 
 /// Find `coda/<wanted_id>-<8 hex>` among the path's components.  Returns the
 /// destination and the index of its last component.
+/// Every transfer in a `GET /transfers/downloads` listing.
+fn listed(listing: &[UserTransfers]) -> impl Iterator<Item = &Transfer> {
+    listing
+        .iter()
+        .flat_map(|u| &u.directories)
+        .flat_map(|d| &d.files)
+}
+
 fn our_destination(local: &str) -> Option<(String, usize)> {
     let comps: Vec<&str> = local.split('/').collect();
     comps.windows(2).enumerate().find_map(|(i, w)| {
@@ -963,6 +1019,21 @@ mod tests {
             .filter(|l| l.starts_with("DELETE"))
             .collect();
         assert_eq!(deletes.len(), 2);
+        // The cancelled transfers leave slskd's list on the next pass; the
+        // pass after that finds nothing left to remove.
+        let removes = |fx: &Fx| {
+            fx.mock
+                .log()
+                .iter()
+                .filter(|l| l.starts_with("REMOVE"))
+                .count()
+        };
+        assert_eq!(removes(&fx), 0, "cancel lands asynchronously in slskd");
+        m.tick().await.unwrap();
+        assert_eq!(removes(&fx), 2);
+        assert!(fx.g.slskd.get_downloads().await.unwrap().is_empty());
+        m.tick().await.unwrap();
+        assert_eq!(removes(&fx), 2);
         let verdict: String = sqlx::query_scalar("SELECT verdict FROM candidate WHERE id = ?1")
             .bind(fx.cands[0])
             .fetch_one(fx.g.store.pool())

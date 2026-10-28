@@ -181,7 +181,7 @@ mod tests {
         let s = &state.store;
         let (wa, ca) = wanted(s, "0d1b9a5e-0000-4000-8000-00000000000a", &["alice", "bob"]).await;
         let (wb, cb) = wanted(s, "0d1b9a5e-0000-4000-8000-00000000000b", &["carol"]).await;
-        let (wc, cc) = wanted(s, "0d1b9a5e-0000-4000-8000-00000000000c", &["dave"]).await;
+        let (wc, cc) = wanted(s, "0d1b9a5e-0000-4000-8000-00000000000c", &["dave", "erin"]).await;
         // A: alice stalled, then bob's copy downloaded with no importer.
         let a1 = s.insert_grab(wa, ca[0], "a1", "coda/a1").await.unwrap();
         s.set_grab_state_if(a1, "enqueued", "stalled", Some("no bytes for 30 min"))
@@ -196,25 +196,39 @@ mod tests {
         s.set_grab_state_if(b1, "enqueued", "stalled", Some("stuck at place 40"))
             .await
             .unwrap();
-        // C: dave's is still coming in.
+        // C: dave failed, erin's copy is still coming in.
         let c1 = s.insert_grab(wc, cc[0], "c1", "coda/c1").await.unwrap();
-        s.set_grab_state_if(c1, "enqueued", "downloading", None)
+        s.set_grab_state_if(c1, "enqueued", "failed", Some("peer refused"))
+            .await
+            .unwrap();
+        let c2 = s.insert_grab(wc, cc[1], "c2", "coda/c2").await.unwrap();
+        s.set_grab_state_if(c2, "enqueued", "downloading", None)
             .await
             .unwrap();
 
         let app = crate::routes::build_app(state.clone(), false);
-        let res = app
-            .oneshot(Request::get("/api/activity").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK);
-        let body: Value = serde_json::from_slice(
-            &axum::body::to_bytes(res.into_body(), usize::MAX)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        let ids = |section: &str| -> Vec<i64> {
+        let call = |method: &str, uri: String| {
+            let app = app.clone();
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            async move {
+                let res = app.oneshot(req).await.unwrap();
+                let status = res.status();
+                let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let (status, body) = call("GET", "/api/activity".into()).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids = |body: &Value, section: &str| -> Vec<i64> {
             body[section]
                 .as_array()
                 .unwrap()
@@ -222,13 +236,18 @@ mod tests {
                 .map(|i| i["grab"]["id"].as_i64().unwrap())
                 .collect()
         };
-        assert_eq!(ids("downloading"), vec![c1]);
+        assert_eq!(ids(&body, "downloading"), vec![c2]);
         assert_eq!(
-            ids("attention"),
+            ids(&body, "attention"),
             vec![b1, a2],
             "stalled with no replacement, and on disk"
         );
-        assert_eq!(ids("recent"), vec![a1], "replaced by a2");
+        assert_eq!(
+            ids(&body, "recent"),
+            vec![c1],
+            "replaced by c2, still downloading; a1 is gone because a2 downloaded A"
+        );
+        assert!(!ids(&body, "recent").contains(&a1));
         assert_eq!(body["paused"], false);
 
         let stalled = &body["attention"][0];
@@ -238,5 +257,14 @@ mod tests {
         assert_eq!(stalled["grab"]["reason"], "stuck at place 40");
         assert_eq!(stalled["wanted_id"], wb);
         assert_eq!(body["recent"][0]["superseded"], true);
+
+        // Dismiss clears the stall; a download waiting for import refuses.
+        let (status, _) = call("POST", format!("/api/grabs/{b1}/dismiss")).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        let (status, _) = call("POST", format!("/api/grabs/{a2}/dismiss")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (_, body) = call("GET", "/api/activity".into()).await;
+        assert_eq!(ids(&body, "attention"), vec![a2]);
+        assert!(!ids(&body, "recent").contains(&b1));
     }
 }

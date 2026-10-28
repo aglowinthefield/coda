@@ -220,6 +220,11 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
         "stall watchdog anchor: when the queue position last dropped",
     ),
     ("grab", "finished_at", "coda-owned timestamp"),
+    (
+        "grab",
+        "dismissed_at",
+        "the user's own decision to clear it from Activity",
+    ),
     ("handoff", "id", "coda pk"),
     ("handoff", "grab_id", "FK to grab — coda's own linkage"),
     (

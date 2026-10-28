@@ -294,6 +294,19 @@ impl SlskdWriter {
     /// Cancel one download, leaving it listed as cancelled.  `Ok(false)`
     /// when slskd no longer has it.
     pub async fn cancel_download(&self, username: &str, id: &str) -> Result<bool> {
+        self.delete_download(username, id, false).await
+    }
+
+    /// Take a finished download off slskd's downloads list.  The files stay
+    /// on disk.  slskd 0.26 only removes a transfer whose state is already
+    /// `Completed` (cancelled counts); for one still running it cancels and
+    /// answers 204 without removing, and the cancel lands asynchronously, so
+    /// callers remove on a later pass, after the list shows it finished.
+    pub async fn remove_download(&self, username: &str, id: &str) -> Result<bool> {
+        self.delete_download(username, id, true).await
+    }
+
+    async fn delete_download(&self, username: &str, id: &str, remove: bool) -> Result<bool> {
         let c = self.client();
         let resp = c
             .client
@@ -303,7 +316,7 @@ impl SlskdWriter {
                 urlencoded(username),
                 urlencoded(id)
             ))
-            .query(&[("remove", "false")])
+            .query(&[("remove", if remove { "true" } else { "false" })])
             .header("X-API-Key", &c.api_key)
             .send()
             .await

@@ -426,6 +426,43 @@
         ]
       }
     },
+    "/api/grabs/{id}/dismiss": {
+      "post": {
+        "tags": [
+          "grabs"
+        ],
+        "summary": "Clear a stalled or failed grab from Activity's \"Needs attention\".  The\ngrab and its reason stay on the album page.",
+        "operationId": "dismiss_grab",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Grab id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Dismissed (or already was)"
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "409": {
+            "description": "No stalled or failed grab with that id"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/handoffs/{id}/retry": {
       "post": {
         "tags": [
@@ -2200,6 +2237,13 @@
           },
           "destination": {
             "type": "string"
+          },
+          "dismissed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the user cleared it from Activity; null if never."
           },
           "enqueued_at": {
             "type": "string"

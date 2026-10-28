@@ -90,6 +90,9 @@ export function GrabDetail({ grab }: { grab: Grab }) {
           {grab.reason}
         </p>
       )}
+      {grab.dismissed_at && (
+        <p className="text-xs text-muted-foreground">Dismissed from Activity {relativeTime(grab.dismissed_at)}</p>
+      )}
       {grab.album_dir && (
         <p className="truncate text-xs text-muted-foreground" title={grab.album_dir}>{grab.album_dir}</p>
       )}
