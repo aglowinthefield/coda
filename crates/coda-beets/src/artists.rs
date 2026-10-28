@@ -22,6 +22,53 @@ pub struct LibraryArtist {
     pub name: String,
     pub sort_name: Option<String>,
     pub album_count: i64,
+    /// Newest original release date among the albums held, as `YYYY`,
+    /// `YYYY-MM` or `YYYY-MM-DD` to the precision beets has it. Original
+    /// date first, so a 2024 reissue of a 1994 record counts as 1994.
+    pub latest_release: Option<String>,
+    /// When beets last imported one of this artist's albums (`added`), as
+    /// RFC 3339 UTC.
+    pub last_added: Option<String>,
+    /// The first-listed genre that most of this artist's albums carry.
+    pub top_genre: Option<String>,
+}
+
+/// The column a library page is ordered by.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LibrarySortKey {
+    /// Sort name, then name.
+    #[default]
+    Name,
+    AlbumCount,
+    LatestRelease,
+    LastAdded,
+}
+
+/// A library ordering. Artists without a value for the key sort last in
+/// either direction, then by name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LibrarySort {
+    pub key: LibrarySortKey,
+    pub descending: bool,
+}
+
+impl LibrarySort {
+    /// The ORDER BY clause. Built from a closed set of fragments, never from
+    /// input, so formatting it into the SQL cannot inject anything.
+    fn order_by(self) -> String {
+        let dir = if self.descending { "DESC" } else { "ASC" };
+        let name = "coalesce(sort_name, name) COLLATE NOCASE, name COLLATE NOCASE, mbid";
+        match self.key {
+            LibrarySortKey::Name => format!(
+                "coalesce(sort_name, name) COLLATE NOCASE {dir}, name COLLATE NOCASE {dir}, mbid"
+            ),
+            LibrarySortKey::AlbumCount => format!("album_count {dir}, {name}"),
+            LibrarySortKey::LatestRelease => {
+                format!("released IS NULL, released {dir}, {name}")
+            }
+            LibrarySortKey::LastAdded => format!("added IS NULL, added {dir}, {name}"),
+        }
+    }
 }
 
 /// A page of [`LibraryArtist`]s and the total matching the filter.
@@ -59,6 +106,7 @@ impl BeetsLibrary {
     pub async fn library_artists(
         &self,
         query: Option<&str>,
+        sort: LibrarySort,
         limit: i64,
         offset: i64,
     ) -> Result<LibraryArtistPage, Error> {
@@ -66,8 +114,12 @@ impl BeetsLibrary {
             .map(str::trim)
             .filter(|q| !q.is_empty())
             .map(|q| format!("%{}%", escape_like(q)));
+        let sql = format!(
+            "{LIBRARY_ARTISTS_SQL} ORDER BY {} LIMIT ?2 OFFSET ?3",
+            sort.order_by()
+        );
         let rows = retry_busy(|| async {
-            sqlx::query(LIBRARY_ARTISTS_SQL)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(pattern.as_deref())
                 .bind(limit)
                 .bind(offset)
@@ -89,14 +141,18 @@ impl BeetsLibrary {
                 name: r.get("name"),
                 sort_name: r.get("sort_name"),
                 album_count: r.get("album_count"),
+                latest_release: r.get::<Option<i64>, _>("released").map(partial_date),
+                last_added: r.get("added_at"),
+                top_genre: r.get("genre"),
             })
             .collect();
         Ok(LibraryArtistPage { total, artists })
     }
 
     async fn library_artist_total(&self, pattern: Option<&str>) -> Result<i64, Error> {
+        let sql = format!("{LIBRARY_ARTISTS_SQL} LIMIT ?2 OFFSET ?3");
         let row = retry_busy(|| async {
-            sqlx::query(LIBRARY_ARTISTS_SQL)
+            sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
                 .bind(pattern)
                 .bind(1_i64)
                 .bind(0_i64)
@@ -186,6 +242,17 @@ impl BeetsLibrary {
     }
 }
 
+/// `YYYYMMDD` with zeroes for unknown month or day, as the SQL packs it, to
+/// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
+fn partial_date(key: i64) -> String {
+    let (y, m, d) = (key / 10_000, key / 100 % 100, key % 100);
+    match (m, d) {
+        (0, _) => format!("{y:04}"),
+        (_, 0) => format!("{y:04}-{m:02}"),
+        _ => format!("{y:04}-{m:02}-{d:02}"),
+    }
+}
+
 /// Escape LIKE wildcards; the SQL declares `ESCAPE '\'`.
 fn escape_like(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -198,33 +265,67 @@ fn escape_like(s: &str) -> String {
     out
 }
 
-// ?1 LIKE pattern or NULL, ?2 limit, ?3 offset.
+// ?1 LIKE pattern or NULL; the caller appends ORDER BY and `LIMIT ?2 OFFSET ?3`.
 //
 // Variants are (artist id, name, sort name) triples; the outer GROUP BY folds
 // them into one row per artist. Albums without an artist id group by name,
 // prefixed so a name can never collide with an MBID. A ranked window
 // (row_number over the variants) gave the same answer at ~40 ms CPU, against
 // ~25 ms for the bare-column form.
+//
+// Each max() pick lives in its own CTE: with two max() aggregates in one
+// SELECT, SQLite leaves undefined which one picks the bare columns, and the
+// display name would stop being the solo album's.
+//
+// `released` packs the date as YYYYMMDD so max() orders it, preferring the
+// original date over the edition's; beets stores 0 for an unknown part.
+// `genres` is beets' multi-value field, joined with `\␀`; the legacy `genre`
+// is the fallback for albums tagged before beets 2. The top genre is again a
+// bare-column-with-max() pick. Measured against the live library (20,812
+// albums, 5,094 artists): ~75 ms wall, of which the genre pass is ~30 ms.
 const LIBRARY_ARTISTS_SQL: &str = r#"
-WITH variants AS (
-    SELECT nullif(mb_albumartistid, '') AS mbid,
+WITH dated AS (
+    SELECT *,
+           coalesce(nullif(mb_albumartistid, ''), '~' || coalesce(albumartist, '')) AS k,
+           nullif(CASE WHEN original_year > 0
+                       THEN original_year * 10000 + max(original_month, 0) * 100 + max(original_day, 0)
+                       ELSE max(year, 0) * 10000 + max(month, 0) * 100 + max(day, 0) END, 0) AS released,
+           coalesce(nullif(CASE WHEN instr(genres, '\␀') > 0
+                                THEN substr(genres, 1, instr(genres, '\␀') - 1)
+                                ELSE genres END, ''),
+                    nullif(genre, '')) AS first_genre
+    FROM albums
+), variants AS (
+    SELECT k, nullif(mb_albumartistid, '') AS mbid,
            coalesce(albumartist, '') AS name,
            nullif(albumartist_sort, '') AS sort_name,
            count(*) AS n,
            count(*) + 1000000 * (coalesce(mb_albumartistids, '') IN ('', mb_albumartistid)) AS score
-    FROM albums
-    GROUP BY 1, 2, 3
+    FROM dated
+    GROUP BY 2, 3, 4
 ), artists AS (
-    SELECT mbid, name, sort_name, max(score) AS score, sum(n) AS album_count,
+    SELECT k, mbid, name, sort_name, max(score) AS score, sum(n) AS album_count,
            sum(name LIKE ?1 ESCAPE '\') AS matching_variants
     FROM variants
-    GROUP BY coalesce(mbid, '~' || name)
+    GROUP BY k
+), dates AS (
+    SELECT k, max(released) AS released, max(added) AS added FROM dated GROUP BY k
+), genres AS (
+    SELECT k, genre, max(n) FROM (
+        SELECT k, first_genre AS genre, count(*) AS n
+        FROM dated
+        WHERE first_genre IS NOT NULL
+        GROUP BY 1, 2
+    )
+    GROUP BY k
 )
-SELECT mbid, name, sort_name, album_count, count(*) OVER () AS total
+SELECT mbid, name, sort_name, album_count, released, added, genres.genre,
+       strftime('%Y-%m-%dT%H:%M:%SZ', added, 'unixepoch') AS added_at,
+       count(*) OVER () AS total
 FROM artists
+JOIN dates USING (k)
+LEFT JOIN genres USING (k)
 WHERE ?1 IS NULL OR matching_variants > 0
-ORDER BY coalesce(sort_name, name) COLLATE NOCASE, name COLLATE NOCASE, mbid
-LIMIT ?2 OFFSET ?3
 "#;
 
 #[cfg(test)]
@@ -241,7 +342,10 @@ mod tests {
         sqlx::query(
             "CREATE TABLE albums (id INTEGER PRIMARY KEY, albumartist TEXT,
                 albumartist_sort TEXT, mb_albumartistid TEXT, mb_albumartistids TEXT,
-                mb_releasegroupid TEXT, mb_albumid TEXT)",
+                mb_releasegroupid TEXT, mb_albumid TEXT, added REAL,
+                year INTEGER DEFAULT 0, month INTEGER DEFAULT 0, day INTEGER DEFAULT 0,
+                original_year INTEGER DEFAULT 0, original_month INTEGER DEFAULT 0,
+                original_day INTEGER DEFAULT 0, genre TEXT DEFAULT '', genres TEXT DEFAULT '')",
         )
         .execute(&pool)
         .await
@@ -278,12 +382,76 @@ mod tests {
             .await
             .unwrap();
         }
+        // Dates and genres, set apart so the rows above stay readable.
+        // Philip Glass: a 2019 reissue of a 1983 record must count as 1983,
+        // so his newest is rg2 (2001-05). Aphex Twin has only a year.
+        for sql in [
+            "UPDATE albums SET year = 2019, month = 3, day = 1, original_year = 1983,
+                original_month = 9, original_day = 2, added = 1700000000,
+                genres = 'minimalism\\␀classical' WHERE mb_albumid = 'r1'",
+            "UPDATE albums SET year = 2001, month = 5, added = 1600000000,
+                genres = 'minimalism' WHERE mb_albumid = 'r2'",
+            "UPDATE albums SET original_year = 1990, genre = 'opera' WHERE mb_albumid = 'r3'",
+            "UPDATE albums SET year = 2014, added = 1750000000 WHERE mb_albumid = 'r9'",
+        ] {
+            sqlx::query(sql).execute(&pool).await.unwrap();
+        }
         BeetsLibrary { pool }
+    }
+
+    fn sorted(key: LibrarySortKey, descending: bool) -> LibrarySort {
+        LibrarySort { key, descending }
+    }
+
+    async fn names(sort: LibrarySort) -> Vec<String> {
+        let page = lib()
+            .await
+            .library_artists(None, sort, 10, 0)
+            .await
+            .unwrap();
+        page.artists.into_iter().map(|a| a.name).collect()
+    }
+
+    #[tokio::test]
+    async fn sorts_by_each_key_with_missing_values_last_both_ways() {
+        use LibrarySortKey::*;
+        let s = |v: &[&str]| v.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            names(sorted(LatestRelease, true)).await,
+            s(&["Aphex Twin", "Philip Glass", "Light%"])
+        );
+        assert_eq!(
+            names(sorted(LatestRelease, false)).await,
+            s(&["Philip Glass", "Aphex Twin", "Light%"])
+        );
+        assert_eq!(
+            names(sorted(LastAdded, true)).await,
+            s(&["Aphex Twin", "Philip Glass", "Light%"])
+        );
+        assert_eq!(
+            names(sorted(AlbumCount, true)).await,
+            s(&["Philip Glass", "Aphex Twin", "Light%"])
+        );
+        assert_eq!(
+            names(sorted(Name, true)).await,
+            s(&["Light%", "Philip Glass", "Aphex Twin"])
+        );
+    }
+
+    #[test]
+    fn partial_dates_keep_their_precision() {
+        assert_eq!(partial_date(19_830_902), "1983-09-02");
+        assert_eq!(partial_date(20_010_500), "2001-05");
+        assert_eq!(partial_date(20_140_000), "2014");
     }
 
     #[tokio::test]
     async fn library_artists_groups_by_mbid_and_prefers_the_solo_name() {
-        let page = lib().await.library_artists(None, 10, 0).await.unwrap();
+        let page = lib()
+            .await
+            .library_artists(None, LibrarySort::default(), 10, 0)
+            .await
+            .unwrap();
         assert_eq!(page.total, 3);
         assert_eq!(
             page.artists,
@@ -293,18 +461,27 @@ mod tests {
                     name: "Aphex Twin".into(),
                     sort_name: Some("Aphex Twin".into()),
                     album_count: 1,
+                    latest_release: Some("2014".into()),
+                    last_added: Some("2025-06-15T15:06:40Z".into()),
+                    top_genre: None,
                 },
                 LibraryArtist {
                     mbid: Some("pg".into()),
                     name: "Philip Glass".into(),
                     sort_name: Some("Glass, Philip".into()),
                     album_count: 5,
+                    latest_release: Some("2001-05".into()),
+                    last_added: Some("2023-11-14T22:13:20Z".into()),
+                    top_genre: Some("minimalism".into()),
                 },
                 LibraryArtist {
                     mbid: None,
                     name: "Light%".into(),
                     sort_name: None,
                     album_count: 1,
+                    latest_release: None,
+                    last_added: None,
+                    top_genre: None,
                 },
             ]
         );
@@ -313,21 +490,39 @@ mod tests {
     #[tokio::test]
     async fn library_artists_filters_and_pages() {
         let l = lib().await;
-        let page = l.library_artists(Some("GLASS"), 10, 0).await.unwrap();
+        let page = l
+            .library_artists(Some("GLASS"), LibrarySort::default(), 10, 0)
+            .await
+            .unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.artists[0].name, "Philip Glass");
 
         // `%` and `_` match literally after escaping.
-        let page = l.library_artists(Some("t%"), 10, 0).await.unwrap();
+        let page = l
+            .library_artists(Some("t%"), LibrarySort::default(), 10, 0)
+            .await
+            .unwrap();
         assert_eq!(page.artists[0].name, "Light%");
-        assert_eq!(l.library_artists(Some("_"), 10, 0).await.unwrap().total, 0);
+        assert_eq!(
+            l.library_artists(Some("_"), LibrarySort::default(), 10, 0)
+                .await
+                .unwrap()
+                .total,
+            0
+        );
 
-        let page = l.library_artists(None, 1, 1).await.unwrap();
+        let page = l
+            .library_artists(None, LibrarySort::default(), 1, 1)
+            .await
+            .unwrap();
         assert_eq!(page.total, 3);
         assert_eq!(page.artists[0].name, "Philip Glass");
 
         // Past the end: no rows, but the total still reported.
-        let page = l.library_artists(None, 10, 50).await.unwrap();
+        let page = l
+            .library_artists(None, LibrarySort::default(), 10, 50)
+            .await
+            .unwrap();
         assert_eq!(page.total, 3);
         assert!(page.artists.is_empty());
     }
@@ -336,7 +531,7 @@ mod tests {
     async fn filter_matches_collaborations_without_changing_the_display_name_or_count() {
         let page = lib()
             .await
-            .library_artists(Some("Alter Ego"), 10, 0)
+            .library_artists(Some("Alter Ego"), LibrarySort::default(), 10, 0)
             .await
             .unwrap();
         assert_eq!(
@@ -346,6 +541,9 @@ mod tests {
                 name: "Philip Glass".into(),
                 sort_name: Some("Glass, Philip".into()),
                 album_count: 5,
+                latest_release: Some("2001-05".into()),
+                last_added: Some("2023-11-14T22:13:20Z".into()),
+                top_genre: Some("minimalism".into()),
             }]
         );
     }

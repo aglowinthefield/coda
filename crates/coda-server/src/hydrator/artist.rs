@@ -124,10 +124,11 @@ impl MbHydrator {
     pub async fn library_artists(
         &self,
         query: Option<&str>,
+        sort: coda_beets::LibrarySort,
         limit: i64,
         offset: i64,
     ) -> Result<LibraryArtistPage, coda_beets::Error> {
-        self.beets.library_artists(query, limit, offset).await
+        self.beets.library_artists(query, sort, limit, offset).await
     }
 }
 

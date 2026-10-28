@@ -448,7 +448,7 @@
         "tags": [
           "library"
         ],
-        "summary": "Artists in the beets library, sorted by sort name.",
+        "summary": "Artists in the beets library, sorted by `sort` (sort name by default).",
         "operationId": "list_library_artists",
         "parameters": [
           {
@@ -460,6 +460,41 @@
               "type": [
                 "string",
                 "null"
+              ]
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "The column the library is ordered by. Artists without a value for it\n(no dated album, say) sort last in either direction.",
+              "enum": [
+                "name",
+                "album_count",
+                "latest_release",
+                "last_added"
+              ]
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "Defaults to ascending for `name` and descending for the rest, so a\nfirst click on a column shows the biggest or newest first.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
               ]
             }
           },
@@ -2162,6 +2197,20 @@
             "type": "integer",
             "format": "int64"
           },
+          "last_added": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When beets last imported one of this artist's albums, RFC 3339 UTC."
+          },
+          "latest_release": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Newest original release date among the albums held: `YYYY`,\n`YYYY-MM` or `YYYY-MM-DD`, as precise as beets has it."
+          },
           "mbid": {
             "type": [
               "string",
@@ -2178,6 +2227,13 @@
               "string",
               "null"
             ]
+          },
+          "top_genre": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first-listed genre most of this artist's albums carry."
           },
           "watch_id": {
             "type": [

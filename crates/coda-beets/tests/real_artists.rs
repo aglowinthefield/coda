@@ -3,7 +3,7 @@
 //! Values verified with sqlite3 against the live library.db. Fails when the
 //! library cannot be opened; set CODA_SKIP_LIVE=1 to skip deliberately.
 
-use coda_beets::BeetsLibrary;
+use coda_beets::{BeetsLibrary, LibrarySort, LibrarySortKey};
 
 const BOARDS_OF_CANADA: &str = "69158f97-4c07-4c4e-baf8-4e4ab1ed666e";
 /// Hi Scores: release group held by beets.
@@ -48,7 +48,7 @@ macro_rules! require_library {
 async fn library_artists_filters_by_name_case_insensitively() {
     let lib = require_library!();
     let page = lib
-        .library_artists(Some("boards of can"), 10, 0)
+        .library_artists(Some("boards of can"), LibrarySort::default(), 10, 0)
         .await
         .unwrap();
     let boc = page
@@ -64,8 +64,14 @@ async fn library_artists_filters_by_name_case_insensitively() {
 #[tokio::test]
 async fn library_artists_pages_in_sort_order() {
     let lib = require_library!();
-    let first = lib.library_artists(None, 50, 0).await.unwrap();
-    let second = lib.library_artists(None, 50, 50).await.unwrap();
+    let first = lib
+        .library_artists(None, LibrarySort::default(), 50, 0)
+        .await
+        .unwrap();
+    let second = lib
+        .library_artists(None, LibrarySort::default(), 50, 50)
+        .await
+        .unwrap();
     assert_eq!(first.total, second.total);
     assert!(first.total > 100);
     let key = |a: &coda_beets::LibraryArtist| {
@@ -110,4 +116,54 @@ async fn owned_ids_reports_the_matching_column() {
         held.releases
             .contains("87157533-e85c-4f00-b2fd-902bec5c859c")
     );
+}
+
+/// Boards of Canada's newest held album is Inferno (original date 2026-05-29)
+/// and most of theirs lead with `downtempo`, per sqlite3 on the live library.
+#[tokio::test]
+async fn library_artists_report_dates_and_genre() {
+    let lib = require_library!();
+    let page = lib
+        .library_artists(Some("boards of canada"), LibrarySort::default(), 10, 0)
+        .await
+        .unwrap();
+    let boc = page
+        .artists
+        .iter()
+        .find(|a| a.mbid.as_deref() == Some(BOARDS_OF_CANADA))
+        .expect("Boards of Canada in library");
+    // `>=`: a newer BoC album may land; the format must stay YYYY-MM-DD.
+    let latest = boc.latest_release.as_deref().unwrap();
+    assert!(latest >= "2026-05-29" && latest.len() == 10, "{latest}");
+    assert_eq!(boc.top_genre.as_deref(), Some("downtempo"));
+    let added = boc.last_added.as_deref().unwrap();
+    assert!(added.ends_with('Z') && added.len() == 20, "{added}");
+}
+
+#[tokio::test]
+async fn latest_release_sort_runs_newest_first_across_pages() {
+    let lib = require_library!();
+    let sort = LibrarySort {
+        key: LibrarySortKey::LatestRelease,
+        descending: true,
+    };
+    let first = lib.library_artists(None, sort, 50, 0).await.unwrap();
+    let second = lib.library_artists(None, sort, 50, 50).await.unwrap();
+    let dates: Vec<&str> = first
+        .artists
+        .iter()
+        .chain(&second.artists)
+        .map(|a| {
+            a.latest_release
+                .as_deref()
+                .expect("dated artists sort first")
+        })
+        .collect();
+    // Partial dates compare correctly as strings only within one year
+    // prefix, so compare the year, which is what the packed key orders by.
+    assert!(
+        dates.windows(2).all(|w| w[0][..4] >= w[1][..4]),
+        "{dates:?}"
+    );
+    assert!(dates[0] >= "2026", "{}", dates[0]);
 }

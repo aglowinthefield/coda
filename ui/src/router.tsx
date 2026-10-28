@@ -6,6 +6,7 @@ import {
 } from '@tanstack/react-router'
 import { Album, type AlbumSearch } from './routes/Album'
 import { Artist } from './routes/Artist'
+import { LIBRARY_SORT_KEYS } from './api'
 import { Library, type LibrarySearch } from './routes/Library'
 import { Login } from './routes/Login'
 import { RootLayout } from './routes/RootLayout'
@@ -37,6 +38,8 @@ const libraryRoute = createRoute({
   validateSearch: (s: Record<string, unknown>): LibrarySearch => ({
     q: typeof s.q === 'string' && s.q ? s.q : undefined,
     page: Number(s.page) > 1 ? Math.floor(Number(s.page)) : undefined,
+    sort: LIBRARY_SORT_KEYS.find((k) => k === s.sort),
+    order: s.order === 'asc' || s.order === 'desc' ? s.order : undefined,
   }),
   component: Library,
 })
