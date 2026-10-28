@@ -163,7 +163,7 @@ pub(crate) async fn live_state() -> Option<crate::Shared> {
         )
     });
     let sources = async {
-        let mb = coda_mb::MbReplica::connect(&mb_url)
+        let mb = coda_mb::MbReplica::connect_within(&mb_url, std::time::Duration::from_secs(2))
             .await
             .map_err(|e| format!("MusicBrainz replica unreachable: {e}"))?;
         let beets = coda_beets::BeetsLibrary::open(&beets_db)
