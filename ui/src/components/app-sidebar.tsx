@@ -9,6 +9,7 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
@@ -17,6 +18,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { CodaMark } from '@/components/coda-mark'
 import { api, type DepHealth, type HealthOut } from '@/api'
 import { NAV } from '@/lib/nav'
+import { useActivity } from '@/hooks/use-activity'
 import { cn } from '@/lib/utils'
 
 const DEP_LABELS: Record<keyof HealthOut, string> = {
@@ -70,8 +72,16 @@ function DependencyList() {
   )
 }
 
+/** Downloads in motion plus those waiting on you, for the Activity entry. */
+function useActivityCount() {
+  const activity = useActivity()
+  const d = activity.data
+  return d ? d.downloading.length + d.attention.length : 0
+}
+
 export function AppSidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
+  const activityCount = useActivityCount()
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
@@ -104,6 +114,9 @@ export function AppSidebar() {
                       <span>{item.label}</span>
                     </Link>
                   </SidebarMenuButton>
+                  {item.to === '/activity' && activityCount > 0 && (
+                    <SidebarMenuBadge>{activityCount}</SidebarMenuBadge>
+                  )}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>

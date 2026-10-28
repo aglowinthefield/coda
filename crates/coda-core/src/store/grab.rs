@@ -69,6 +69,52 @@ impl Store {
         Ok(())
     }
 
+    /// Every grab still in motion or waiting on a person, plus the `recent`
+    /// most recently finished ones, newest first.
+    ///
+    /// "Waiting on a person" is every `downloaded` grab (on disk, not yet
+    /// taken by an importer) and every `stalled` or `failed` grab that no
+    /// newer grab for its wanted item has replaced. Superseded ones count as
+    /// finished, so the list does not grow with every re-source.
+    pub async fn activity_grabs(&self, recent: i64) -> Result<Vec<ActivityGrab>, Error> {
+        let rows = sqlx::query(
+            "WITH g AS (
+                 SELECT grab.*,
+                        EXISTS (SELECT 1 FROM grab n
+                                 WHERE n.wanted_id = grab.wanted_id AND n.id > grab.id)
+                            AS superseded
+                   FROM grab
+             )
+             SELECT g.*, w.rg_mbid, c.username, c.remote_folder,
+                    json_array_length(c.files) AS file_count
+               FROM g
+               JOIN wanted w ON w.id = g.wanted_id
+               JOIN candidate c ON c.id = g.candidate_id
+              WHERE g.state IN ('pending', 'enqueued', 'downloading', 'downloaded')
+                 OR (g.state IN ('stalled', 'failed') AND NOT g.superseded)
+                 OR g.id IN (SELECT id FROM g
+                              WHERE state IN ('complete', 'cancelled')
+                                 OR (state IN ('stalled', 'failed') AND superseded)
+                              ORDER BY COALESCE(finished_at, last_progress_at) DESC
+                              LIMIT ?1)
+              ORDER BY g.id DESC",
+        )
+        .bind(recent)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .iter()
+            .map(|r| ActivityGrab {
+                grab: grab_from_row(r),
+                rg_mbid: r.get("rg_mbid"),
+                peer: r.get("username"),
+                remote_folder: r.get("remote_folder"),
+                file_count: r.get("file_count"),
+                superseded: r.get("superseded"),
+            })
+            .collect())
+    }
+
     pub async fn list_stalled_grabs(
         &self,
         stall_threshold: std::time::Duration,
@@ -140,6 +186,22 @@ impl Store {
     }
 }
 
+/// A grab as the Activity page lists it: the grab, what it is for, and who
+/// it is from.
+#[derive(Debug, Clone)]
+pub struct ActivityGrab {
+    pub grab: Grab,
+    pub rg_mbid: String,
+    /// The Soulseek user the folder comes from.
+    pub peer: String,
+    /// Raw, backslash-separated, as the peer shares it.
+    pub remote_folder: String,
+    pub file_count: i64,
+    /// A newer grab exists for the same wanted item: coda re-sourced it or
+    /// the user grabbed again, so this one needs no one.
+    pub superseded: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct Grab {
     pub id: i64,
@@ -208,5 +270,112 @@ pub(crate) fn handoff_from_row(r: &sqlx::sqlite::SqliteRow) -> Handoff {
         detail: r.get("detail"),
         external_id: r.get("external_id"),
         finished_at: r.get("finished_at"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::store::test_store;
+    use crate::{AttemptResult, NewCandidate, Store, WantedSource};
+
+    /// A wanted item with one candidate per user; returns (wanted, candidates).
+    async fn wanted_with_candidates(store: &Store, rg: &str, users: &[&str]) -> (i64, Vec<i64>) {
+        store
+            .add_wanted(rg, WantedSource::Manual, None)
+            .await
+            .unwrap();
+        let wanted = store.wanted_by_rg_mbid(rg).await.unwrap().unwrap().id;
+        let attempt = store.add_attempt(wanted, &store.now_iso()).await.unwrap();
+        let cands: Vec<NewCandidate> = users
+            .iter()
+            .map(|u| NewCandidate {
+                username: (*u).into(),
+                remote_folder: format!("@@{u}\\Music\\Album"),
+                files: r#"[{"filename":"01.flac"},{"filename":"02.flac"}]"#.into(),
+                score: 0.8,
+                score_breakdown: "{}".into(),
+                reasons: "[]".into(),
+                matched_release_mbid: None,
+                verdict: "below_floor".into(),
+            })
+            .collect();
+        let result = AttemptResult {
+            outcome: "candidates".into(),
+            reason: None,
+            queries: vec![],
+            slskd_search_ids: vec![],
+            response_count: 0,
+            file_count: 0,
+        };
+        store
+            .finish_attempt(attempt, &store.now_iso(), &result, &cands)
+            .await
+            .unwrap();
+        let (rows, _) = store.untried_candidates(wanted).await.unwrap();
+        let mut ids: Vec<(String, i64)> = rows
+            .iter()
+            .map(|r| (r.candidate.username.clone(), r.id))
+            .collect();
+        ids.sort();
+        (wanted, ids.into_iter().map(|(_, id)| id).collect())
+    }
+
+    #[tokio::test]
+    async fn activity_keeps_live_and_unresolved_grabs_and_caps_the_finished() {
+        let store = test_store().await;
+        let rg_a = "0d1b9a5e-0000-4000-8000-00000000000a";
+        let rg_b = "0d1b9a5e-0000-4000-8000-00000000000b";
+        // Album A: the first source stalled, the second downloaded and waits
+        // for an importer.  Album B: one source stalled, nothing replaced it.
+        let (wa, ca) = wanted_with_candidates(&store, rg_a, &["alice", "bob"]).await;
+        let (wb, cb) = wanted_with_candidates(&store, rg_b, &["carol"]).await;
+        let a1 = store
+            .insert_grab(wa, ca[0], "batch-a1", "coda/a1")
+            .await
+            .unwrap();
+        store
+            .set_grab_state_if(a1, "enqueued", "stalled", Some("no bytes"))
+            .await
+            .unwrap();
+        let a2 = store
+            .insert_grab(wa, ca[1], "batch-a2", "coda/a2")
+            .await
+            .unwrap();
+        store
+            .set_grab_state_if(a2, "enqueued", "downloaded", None)
+            .await
+            .unwrap();
+        let b1 = store
+            .insert_grab(wb, cb[0], "batch-b1", "coda/b1")
+            .await
+            .unwrap();
+        store
+            .set_grab_state_if(b1, "enqueued", "stalled", Some("queue stuck"))
+            .await
+            .unwrap();
+
+        let all = store.activity_grabs(10).await.unwrap();
+        let by_id = |id: i64| all.iter().find(|g| g.grab.id == id).unwrap();
+        assert_eq!(
+            all.iter().map(|g| g.grab.id).collect::<Vec<_>>(),
+            vec![b1, a2, a1],
+            "newest first"
+        );
+        assert!(by_id(a1).superseded, "a2 replaced a1");
+        assert!(!by_id(a2).superseded);
+        assert!(!by_id(b1).superseded, "nothing replaced b1");
+        assert_eq!(by_id(a2).peer, "bob");
+        assert_eq!(by_id(a2).remote_folder, "@@bob\\Music\\Album");
+        assert_eq!(by_id(a2).rg_mbid, rg_a);
+        assert_eq!(by_id(a2).file_count, 2);
+        assert_eq!(by_id(b1).grab.reason.as_deref(), Some("queue stuck"));
+
+        // With no room for finished grabs, the superseded stall drops out but
+        // the unresolved stall and the download waiting for import stay.
+        let live = store.activity_grabs(0).await.unwrap();
+        assert_eq!(
+            live.iter().map(|g| g.grab.id).collect::<Vec<_>>(),
+            vec![b1, a2]
+        );
     }
 }

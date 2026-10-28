@@ -185,8 +185,8 @@ pub(crate) struct GrabOut {
     bytes_total: i64,
     min_place_in_queue: Option<i64>,
     enqueued_at: String,
-    last_progress_at: String,
-    finished_at: Option<String>,
+    pub(crate) last_progress_at: String,
+    pub(crate) finished_at: Option<String>,
     album_dir: Option<String>,
     handoff: Option<HandoffOut>,
 }
@@ -211,43 +211,51 @@ pub(crate) async fn grabs_out(
 ) -> Result<Vec<GrabOut>, coda_core::Error> {
     let mut out = Vec::new();
     for g in store.grabs_for_wanted(wanted_id).await? {
-        let handoff = store.handoff_for_grab(g.id).await?.map(|h| HandoffOut {
-            id: h.id,
-            importer: h.importer,
-            local_dir: h.local_dir,
-            // Rows from before ADR 0007 carry only betanin_status.
-            outcome: h.outcome.or_else(|| {
-                h.betanin_status.map(|s| {
-                    if (200..300).contains(&s) {
-                        "accepted".to_string()
-                    } else {
-                        "failed".to_string()
-                    }
-                })
-            }),
-            detail: h.detail.or(h.betanin_body),
-            external_id: h.external_id,
-            at: h.at,
-            finished_at: h.finished_at,
-        });
-        out.push(GrabOut {
-            id: g.id,
-            candidate_id: g.candidate_id,
-            batch_id: g.batch_id,
-            destination: g.destination,
-            state: g.state,
-            reason: g.reason,
-            bytes_transferred: g.bytes_transferred,
-            bytes_total: g.bytes_total,
-            min_place_in_queue: g.min_place_in_queue,
-            enqueued_at: g.enqueued_at,
-            last_progress_at: g.last_progress_at,
-            finished_at: g.finished_at,
-            album_dir: g.album_dir,
-            handoff,
-        });
+        out.push(grab_out(store, g).await?);
     }
     Ok(out)
+}
+
+/// One grab with its latest hand-off.
+pub(crate) async fn grab_out(
+    store: &coda_core::Store,
+    g: coda_core::Grab,
+) -> Result<GrabOut, coda_core::Error> {
+    let handoff = store.handoff_for_grab(g.id).await?.map(|h| HandoffOut {
+        id: h.id,
+        importer: h.importer,
+        local_dir: h.local_dir,
+        // Rows from before ADR 0007 carry only betanin_status.
+        outcome: h.outcome.or_else(|| {
+            h.betanin_status.map(|s| {
+                if (200..300).contains(&s) {
+                    "accepted".to_string()
+                } else {
+                    "failed".to_string()
+                }
+            })
+        }),
+        detail: h.detail.or(h.betanin_body),
+        external_id: h.external_id,
+        at: h.at,
+        finished_at: h.finished_at,
+    });
+    Ok(GrabOut {
+        id: g.id,
+        candidate_id: g.candidate_id,
+        batch_id: g.batch_id,
+        destination: g.destination,
+        state: g.state,
+        reason: g.reason,
+        bytes_transferred: g.bytes_transferred,
+        bytes_total: g.bytes_total,
+        min_place_in_queue: g.min_place_in_queue,
+        enqueued_at: g.enqueued_at,
+        last_progress_at: g.last_progress_at,
+        finished_at: g.finished_at,
+        album_dir: g.album_dir,
+        handoff,
+    })
 }
 
 #[cfg(test)]

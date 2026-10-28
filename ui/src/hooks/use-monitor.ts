@@ -8,7 +8,7 @@ import { api, type WatchFilters } from '@/api'
  * invalidates all of them rather than patching caches by hand.
  */
 function invalidateMonitoring(qc: QueryClient) {
-  for (const key of ['artist', 'label', 'labels', 'label-search', 'album', 'wanted', 'watches', 'library-artists', 'artist-search']) {
+  for (const key of ['artist', 'label', 'labels', 'label-search', 'album', 'wanted', 'watches', 'library-artists', 'artist-search', 'activity']) {
     void qc.invalidateQueries({ queryKey: [key] })
   }
 }
@@ -118,6 +118,9 @@ export function useRetryHandoff() {
     mutationFn: (handoffId: number) => api.retryHandoff(handoffId),
     onSuccess: () => toast.info('Hand-off queued; the importer is called within 15 s'),
     onError: (e: Error) => toast.error(`Not retried: ${reason(e)}`),
-    onSettled: () => void qc.invalidateQueries({ queryKey: ['album'] }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['album'] })
+      void qc.invalidateQueries({ queryKey: ['activity'] })
+    },
   })
 }

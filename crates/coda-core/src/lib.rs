@@ -18,8 +18,9 @@ mod store;
 
 pub use store::{
     ACQUISITION_PAUSED_KEY, ACTIVE_GRAB_STATES, AUTO_GRAB_FLOOR_DEFAULT, AUTO_GRAB_FLOOR_KEY,
-    AttemptResult, AttemptRow, CandidateContext, CandidateRow, Grab, Handoff, NewCandidate, Store,
-    WantedItem, WantedRecord, WantedSource, WantedState, WantedStateHistoryRow, Watch, WatchKind,
+    ActivityGrab, AttemptResult, AttemptRow, CandidateContext, CandidateRow, Grab, Handoff,
+    NewCandidate, Store, WantedItem, WantedRecord, WantedSource, WantedState,
+    WantedStateHistoryRow, Watch, WatchKind,
 };
 
 #[derive(Debug, thiserror::Error)]

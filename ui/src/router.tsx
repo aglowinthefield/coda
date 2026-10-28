@@ -8,6 +8,7 @@ import { Album, type AlbumSearch } from './routes/Album'
 import { Artist } from './routes/Artist'
 import { Label } from './routes/Label'
 import { Labels } from './routes/Labels'
+import { Activity } from './routes/Activity'
 import { LIBRARY_SORT_KEYS } from './api'
 import { Library, type LibrarySearch } from './routes/Library'
 import { Login } from './routes/Login'
@@ -60,6 +61,13 @@ const labelsRoute = createRoute({
   component: Labels,
 })
 
+const activityRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/activity',
+  beforeLoad: requireAuth,
+  component: Activity,
+})
+
 const labelRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/label/$mbid',
@@ -105,6 +113,7 @@ const routeTree = rootRoute.addChildren([
   libraryRoute,
   artistRoute,
   labelsRoute,
+  activityRoute,
   labelRoute,
   albumRoute,
   watchesRoute,

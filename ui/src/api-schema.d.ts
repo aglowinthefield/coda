@@ -65,6 +65,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What coda is downloading, what is waiting on you, and what finished.
+         * @description One coda.db query for the grabs, one MusicBrainz query for the titles.
+         */
+        get: operations["get_activity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/albums/{rg_mbid}": {
         parameters: {
             query?: never;
@@ -439,6 +459,41 @@ export interface components {
         /** @description Whether acquisition is paused. */
         AcquisitionOut: {
             paused: boolean;
+        };
+        /** @description One grab with the album it is for and where it comes from. */
+        ActivityItemOut: {
+            /** @description From MusicBrainz; null when the replica no longer has the group. */
+            artist?: string | null;
+            /** Format: int64 */
+            file_count: number;
+            grab: components["schemas"]["GrabOut"];
+            /** @description The Soulseek user the folder comes from. */
+            peer: string;
+            /** @description Raw, backslash-separated, as the peer shares it. */
+            remote_folder: string;
+            rg_mbid: string;
+            /** @description A newer grab for the same album replaced this one. */
+            superseded: boolean;
+            title?: string | null;
+            /** Format: int64 */
+            wanted_id: number;
+        };
+        /** @description Grabs grouped by what they need. */
+        ActivityOut: {
+            /**
+             * @description Downloaded but not taken by an importer, or stalled or failed with
+             *     nothing replacing it. Newest first.
+             */
+            attention: components["schemas"]["ActivityItemOut"][];
+            /** @description pending, enqueued or downloading, newest first. */
+            downloading: components["schemas"]["ActivityItemOut"][];
+            /** @description Acquisition is paused: nothing is enqueued or handed off. */
+            paused: boolean;
+            /**
+             * @description Handed off, cancelled, or replaced by a newer grab, most recently
+             *     finished first.
+             */
+            recent: components["schemas"]["ActivityItemOut"][];
         };
         /** @description POST body for adding a release group to the wanted list. */
         AddWantedBody: {
@@ -1342,6 +1397,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AcquisitionOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_activity: {
+        parameters: {
+            query?: {
+                /** @description How many finished grabs to include (default 25, at most 200). */
+                recent?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Grabs by section */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityOut"];
                 };
             };
             /** @description Not signed in */

@@ -55,12 +55,13 @@ function HandoffLine({ handoff }: { handoff: Handoff }) {
   )
 }
 
-function GrabRow({ grab }: { grab: Grab }) {
+/** A grab's state, progress, reason and hand-off, without the card around it. */
+export function GrabDetail({ grab }: { grab: Grab }) {
   const state = STATE[grab.state] ?? { label: grab.state, className: '' }
   const pct = grab.bytes_total > 0 ? (grab.bytes_transferred / grab.bytes_total) * 100 : 0
   const moving = grab.state === 'enqueued' || grab.state === 'downloading'
   return (
-    <li className="flex flex-col gap-2 rounded-lg border bg-card px-4 py-3">
+    <>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <Badge variant="outline" className={state.className}>{state.label}</Badge>
         <span className="text-muted-foreground" title={new Date(grab.enqueued_at).toLocaleString()}>
@@ -101,6 +102,14 @@ function GrabRow({ grab }: { grab: Grab }) {
           </p>
         )
       )}
+    </>
+  )
+}
+
+function GrabRow({ grab }: { grab: Grab }) {
+  return (
+    <li className="flex flex-col gap-2 rounded-lg border bg-card px-4 py-3">
+      <GrabDetail grab={grab} />
     </li>
   )
 }
