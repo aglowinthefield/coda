@@ -1,0 +1,17 @@
+# Pull main, rebuild and restart coda when origin/main has moved. Run by
+# coda-deploy.timer; see scripts/deploy.sh.
+
+[Unit]
+Description=Deploy coda from origin/main
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/var/coda
+# The user manager's PATH has no cargo or node. fnm's default alias is the
+# Node the UI builds with; the repo pins none.
+Environment=PATH=%h/.cargo/bin:%h/.local/share/fnm/aliases/default/bin:/usr/local/bin:/usr/bin
+ExecStart=%h/var/coda/scripts/deploy.sh
+SyslogIdentifier=coda-deploy
+# A cold release build takes several minutes.
+TimeoutStartSec=30min
+Nice=10
