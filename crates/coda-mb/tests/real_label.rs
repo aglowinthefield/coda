@@ -24,7 +24,7 @@ fn url() -> String {
 
 macro_rules! replica {
     () => {
-        match MbReplica::connect(&url()).await {
+        match MbReplica::connect_within(&url(), std::time::Duration::from_secs(2)).await {
             Ok(r) => r,
             Err(e) if skip_live() => {
                 eprintln!("skipping (CODA_SKIP_LIVE): MusicBrainz replica unreachable: {e}");

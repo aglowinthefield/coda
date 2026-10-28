@@ -159,6 +159,20 @@ impl MbReplica {
         Ok(Self { pool })
     }
 
+    /// Connect, giving up after `timeout` instead of sqlx's 30 s default.
+    ///
+    /// sqlx retries a refused connection until its acquire timeout, so with
+    /// no replica (CI) each live test sat 30 s before skipping: 54 tests made
+    /// a 14-minute CI run. The live tests connect through this.
+    pub async fn connect_within(url: &str, timeout: std::time::Duration) -> Result<Self, Error> {
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(timeout)
+            .connect(url)
+            .await?;
+        Ok(Self { pool })
+    }
+
     /// Verify connectivity and return the round-trip latency.
     ///
     /// Job handlers call this before doing work so a replica outage is
