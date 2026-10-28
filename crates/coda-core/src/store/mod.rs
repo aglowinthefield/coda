@@ -16,7 +16,7 @@ mod watch;
 
 pub use acquire::{ACTIVE_GRAB_STATES, CandidateContext};
 pub use attempt::{AttemptResult, AttemptRow, CandidateRow, NewCandidate};
-pub use grab::{Grab, Handoff};
+pub use grab::{ActivityGrab, Grab, Handoff};
 pub use settings::{ACQUISITION_PAUSED_KEY, AUTO_GRAB_FLOOR_DEFAULT, AUTO_GRAB_FLOOR_KEY};
 pub use wanted::{WantedItem, WantedRecord, WantedSource, WantedState, WantedStateHistoryRow};
 pub use watch::{Watch, WatchKind};

@@ -46,6 +46,8 @@ export type SearchQueued = components['schemas']['SearchQueuedOut']
 export type Grab = components['schemas']['GrabOut']
 export type Handoff = components['schemas']['HandoffOut']
 export type GrabResult = components['schemas']['GrabResultOut']
+export type Activity = components['schemas']['ActivityOut']
+export type ActivityItem = components['schemas']['ActivityItemOut']
 export type WatchFilters = NonNullable<components['schemas']['AddWatchBody']['filters']>
 
 // The spec only says `string` for the state field; the valid values are
@@ -138,6 +140,7 @@ export const api = {
   artist: (mbid: string) => req<ArtistPage>(`/api/artists/${mbid}`),
 
   labels: () => req<WatchedLabels>('/api/labels'),
+  activity: () => req<Activity>('/api/activity'),
 
   searchLabels: (q: string, limit = 12) =>
     req<LabelHit[]>(`/api/labels/search?${new URLSearchParams({ q, limit: String(limit) })}`),

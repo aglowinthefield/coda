@@ -165,6 +165,48 @@
         ]
       }
     },
+    "/api/activity": {
+      "get": {
+        "tags": [
+          "grabs"
+        ],
+        "summary": "What coda is downloading, what is waiting on you, and what finished.",
+        "description": "One coda.db query for the grabs, one MusicBrainz query for the titles.",
+        "operationId": "get_activity",
+        "parameters": [
+          {
+            "name": "recent",
+            "in": "query",
+            "description": "How many finished grabs to include (default 25, at most 200).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Grabs by section",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/albums/{rg_mbid}": {
       "get": {
         "tags": [
@@ -1155,6 +1197,97 @@
         "properties": {
           "paused": {
             "type": "boolean"
+          }
+        }
+      },
+      "ActivityItemOut": {
+        "type": "object",
+        "description": "One grab with the album it is for and where it comes from.",
+        "required": [
+          "wanted_id",
+          "rg_mbid",
+          "peer",
+          "remote_folder",
+          "file_count",
+          "superseded",
+          "grab"
+        ],
+        "properties": {
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "From MusicBrainz; null when the replica no longer has the group."
+          },
+          "file_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "grab": {
+            "$ref": "#/components/schemas/GrabOut"
+          },
+          "peer": {
+            "type": "string",
+            "description": "The Soulseek user the folder comes from."
+          },
+          "remote_folder": {
+            "type": "string",
+            "description": "Raw, backslash-separated, as the peer shares it."
+          },
+          "rg_mbid": {
+            "type": "string"
+          },
+          "superseded": {
+            "type": "boolean",
+            "description": "A newer grab for the same album replaced this one."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "wanted_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ActivityOut": {
+        "type": "object",
+        "description": "Grabs grouped by what they need.",
+        "required": [
+          "paused",
+          "downloading",
+          "attention",
+          "recent"
+        ],
+        "properties": {
+          "attention": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityItemOut"
+            },
+            "description": "Downloaded but not taken by an importer, or stalled or failed with\nnothing replacing it. Newest first."
+          },
+          "downloading": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityItemOut"
+            },
+            "description": "pending, enqueued or downloading, newest first."
+          },
+          "paused": {
+            "type": "boolean",
+            "description": "Acquisition is paused: nothing is enqueued or handed off."
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActivityItemOut"
+            },
+            "description": "Handed off, cancelled, or replaced by a newer grab, most recently\nfinished first."
           }
         }
       },
