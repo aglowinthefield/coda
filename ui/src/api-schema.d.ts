@@ -197,7 +197,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Artists in the beets library, sorted by sort name. */
+        /** Artists in the beets library, sorted by `sort` (sort name by default). */
         get: operations["list_library_artists"];
         put?: never;
         post?: never;
@@ -788,6 +788,13 @@ export interface components {
         LibraryArtistOut: {
             /** Format: int64 */
             album_count: number;
+            /** @description When beets last imported one of this artist's albums, RFC 3339 UTC. */
+            last_added?: string | null;
+            /**
+             * @description Newest original release date among the albums held: `YYYY`,
+             *     `YYYY-MM` or `YYYY-MM-DD`, as precise as beets has it.
+             */
+            latest_release?: string | null;
             /**
              * @description beets `mb_albumartistid`; null for albums tagged without one, which
              *     are grouped by name.
@@ -796,6 +803,8 @@ export interface components {
             /** @description beets `albumartist`. */
             name: string;
             sort_name?: string | null;
+            /** @description The first-listed genre most of this artist's albums carry. */
+            top_genre?: string | null;
             /**
              * Format: int64
              * @description The artist watch, if this artist is monitored.
@@ -1400,6 +1409,12 @@ export interface operations {
             query?: {
                 /** @description Case-insensitive substring of the artist name. */
                 q?: string | null;
+                sort?: "name" | "album_count" | "latest_release" | "last_added";
+                /**
+                 * @description Defaults to ascending for `name` and descending for the rest, so a
+                 *     first click on a column shows the biggest or newest first.
+                 */
+                order?: ("asc" | "desc") | null;
                 limit?: number;
                 offset?: number;
             };

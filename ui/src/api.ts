@@ -7,7 +7,7 @@
 //   2. ./target/debug/coda-server --dump-openapi > ui/openapi.json
 //   3. cd ui && npm run generate
 
-import type { components } from './api-schema.d.ts'
+import type { components, operations } from './api-schema.d.ts'
 
 export type Watch = components['schemas']['WatchOut']
 export type WantedItem = components['schemas']['WantedOut']
@@ -20,6 +20,10 @@ export type ReplicaInfo = components['schemas']['ReplicaOut']
 export type StatusMetrics = components['schemas']['StatusOut']
 export type LibraryArtists = components['schemas']['LibraryArtistsOut']
 export type LibraryArtist = components['schemas']['LibraryArtistOut']
+type LibraryArtistsParams = NonNullable<operations['list_library_artists']['parameters']['query']>
+export type LibrarySortKey = NonNullable<LibraryArtistsParams['sort']>
+export type SortOrder = NonNullable<LibraryArtistsParams['order']>
+export const LIBRARY_SORT_KEYS: readonly LibrarySortKey[] = ['name', 'album_count', 'latest_release', 'last_added']
 export type ArtistHit = components['schemas']['ArtistSearchHit']
 export type ArtistPage = components['schemas']['ArtistPageOut']
 export type ArtistReleaseGroup = components['schemas']['ArtistReleaseGroupOut']
@@ -118,8 +122,10 @@ export const api = {
   deleteWatch: (id: number) =>
     req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
 
-  libraryArtists: (q: string, limit: number, offset: number) =>
-    req<LibraryArtists>(`/api/library/artists?${new URLSearchParams({ q, limit: String(limit), offset: String(offset) })}`),
+  libraryArtists: (q: string, sort: LibrarySortKey, order: SortOrder, limit: number, offset: number) =>
+    req<LibraryArtists>(
+      `/api/library/artists?${new URLSearchParams({ q, sort, order, limit: String(limit), offset: String(offset) })}`,
+    ),
 
   searchArtists: (q: string, limit = 12) =>
     req<ArtistHit[]>(`/api/artists/search?${new URLSearchParams({ q, limit: String(limit) })}`),
