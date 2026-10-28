@@ -166,6 +166,7 @@ export const api = {
 
   /** Send a hand-off the importer refused through it again. */
   retryHandoff: (id: number) => req<void>(`/api/handoffs/${id}/retry`, { method: 'POST' }),
+  dismissGrab: (id: number) => req<void>(`/api/grabs/${id}/dismiss`, { method: 'POST' }),
 
   replica: () => req<ReplicaInfo>('/api/replica'),
 

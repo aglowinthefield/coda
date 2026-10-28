@@ -3,8 +3,9 @@ import type { ReactNode } from 'react'
 import type { ActivityItem } from '@/api'
 import { GrabDetail } from '@/components/album/grabs'
 import { PageHeader } from '@/components/page-header'
+import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useActivity } from '@/hooks/use-activity'
+import { useActivity, useDismissGrab } from '@/hooks/use-activity'
 
 /** The last segment of a Soulseek path, which is the folder the peer named. */
 function folderName(remote: string) {
@@ -13,6 +14,10 @@ function folderName(remote: string) {
 }
 
 function ActivityRow({ item }: { item: ActivityItem }) {
+  const dismiss = useDismissGrab()
+  // Only an unresolved stall or failure: a superseded one is already in
+  // Recent, and a downloaded one still has files waiting for the importer.
+  const dismissable = ['stalled', 'failed'].includes(item.grab.state) && !item.superseded
   return (
     <li className="flex flex-col gap-2 rounded-lg border bg-card px-4 py-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -34,6 +39,18 @@ function ActivityRow({ item }: { item: ActivityItem }) {
       <GrabDetail grab={item.grab} />
       {item.superseded && (
         <p className="text-xs text-muted-foreground">Replaced by a newer download of this album.</p>
+      )}
+      {dismissable && (
+        <div>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={dismiss.isPending}
+            onClick={() => dismiss.mutate(item.grab.id)}
+          >
+            Dismiss
+          </Button>
+        </div>
       )}
     </li>
   )

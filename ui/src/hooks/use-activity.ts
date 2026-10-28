@@ -1,4 +1,5 @@
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { api } from '@/api'
 
 /**
@@ -12,5 +13,18 @@ export function useActivity() {
     queryFn: api.activity,
     refetchInterval: (q) => ((q.state.data?.downloading.length ?? 0) > 0 ? 3_000 : 30_000),
     throwOnError: false,
+  })
+}
+
+/** Clear a stalled or failed grab from "Needs attention". */
+export function useDismissGrab() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (grabId: number) => api.dismissGrab(grabId),
+    onError: (e: Error) => toast.error(`Not dismissed: ${e.message.replace(/^\d{3}: /, '')}`),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['activity'] })
+      void qc.invalidateQueries({ queryKey: ['album'] })
+    },
   })
 }

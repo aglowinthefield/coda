@@ -844,6 +844,9 @@ pub(crate) mod tests {
         let mut by_user: HashMap<String, Vec<Value>> = HashMap::new();
         for b in m.batches.lock().unwrap().values() {
             for t in b["transfers"].as_array().unwrap() {
+                if t["removed"] == true {
+                    continue;
+                }
                 by_user
                     .entry(t["username"].as_str().unwrap().into())
                     .or_default()
@@ -858,15 +861,29 @@ pub(crate) mod tests {
         ))
     }
 
+    #[derive(serde::Deserialize)]
+    struct Remove {
+        remove: bool,
+    }
+
+    /// Like slskd 0.26: cancel always, and with `remove=true` hide a
+    /// transfer that is already finished from the downloads list.
     async fn cancel(
         State(m): State<Arc<MockTransfers>>,
         Path((user, id)): Path<(String, String)>,
+        Query(q): Query<Remove>,
     ) -> StatusCode {
-        m.log.lock().unwrap().push(format!("DELETE {user}/{id}"));
+        let verb = if q.remove { "REMOVE" } else { "DELETE" };
+        m.log.lock().unwrap().push(format!("{verb} {user}/{id}"));
         for b in m.batches.lock().unwrap().values_mut() {
             for t in b["transfers"].as_array_mut().unwrap() {
                 if t["id"] == id.as_str() {
-                    t["state"] = json!("Completed, Cancelled");
+                    let finished = t["state"].as_str().is_some_and(|s| s.contains("Completed"));
+                    if q.remove && finished {
+                        t["removed"] = json!(true);
+                    } else if !finished {
+                        t["state"] = json!("Completed, Cancelled");
+                    }
                 }
             }
         }

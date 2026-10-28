@@ -16,6 +16,7 @@ pub(crate) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(grab_candidate))
         .routes(routes!(retry_handoff))
+        .routes(routes!(dismiss_grab))
         .routes(routes!(get_floor, set_floor))
 }
 
@@ -112,6 +113,31 @@ async fn retry_handoff(State(state): State<Shared>, Path(id): Path<i64>) -> ApiR
     }
 }
 
+/// Clear a stalled or failed grab from Activity's "Needs attention".  The
+/// grab and its reason stay on the album page.
+#[utoipa::path(
+    post,
+    path = "/api/grabs/{id}/dismiss",
+    params(("id" = i64, Path, description = "Grab id")),
+    responses(
+        (status = 204, description = "Dismissed (or already was)"),
+        (status = 401, description = "Not signed in"),
+        (status = 409, description = "No stalled or failed grab with that id")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "grabs"
+)]
+async fn dismiss_grab(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    if state.store.dismiss_grab(id).await? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(
+            StatusCode::CONFLICT,
+            "no stalled or failed grab with that id".into(),
+        ))
+    }
+}
+
 /// The score at or above which coda grabs without asking.  Above 1.0 (the
 /// default) nothing qualifies: every grab is manual.
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
@@ -187,6 +213,8 @@ pub(crate) struct GrabOut {
     enqueued_at: String,
     pub(crate) last_progress_at: String,
     pub(crate) finished_at: Option<String>,
+    /// When the user cleared it from Activity; null if never.
+    dismissed_at: Option<String>,
     album_dir: Option<String>,
     handoff: Option<HandoffOut>,
 }
@@ -253,6 +281,7 @@ pub(crate) async fn grab_out(
         enqueued_at: g.enqueued_at,
         last_progress_at: g.last_progress_at,
         finished_at: g.finished_at,
+        dismissed_at: g.dismissed_at,
         album_dir: g.album_dir,
         handoff,
     })

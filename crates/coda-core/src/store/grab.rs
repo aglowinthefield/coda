@@ -76,14 +76,23 @@ impl Store {
     /// taken by an importer) and every `stalled` or `failed` grab that no
     /// newer grab for its wanted item has replaced. Superseded ones count as
     /// finished, so the list does not grow with every re-source.
+    ///
+    /// Left out entirely: grabs the user dismissed, and stalls or failures
+    /// for an album a later grab has since downloaded. The album page still
+    /// lists both with their reasons.
     pub async fn activity_grabs(&self, recent: i64) -> Result<Vec<ActivityGrab>, Error> {
         let rows = sqlx::query(
             "WITH g AS (
                  SELECT grab.*,
                         EXISTS (SELECT 1 FROM grab n
                                  WHERE n.wanted_id = grab.wanted_id AND n.id > grab.id)
-                            AS superseded
+                            AS superseded,
+                        EXISTS (SELECT 1 FROM grab n
+                                 WHERE n.wanted_id = grab.wanted_id AND n.id > grab.id
+                                   AND n.state IN ('downloaded', 'complete'))
+                            AS resolved
                    FROM grab
+                  WHERE dismissed_at IS NULL
              )
              SELECT g.*, w.rg_mbid, c.username, c.remote_folder,
                     json_array_length(c.files) AS file_count
@@ -94,7 +103,8 @@ impl Store {
                  OR (g.state IN ('stalled', 'failed') AND NOT g.superseded)
                  OR g.id IN (SELECT id FROM g
                               WHERE state IN ('complete', 'cancelled')
-                                 OR (state IN ('stalled', 'failed') AND superseded)
+                                 OR (state IN ('stalled', 'failed') AND superseded
+                                     AND NOT resolved)
                               ORDER BY COALESCE(finished_at, last_progress_at) DESC
                               LIMIT ?1)
               ORDER BY g.id DESC",
@@ -113,6 +123,41 @@ impl Store {
                 superseded: r.get("superseded"),
             })
             .collect())
+    }
+
+    /// Hide a stalled or failed grab from Activity.  `false` when the grab
+    /// does not exist or is in any other state: a live or downloaded grab
+    /// is something the user still has to see.
+    pub async fn dismiss_grab(&self, id: i64) -> Result<bool, Error> {
+        let res = sqlx::query(
+            "UPDATE grab SET dismissed_at = COALESCE(dismissed_at, ?2)
+              WHERE id = ?1 AND state IN ('stalled', 'failed')",
+        )
+        .bind(id)
+        .bind(self.now_iso())
+        .execute(&self.pool)
+        .await?;
+        Ok(res.rows_affected() == 1)
+    }
+
+    /// The grabs, among `batch_ids`, that coda gave up on: their transfers
+    /// in slskd are leftovers to clear from its downloads list.
+    pub async fn dropped_grab_batches(
+        &self,
+        batch_ids: &[String],
+    ) -> Result<std::collections::HashSet<String>, Error> {
+        if batch_ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT batch_id FROM grab
+              WHERE state IN ('stalled', 'failed', 'cancelled')
+                AND batch_id IN (SELECT value FROM json_each(?1))",
+        )
+        .bind(serde_json::to_string(batch_ids).expect("strings serialize"))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     pub async fn list_stalled_grabs(
@@ -219,6 +264,7 @@ pub struct Grab {
     pub min_place_in_queue: Option<i64>,
     pub queue_progress_at: Option<String>,
     pub finished_at: Option<String>,
+    pub dismissed_at: Option<String>,
 }
 
 pub(crate) fn grab_from_row(r: &sqlx::sqlite::SqliteRow) -> Grab {
@@ -238,6 +284,7 @@ pub(crate) fn grab_from_row(r: &sqlx::sqlite::SqliteRow) -> Grab {
         min_place_in_queue: r.get("min_place_in_queue"),
         queue_progress_at: r.get("queue_progress_at"),
         finished_at: r.get("finished_at"),
+        dismissed_at: r.get("dismissed_at"),
     }
 }
 
@@ -321,61 +368,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn activity_keeps_live_and_unresolved_grabs_and_caps_the_finished() {
+    async fn activity_keeps_live_and_unresolved_grabs_and_hides_the_settled() {
         let store = test_store().await;
-        let rg_a = "0d1b9a5e-0000-4000-8000-00000000000a";
-        let rg_b = "0d1b9a5e-0000-4000-8000-00000000000b";
-        // Album A: the first source stalled, the second downloaded and waits
-        // for an importer.  Album B: one source stalled, nothing replaced it.
-        let (wa, ca) = wanted_with_candidates(&store, rg_a, &["alice", "bob"]).await;
-        let (wb, cb) = wanted_with_candidates(&store, rg_b, &["carol"]).await;
-        let a1 = store
-            .insert_grab(wa, ca[0], "batch-a1", "coda/a1")
-            .await
-            .unwrap();
-        store
-            .set_grab_state_if(a1, "enqueued", "stalled", Some("no bytes"))
-            .await
-            .unwrap();
-        let a2 = store
-            .insert_grab(wa, ca[1], "batch-a2", "coda/a2")
-            .await
-            .unwrap();
-        store
-            .set_grab_state_if(a2, "enqueued", "downloaded", None)
-            .await
-            .unwrap();
-        let b1 = store
-            .insert_grab(wb, cb[0], "batch-b1", "coda/b1")
-            .await
-            .unwrap();
-        store
-            .set_grab_state_if(b1, "enqueued", "stalled", Some("queue stuck"))
-            .await
-            .unwrap();
+        let rg = |c: char| format!("0d1b9a5e-0000-4000-8000-00000000000{c}");
+        // A: the first source stalled, the second downloaded and waits for an
+        // importer.  B: one source stalled, nothing replaced it.  C: the first
+        // source stalled, the second is still downloading.
+        let (wa, ca) = wanted_with_candidates(&store, &rg('a'), &["alice", "bob"]).await;
+        let (wb, cb) = wanted_with_candidates(&store, &rg('b'), &["carol"]).await;
+        let (wc, cc) = wanted_with_candidates(&store, &rg('c'), &["dan", "erin"]).await;
+        let grab =
+            |w: i64, c: i64, name: &'static str, to: &'static str, why: Option<&'static str>| {
+                let store = &store;
+                async move {
+                    let id = store
+                        .insert_grab(w, c, &format!("batch-{name}"), &format!("coda/{name}"))
+                        .await
+                        .unwrap();
+                    store
+                        .set_grab_state_if(id, "enqueued", to, why)
+                        .await
+                        .unwrap();
+                    id
+                }
+            };
+        let a1 = grab(wa, ca[0], "a1", "stalled", Some("no bytes")).await;
+        let a2 = grab(wa, ca[1], "a2", "downloaded", None).await;
+        let b1 = grab(wb, cb[0], "b1", "stalled", Some("queue stuck")).await;
+        let c1 = grab(wc, cc[0], "c1", "failed", Some("peer refused")).await;
+        let c2 = grab(wc, cc[1], "c2", "downloading", None).await;
 
         let all = store.activity_grabs(10).await.unwrap();
         let by_id = |id: i64| all.iter().find(|g| g.grab.id == id).unwrap();
         assert_eq!(
             all.iter().map(|g| g.grab.id).collect::<Vec<_>>(),
-            vec![b1, a2, a1],
-            "newest first"
+            vec![c2, c1, b1, a2],
+            "newest first; a1 is settled because a2 downloaded A"
         );
-        assert!(by_id(a1).superseded, "a2 replaced a1");
-        assert!(!by_id(a2).superseded);
+        assert!(all.iter().all(|g| g.grab.id != a1));
+        assert!(by_id(c1).superseded, "c2 replaced c1 but has not finished");
         assert!(!by_id(b1).superseded, "nothing replaced b1");
         assert_eq!(by_id(a2).peer, "bob");
         assert_eq!(by_id(a2).remote_folder, "@@bob\\Music\\Album");
-        assert_eq!(by_id(a2).rg_mbid, rg_a);
+        assert_eq!(by_id(a2).rg_mbid, rg('a'));
         assert_eq!(by_id(a2).file_count, 2);
         assert_eq!(by_id(b1).grab.reason.as_deref(), Some("queue stuck"));
 
-        // With no room for finished grabs, the superseded stall drops out but
-        // the unresolved stall and the download waiting for import stay.
+        // Dismissing takes only stalled or failed grabs.
+        assert!(!store.dismiss_grab(a2).await.unwrap(), "downloaded stays");
+        assert!(!store.dismiss_grab(c2).await.unwrap(), "downloading stays");
+        assert!(!store.dismiss_grab(9999).await.unwrap());
+        assert!(store.dismiss_grab(b1).await.unwrap());
+        assert!(store.dismiss_grab(b1).await.unwrap(), "idempotent");
+        let first = store.get_grab(b1).await.unwrap().unwrap().dismissed_at;
+        assert!(first.is_some());
+        store.dismiss_grab(b1).await.unwrap();
+        assert_eq!(
+            store.get_grab(b1).await.unwrap().unwrap().dismissed_at,
+            first
+        );
+
+        // With no room for finished grabs, the superseded failure drops out.
         let live = store.activity_grabs(0).await.unwrap();
         assert_eq!(
             live.iter().map(|g| g.grab.id).collect::<Vec<_>>(),
-            vec![b1, a2]
+            vec![c2, a2]
         );
+
+        let dropped = store
+            .dropped_grab_batches(
+                &["batch-a1", "batch-a2", "batch-b1", "batch-c2", "nope"].map(String::from),
+            )
+            .await
+            .unwrap();
+        let mut dropped: Vec<_> = dropped.into_iter().collect();
+        dropped.sort();
+        assert_eq!(dropped, ["batch-a1", "batch-b1"]);
     }
 }
