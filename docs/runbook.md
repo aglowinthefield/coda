@@ -2,12 +2,12 @@
 
 ## Service management
 
-Start, stop, and restart with systemctl:
+coda runs as a systemd user service, so no command needs sudo:
 
-    sudo systemctl start coda
-    sudo systemctl stop coda
-    sudo systemctl restart coda
-    systemctl status coda
+    systemctl --user start coda
+    systemctl --user stop coda
+    systemctl --user restart coda
+    systemctl --user status coda
 
 The service restarts automatically on failure (`Restart=on-failure`, 5-second delay). A crash
 caused by a locked database or a lost MusicBrainz connection recovers without intervention.
@@ -16,16 +16,17 @@ caused by a locked database or a lost MusicBrainz connection recovers without in
 
 All output goes to the systemd journal:
 
-    journalctl -u coda -f            # follow live
-    journalctl -u coda -n 200        # last 200 lines
-    journalctl -u coda --since today
+    journalctl --user -u coda -f            # follow live
+    journalctl --user -u coda -n 200        # last 200 lines
+    journalctl --user -u coda --since today
+    journalctl --user -u coda-deploy        # deploys
 
 The log level is controlled by `RUST_LOG`. The default is `coda_server=info,warn`. To raise it:
 
     Environment=RUST_LOG=coda_server=debug,coda_core=debug,warn
 
-Set that in `/etc/systemd/system/coda.service` under `[Service]`, then `systemctl daemon-reload`
-and `systemctl restart coda`.
+Set that in `deploy/coda.service` under `[Service]`, then `systemctl --user daemon-reload` and
+`systemctl --user restart coda`.
 
 ## Database location
 
@@ -67,7 +68,7 @@ To pause everything without stopping the service, disable every watch via the AP
 Then PATCH each id to `enabled: false` once the API supports it (M3+). Until then, stop the
 service:
 
-    sudo systemctl stop coda
+    systemctl --user stop coda
 
 The job queue persists in `coda.db`. Pending and in-progress jobs resume exactly where they left
 off when the service restarts. Nothing re-derives intent from scratch; the `grab` rows record what
@@ -114,25 +115,34 @@ server bound to loopback so Tailscale Serve remains the only remote path:
 
     cargo run -p coda-server -- --no-auth --bind 127.0.0.1:8770
 
-## Building the release binary
+## Deploys
 
-After a code change, build and restart:
+`coda-deploy.timer` runs `scripts/deploy.sh` every 2 minutes. When `origin/main` has moved, the
+script fast-forwards the main checkout, runs `scripts/test-migration.sh` if the new commits add a
+migration, builds the UI and the release binary, and restarts coda. A merged PR is live within a
+few minutes.
 
-    cd /home/redbean/var/coda
-    npm --prefix ui ci && npm --prefix ui run build
-    cargo build --release -p coda-server
-    sudo systemctl restart coda
+The script skips the run, and leaves the server alone, when:
 
-The binary is at `target/release/coda-server`. The service reads it from that path on each start.
+- the main checkout is on another branch or has uncommitted changes to tracked files;
+- local `main` has diverged from `origin/main`;
+- the migration test or a build fails. The commit is recorded in `target/deploy/failed` and not
+  retried until `main` moves again. Delete that file to retry.
 
-## Installing the service for the first time
+To deploy now or watch one run:
 
-    sudo cp /home/redbean/var/coda/deploy/coda.service /etc/systemd/system/coda.service
-    # Edit WorkingDirectory and ExecStart if the checkout path differs.
-    sudo systemctl daemon-reload
-    sudo systemctl enable --now coda
+    systemctl --user start coda-deploy
+    journalctl --user -u coda-deploy -f
 
-To verify it came up:
+To stop automatic deploys: `systemctl --user disable --now coda-deploy.timer`.
 
-    systemctl status coda
+## Installing the service
+
+    scripts/install-service.sh
+
+It links the units in `deploy/` into `~/.config/systemd/user`, enables lingering so they run with
+nobody logged in, builds the release binary if there is none, and starts coda and the deploy
+timer. Rerun it after changing a unit file. To verify:
+
+    systemctl --user status coda coda-deploy.timer
     curl http://127.0.0.1:8770/api/health

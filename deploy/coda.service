@@ -1,49 +1,35 @@
-# coda systemd service — install to /etc/systemd/system/coda.service
+# coda as a systemd user service. Install with scripts/install-service.sh.
 #
-# After installing:
-#   sudo systemctl daemon-reload
-#   sudo systemctl enable --now coda
-#
-# Edit WorkingDirectory and ExecStart to match the actual checkout path.
-# All CODA_* variables can be set here or in the EnvironmentFile.
+# A user unit, not a system one: the deploy timer restarts it with
+# `systemctl --user` and needs no sudo. Lingering (`loginctl enable-linger`)
+# keeps it running with nobody logged in.
 
 [Unit]
 Description=coda music acquisition manager
 Documentation=file://%h/var/coda/docs/runbook.md
-# The MusicBrainz Postgres container must be up before coda starts.
-After=network.target docker.service
-Wants=docker.service
 
 [Service]
 Type=simple
-User=redbean
-Group=redbean
+WorkingDirectory=%h/var/coda
 
-WorkingDirectory=/home/redbean/var/coda
-
-# .env supplies CODA_DBPASS, CODA_MB_URL, CODA_BEETS_DB, and optionally
-# CODA_HC_PING_URL. It is not world-readable; systemd reads it as root before
-# dropping to the service user.
-EnvironmentFile=/home/redbean/var/coda/.env
+# .env supplies CODA_MB_URL, CODA_BEETS_DB, the slskd settings and
+# CODA_NO_AUTH.
+EnvironmentFile=%h/var/coda/.env
 
 # Bind to loopback. There is no firewall on this host; 0.0.0.0 would be
-# LAN-wide. Use a reverse proxy or Tailscale to reach the UI remotely.
+# LAN-wide. Tailscale Serve is the remote path.
 Environment=CODA_BIND=127.0.0.1:8770
-Environment=CODA_DB=/home/redbean/var/coda/coda.db
+Environment=CODA_DB=%h/var/coda/coda.db
 
-ExecStart=/home/redbean/var/coda/target/release/coda-server
+ExecStart=%h/var/coda/target/release/coda-server
 
-# Restart on any non-zero exit. The 5-second delay avoids a fast restart loop
-# against a broken MusicBrainz connection or a locked database.
+# Restart on any non-zero exit. The delay avoids a fast loop against a
+# MusicBrainz container that is still starting (a user unit cannot order
+# itself after docker.service).
 Restart=on-failure
 RestartSec=5s
-
-# Give graceful shutdown up to 30 seconds before SIGKILL.
 TimeoutStopSec=30s
-
-StandardOutput=journal
-StandardError=journal
 SyslogIdentifier=coda
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=default.target
