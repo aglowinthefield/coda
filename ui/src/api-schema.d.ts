@@ -190,6 +190,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every watched label, with how much of what its watch wants is owned or
+         *     wanted.
+         * @description One MusicBrainz query for all labels' groups and one beets query.
+         */
+        get: operations["list_labels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/labels/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Search MusicBrainz labels by name.
+         * @description Exact matches first, then prefix, then substring; within each, the label
+         *     on more releases first, which tells the UK Warp from the Australian one.
+         */
+        get: operations["search_labels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/labels/{mbid}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** A label and every release group it issued, with owned/wanted status. */
+        get: operations["get_label"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/library/artists": {
         parameters: {
             query?: never;
@@ -668,9 +727,14 @@ export interface components {
         DepStatus: "ok" | "down" | "not_configured";
         /**
          * @description The type filter the counts and `in_filter` were computed with: the
-         *     watch's own, or discovery's default when the artist is not watched.
+         *     watch's own, or discovery's default when nothing is watched.
          */
         EffectiveFilter: {
+            /**
+             * @description Label watches skip groups credited to Various Artists; artist
+             *     watches ignore this.
+             */
+            exclude_various_artists: boolean;
             excluded_secondary: string[];
             official_only: boolean;
             primary: string[];
@@ -760,6 +824,93 @@ export interface components {
             from_state?: string | null;
             reason: string;
             to_state: string;
+        };
+        /** @description Completeness over every listed group and over those passing the filter. */
+        LabelCompleteness: {
+            all: components["schemas"]["Completeness"];
+            filtered: components["schemas"]["Completeness"];
+        };
+        /** @description Who a label is, from MusicBrainz. */
+        LabelHeader: {
+            area?: string | null;
+            /** Format: int32 */
+            begin_year?: number | null;
+            disambiguation?: string | null;
+            /** Format: int32 */
+            end_year?: number | null;
+            mbid: string;
+            name: string;
+            /**
+             * Format: int64
+             * @description Releases on the label, in MusicBrainz.
+             */
+            release_count: number;
+            /** @description `Original Production`, `Imprint`, ... */
+            type?: string | null;
+        };
+        /** @description A label page. */
+        LabelPageOut: {
+            completeness: components["schemas"]["LabelCompleteness"];
+            filter: components["schemas"]["EffectiveFilter"];
+            label: components["schemas"]["LabelHeader"];
+            /** @description False when beets could not be read: every `owned` is then false. */
+            library_available: boolean;
+            /** @description Newest first. Unfiltered: the UI filters. */
+            release_groups: components["schemas"]["LabelReleaseGroupOut"][];
+            /**
+             * Format: int64
+             * @description How many release groups the label has in all.
+             */
+            total_release_groups: number;
+            /**
+             * @description True when `release_groups` holds only the newest of
+             *     `total_release_groups` (the cap is 2000); `completeness` then covers
+             *     the listed groups only.
+             */
+            truncated: boolean;
+            watch?: components["schemas"]["LabelWatchOut"] | null;
+        };
+        /** @description One release group on the label. */
+        LabelReleaseGroupOut: {
+            /** @description The artist credit as MusicBrainz prints it. */
+            artist: string;
+            /** @description The first credited artist, for linking. */
+            artist_mbid?: string | null;
+            /** Format: int32 */
+            first_year?: number | null;
+            /**
+             * @description Whether the effective filter accepts this group, i.e. whether the
+             *     label watch would queue it.
+             */
+            in_filter: boolean;
+            mbid: string;
+            /** @description beets holds it, matched by release group or by one of its releases. */
+            owned: boolean;
+            primary_type?: string | null;
+            secondary_types: string[];
+            title: string;
+            wanted?: components["schemas"]["WantedRef"] | null;
+        };
+        /** @description One label search result. */
+        LabelSearchHit: components["schemas"]["LabelHeader"] & {
+            /**
+             * Format: int64
+             * @description The label watch, if this label is watched.
+             */
+            watch_id?: number | null;
+        };
+        /** @description The label watch behind the page's watch toggle. */
+        LabelWatchOut: {
+            /**
+             * @description Discovery is running or due now: albums are still being added, so
+             *     the page polls until this is false.
+             */
+            discovering: boolean;
+            enabled: boolean;
+            filters: unknown;
+            /** Format: int64 */
+            id: number;
+            last_run_at?: string | null;
         };
         LibraryAlbumOut: {
             album: string;
@@ -983,7 +1134,7 @@ export interface components {
             state: string;
             title?: string | null;
         };
-        /** @description A wanted item, as far as the artist page needs it. */
+        /** @description A wanted item, as far as the artist and label pages need it. */
         WantedRef: {
             /** Format: int64 */
             id: number;
@@ -1022,6 +1173,30 @@ export interface components {
             name: string;
             /** Format: int64 */
             wanted_count: number;
+        };
+        /** @description One watched label with its counts. */
+        WatchedLabelOut: {
+            /** @description Counts over the groups the watch's filter accepts. */
+            filtered: components["schemas"]["Completeness"];
+            mbid: string;
+            /** @description The name stored with the watch, refreshed from MusicBrainz on save. */
+            name: string;
+            /**
+             * Format: int64
+             * @description Every release group on the label, in MusicBrainz.
+             */
+            total_release_groups: number;
+            watch: components["schemas"]["LabelWatchOut"];
+        };
+        /** @description The watched labels. */
+        WatchedLabelsOut: {
+            /** @description By name. */
+            labels: components["schemas"]["WatchedLabelOut"][];
+            /**
+             * @description False when beets could not be read: every owned count is then 0
+             *     because nothing is known, not because nothing is held.
+             */
+            library_available: boolean;
         };
     };
     responses: never;
@@ -1408,6 +1583,100 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthOut"];
                 };
+            };
+        };
+    };
+    list_labels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Watched labels */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WatchedLabelsOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    search_labels: {
+        parameters: {
+            query: {
+                q: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching labels, best first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelSearchHit"][];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_label: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description MusicBrainz label id */
+                mbid: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Label page */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabelPageOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Label not in the replica */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

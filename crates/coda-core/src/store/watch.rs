@@ -142,9 +142,19 @@ impl Store {
     /// Artist watches for these MBIDs, keyed by MBID, in one query.
     ///
     /// For artist search and the Library page, which show whether each row
-    /// is monitored. MBIDs are bound as one JSON array.
+    /// is monitored.
     pub async fn artist_watches_by_mbids(
         &self,
+        mbids: &[String],
+    ) -> Result<std::collections::HashMap<String, Watch>, Error> {
+        self.watches_by_mbids(WatchKind::Artist, mbids).await
+    }
+
+    /// Watches of one kind for these MBIDs, keyed by MBID, in one query.
+    /// MBIDs are bound as one JSON array.
+    pub async fn watches_by_mbids(
+        &self,
+        kind: WatchKind,
         mbids: &[String],
     ) -> Result<std::collections::HashMap<String, Watch>, Error> {
         if mbids.is_empty() {
@@ -154,9 +164,10 @@ impl Store {
         let rows = sqlx::query(
             "SELECT id, kind, mbid, name, enabled, filters, last_run_at
              FROM watch
-             WHERE kind = 'artist' AND mbid IN (SELECT value FROM json_each(?1))",
+             WHERE kind = ?2 AND mbid IN (SELECT value FROM json_each(?1))",
         )
         .bind(ids)
+        .bind(kind.as_str())
         .fetch_all(&self.pool)
         .await?;
 
@@ -296,5 +307,12 @@ mod tests {
         assert_eq!(got.len(), 1);
         assert_eq!(got["boc"].id, artist);
         assert_eq!(got["boc"].name, "Boards of Canada");
+
+        let labels = s
+            .watches_by_mbids(WatchKind::Label, &["boc".into(), "warp".into()])
+            .await
+            .unwrap();
+        assert_eq!(labels["warp"].name, "Warp");
+        assert_eq!(labels["boc"].name, "not an artist");
     }
 }

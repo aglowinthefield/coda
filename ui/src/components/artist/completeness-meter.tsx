@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import type { ArtistPage } from '@/api'
+import type { ArtistPage, ArtistReleaseGroup } from '@/api'
 import { cn } from '@/lib/utils'
 import { byYear, statusOf } from './groups'
 
@@ -19,12 +19,24 @@ function Legend({ className, label, n }: { className: string; label: string; n: 
   )
 }
 
+/** What the meter reads from an artist or label page. */
+export interface MeterPage {
+  completeness: ArtistPage['completeness']
+  release_groups: ArtistReleaseGroup[]
+  watch?: unknown
+  truncated: boolean
+  total_release_groups: number
+}
+
 /**
- * The discography as a strip of cells, one per release group the artist's
+ * The discography as a strip of cells, one per release group the watch's
  * filter covers, oldest left. A gap in the owned run is the missing album,
  * visible before reading a single row; each cell opens that album.
+ *
+ * `subject` words the truncation note: an artist page keeps the oldest
+ * groups, a label page the newest.
  */
-export function CompletenessMeter({ page }: { page: ArtistPage }) {
+export function CompletenessMeter({ page, subject = 'artist' }: { page: MeterPage; subject?: 'artist' | 'label' }) {
   const { filtered, all } = page.completeness
   const groups = page.release_groups.filter((g) => g.in_filter).sort(byYear)
   const missing = filtered.total - filtered.owned - filtered.wanted - filtered.paused
@@ -46,8 +58,8 @@ export function CompletenessMeter({ page }: { page: ArtistPage }) {
       </div>
       {page.truncated && (
         <p className="mt-2 text-sm text-muted-foreground">
-          MusicBrainz lists {page.total_release_groups.toLocaleString()} release groups for this artist; these counts cover
-          the oldest {page.release_groups.length.toLocaleString()}.
+          MusicBrainz lists {page.total_release_groups.toLocaleString()} release groups for this {subject}; these counts cover
+          the {subject === 'artist' ? 'oldest' : 'newest'} {page.release_groups.length.toLocaleString()}.
         </p>
       )}
       {groups.length > 0 ? (

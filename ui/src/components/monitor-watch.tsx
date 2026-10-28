@@ -5,20 +5,27 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import { useArtistMonitor } from '@/hooks/use-monitor'
-import { PRIMARY_TYPES } from './groups'
+import { PRIMARY_TYPES } from '@/components/artist/groups'
+import { useWatchMonitor } from '@/hooks/use-monitor'
+
+/** What the toggle needs from an artist or label page. */
+export interface MonitorWatchProps {
+  kind: 'artist' | 'label'
+  mbid: string
+  name: string
+  watch?: { id: number; enabled: boolean; discovering: boolean } | null
+  filter: ArtistPage['filter']
+}
 
 /**
- * Monitor toggle for an artist watch. Opening it shows which primary types
- * discovery will queue; the defaults come from the page's effective filter,
- * so an unmonitored artist starts at discovery's own default.
+ * Monitor toggle for an artist or label watch. Opening it shows which
+ * primary types discovery will queue; the defaults come from the page's
+ * effective filter, so an unwatched page starts at discovery's own default.
  */
-export function MonitorArtist({ page }: { page: ArtistPage }) {
+export function MonitorWatch({ kind, mbid, name, watch, filter }: MonitorWatchProps) {
   const [open, setOpen] = useState(false)
-  const [types, setTypes] = useState<string[]>(page.filter.primary)
-  const monitor = useArtistMonitor()
-  const watch = page.watch
-  const { mbid, name } = page.artist
+  const [types, setTypes] = useState<string[]>(filter.primary)
+  const monitor = useWatchMonitor()
 
   const toggle = (t: string, on: boolean) =>
     setTypes((cur) => (on ? PRIMARY_TYPES.filter((p) => p === t || cur.includes(p)) : cur.filter((p) => p !== t)))
@@ -26,23 +33,24 @@ export function MonitorArtist({ page }: { page: ArtistPage }) {
   const save = () =>
     monitor.mutate(
       {
+        kind,
         mbid,
         name,
         watchId: watch?.id,
-        // Carry the rest of the filter over; see ArtistMonitorInput.filters.
-        filters: { ...page.filter, primary: types },
+        // Carry the rest of the filter over; see WatchMonitorInput.filters.
+        filters: { ...filter, primary: types },
       },
       { onSuccess: () => setOpen(false) },
     )
 
-  const unchanged = watch != null && types.join() === page.filter.primary.join()
+  const unchanged = watch != null && types.join() === filter.primary.join()
 
   return (
     <Popover
       open={open}
       onOpenChange={(o) => {
         setOpen(o)
-        if (o) setTypes(page.filter.primary)
+        if (o) setTypes(filter.primary)
       }}
     >
       <PopoverTrigger asChild>
@@ -54,7 +62,7 @@ export function MonitorArtist({ page }: { page: ArtistPage }) {
         ) : (
           <Button>
             <EyeIcon />
-            Monitor artist
+            {kind === 'artist' ? 'Monitor artist' : 'Monitor label'}
           </Button>
         )}
       </PopoverTrigger>
@@ -72,10 +80,11 @@ export function MonitorArtist({ page }: { page: ArtistPage }) {
             </Label>
           ))}
         </fieldset>
-        {page.filter.excluded_secondary.length > 0 && (
+        {filter.excluded_secondary.length > 0 && (
           <p className="mt-3 text-xs text-muted-foreground">
-            Skips {page.filter.excluded_secondary.join(', ')} releases
-            {page.filter.official_only && ' and unofficial ones'}.
+            Skips {filter.excluded_secondary.join(', ')} releases
+            {filter.official_only && ' and unofficial ones'}
+            {kind === 'label' && filter.exclude_various_artists && ', and Various Artists compilations'}.
           </p>
         )}
         <div className="mt-4 flex items-center justify-between gap-2">
@@ -85,7 +94,7 @@ export function MonitorArtist({ page }: { page: ArtistPage }) {
               size="sm"
               className="text-muted-foreground hover:text-destructive"
               disabled={monitor.isPending}
-              onClick={() => monitor.mutate({ mbid, name, watchId: watch.id }, { onSuccess: () => setOpen(false) })}
+              onClick={() => monitor.mutate({ kind, mbid, name, watchId: watch.id }, { onSuccess: () => setOpen(false) })}
             >
               <EyeOffIcon />
               Stop monitoring

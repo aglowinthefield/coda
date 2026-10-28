@@ -5,7 +5,7 @@ import { ChevronLeftIcon } from 'lucide-react'
 import { api } from '@/api'
 import { CompletenessMeter } from '@/components/artist/completeness-meter'
 import { BUCKET_TITLE, TYPE_BUCKETS, bucketOf, byYear, type TypeBucket } from '@/components/artist/groups'
-import { MonitorArtist } from '@/components/artist/monitor-artist'
+import { MonitorWatch } from '@/components/monitor-watch'
 import { ReleaseGroupTable } from '@/components/artist/release-group-table'
 import { LibraryUnavailable } from '@/components/library-unavailable'
 import { Label } from '@/components/ui/label'
@@ -81,7 +81,7 @@ export function Artist() {
             {a.sort_name !== a.name && <span className="ml-2 opacity-70">({a.sort_name})</span>}
           </p>
         </div>
-        <MonitorArtist key={page.watch?.id ?? 'none'} page={page} />
+        <MonitorWatch key={page.watch?.id ?? 'none'} kind="artist" mbid={a.mbid} name={a.name} watch={page.watch} filter={page.filter} />
       </header>
 
       <LibraryUnavailable available={page.library_available} />

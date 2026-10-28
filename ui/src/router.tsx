@@ -6,6 +6,8 @@ import {
 } from '@tanstack/react-router'
 import { Album, type AlbumSearch } from './routes/Album'
 import { Artist } from './routes/Artist'
+import { Label } from './routes/Label'
+import { Labels } from './routes/Labels'
 import { LIBRARY_SORT_KEYS } from './api'
 import { Library, type LibrarySearch } from './routes/Library'
 import { Login } from './routes/Login'
@@ -51,6 +53,20 @@ const artistRoute = createRoute({
   component: Artist,
 })
 
+const labelsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/labels',
+  beforeLoad: requireAuth,
+  component: Labels,
+})
+
+const labelRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/label/$mbid',
+  beforeLoad: requireAuth,
+  component: Label,
+})
+
 const albumRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/album/$rgMbid',
@@ -88,6 +104,8 @@ const routeTree = rootRoute.addChildren([
   loginRoute,
   libraryRoute,
   artistRoute,
+  labelsRoute,
+  labelRoute,
   albumRoute,
   watchesRoute,
   wantedRoute,

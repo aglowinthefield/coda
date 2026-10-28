@@ -443,6 +443,132 @@
         }
       }
     },
+    "/api/labels": {
+      "get": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Every watched label, with how much of what its watch wants is owned or\nwanted.",
+        "description": "One MusicBrainz query for all labels' groups and one beets query.",
+        "operationId": "list_labels",
+        "responses": {
+          "200": {
+            "description": "Watched labels",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WatchedLabelsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/labels/search": {
+      "get": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "Search MusicBrainz labels by name.",
+        "description": "Exact matches first, then prefix, then substring; within each, the label\non more releases first, which tells the UK Warp from the Australian one.",
+        "operationId": "search_labels",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Matching labels, best first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/LabelSearchHit"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/labels/{mbid}": {
+      "get": {
+        "tags": [
+          "labels"
+        ],
+        "summary": "A label and every release group it issued, with owned/wanted status.",
+        "operationId": "get_label",
+        "parameters": [
+          {
+            "name": "mbid",
+            "in": "path",
+            "description": "MusicBrainz label id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Label page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LabelPageOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "Label not in the replica"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/library/artists": {
       "get": {
         "tags": [
@@ -1815,13 +1941,18 @@
       },
       "EffectiveFilter": {
         "type": "object",
-        "description": "The type filter the counts and `in_filter` were computed with: the\nwatch's own, or discovery's default when the artist is not watched.",
+        "description": "The type filter the counts and `in_filter` were computed with: the\nwatch's own, or discovery's default when nothing is watched.",
         "required": [
           "primary",
           "excluded_secondary",
-          "official_only"
+          "official_only",
+          "exclude_various_artists"
         ],
         "properties": {
+          "exclude_various_artists": {
+            "type": "boolean",
+            "description": "Label watches skip groups credited to Various Artists; artist\nwatches ignore this."
+          },
           "excluded_secondary": {
             "type": "array",
             "items": {
@@ -2110,6 +2241,251 @@
           },
           "to_state": {
             "type": "string"
+          }
+        }
+      },
+      "LabelCompleteness": {
+        "type": "object",
+        "description": "Completeness over every listed group and over those passing the filter.",
+        "required": [
+          "all",
+          "filtered"
+        ],
+        "properties": {
+          "all": {
+            "$ref": "#/components/schemas/Completeness"
+          },
+          "filtered": {
+            "$ref": "#/components/schemas/Completeness"
+          }
+        }
+      },
+      "LabelHeader": {
+        "type": "object",
+        "description": "Who a label is, from MusicBrainz.",
+        "required": [
+          "mbid",
+          "name",
+          "release_count"
+        ],
+        "properties": {
+          "area": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "begin_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "disambiguation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "end_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "release_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Releases on the label, in MusicBrainz."
+          },
+          "type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`Original Production`, `Imprint`, ..."
+          }
+        }
+      },
+      "LabelPageOut": {
+        "type": "object",
+        "description": "A label page.",
+        "required": [
+          "label",
+          "library_available",
+          "filter",
+          "completeness",
+          "total_release_groups",
+          "truncated",
+          "release_groups"
+        ],
+        "properties": {
+          "completeness": {
+            "$ref": "#/components/schemas/LabelCompleteness"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/EffectiveFilter"
+          },
+          "label": {
+            "$ref": "#/components/schemas/LabelHeader"
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: every `owned` is then false."
+          },
+          "release_groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LabelReleaseGroupOut"
+            },
+            "description": "Newest first. Unfiltered: the UI filters."
+          },
+          "total_release_groups": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many release groups the label has in all."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "True when `release_groups` holds only the newest of\n`total_release_groups` (the cap is 2000); `completeness` then covers\nthe listed groups only."
+          },
+          "watch": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LabelWatchOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "LabelReleaseGroupOut": {
+        "type": "object",
+        "description": "One release group on the label.",
+        "required": [
+          "mbid",
+          "title",
+          "artist",
+          "secondary_types",
+          "owned",
+          "in_filter"
+        ],
+        "properties": {
+          "artist": {
+            "type": "string",
+            "description": "The artist credit as MusicBrainz prints it."
+          },
+          "artist_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first credited artist, for linking."
+          },
+          "first_year": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "in_filter": {
+            "type": "boolean",
+            "description": "Whether the effective filter accepts this group, i.e. whether the\nlabel watch would queue it."
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "owned": {
+            "type": "boolean",
+            "description": "beets holds it, matched by release group or by one of its releases."
+          },
+          "primary_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secondary_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "title": {
+            "type": "string"
+          },
+          "wanted": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WantedRef",
+                "description": "The wanted item for this group, in any state, or null."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "LabelSearchHit": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/LabelHeader"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "watch_id": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The label watch, if this label is watched."
+              }
+            }
+          }
+        ],
+        "description": "One label search result."
+      },
+      "LabelWatchOut": {
+        "type": "object",
+        "description": "The label watch behind the page's watch toggle.",
+        "required": [
+          "id",
+          "enabled",
+          "filters",
+          "discovering"
+        ],
+        "properties": {
+          "discovering": {
+            "type": "boolean",
+            "description": "Discovery is running or due now: albums are still being added, so\nthe page polls until this is false."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "filters": {},
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "last_run_at": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2757,7 +3133,7 @@
       },
       "WantedRef": {
         "type": "object",
-        "description": "A wanted item, as far as the artist page needs it.",
+        "description": "A wanted item, as far as the artist and label pages need it.",
         "required": [
           "id",
           "state"
@@ -2873,6 +3249,59 @@
           "wanted_count": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "WatchedLabelOut": {
+        "type": "object",
+        "description": "One watched label with its counts.",
+        "required": [
+          "mbid",
+          "name",
+          "watch",
+          "total_release_groups",
+          "filtered"
+        ],
+        "properties": {
+          "filtered": {
+            "$ref": "#/components/schemas/Completeness",
+            "description": "Counts over the groups the watch's filter accepts."
+          },
+          "mbid": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "The name stored with the watch, refreshed from MusicBrainz on save."
+          },
+          "total_release_groups": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Every release group on the label, in MusicBrainz."
+          },
+          "watch": {
+            "$ref": "#/components/schemas/LabelWatchOut"
+          }
+        }
+      },
+      "WatchedLabelsOut": {
+        "type": "object",
+        "description": "The watched labels.",
+        "required": [
+          "library_available",
+          "labels"
+        ],
+        "properties": {
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WatchedLabelOut"
+            },
+            "description": "By name."
+          },
+          "library_available": {
+            "type": "boolean",
+            "description": "False when beets could not be read: every owned count is then 0\nbecause nothing is known, not because nothing is held."
           }
         }
       }
