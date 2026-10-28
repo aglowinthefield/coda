@@ -8,7 +8,7 @@ import { api, type WatchFilters } from '@/api'
  * invalidates all of them rather than patching caches by hand.
  */
 function invalidateMonitoring(qc: QueryClient) {
-  for (const key of ['artist', 'album', 'wanted', 'watches', 'library-artists', 'artist-search']) {
+  for (const key of ['artist', 'label', 'labels', 'label-search', 'album', 'wanted', 'watches', 'library-artists', 'artist-search']) {
     void qc.invalidateQueries({ queryKey: [key] })
   }
 }
@@ -51,7 +51,8 @@ export function useAlbumMonitor() {
   })
 }
 
-export interface ArtistMonitorInput {
+export interface WatchMonitorInput {
+  kind: 'artist' | 'label'
   mbid: string
   name: string
   /** Set to unmonitor. */
@@ -65,19 +66,19 @@ export interface ArtistMonitorInput {
 }
 
 /**
- * Monitoring posts an artist watch with the chosen types; posting again with
- * other types replaces the filter. Unmonitoring deletes the watch; albums it
- * already queued stay wanted.
+ * Monitoring posts an artist or label watch with the chosen types; posting
+ * again with other types replaces the filter. Unmonitoring deletes the
+ * watch; albums it already queued stay wanted.
  */
-export function useArtistMonitor() {
+export function useWatchMonitor() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: async ({ mbid, watchId, filters }: ArtistMonitorInput) => {
+    mutationFn: async ({ kind, mbid, watchId, filters }: WatchMonitorInput) => {
       if (watchId != null && filters == null) {
         await api.deleteWatch(watchId)
         return 'Stopped monitoring'
       }
-      await api.addWatch('artist', mbid, filters)
+      await api.addWatch(kind, mbid, filters)
       return watchId != null ? 'Updated monitored types for' : 'Monitoring'
     },
     onSuccess: (msg, { name }) => toast.success(`${msg} ${name}`),

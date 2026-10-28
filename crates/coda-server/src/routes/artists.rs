@@ -139,11 +139,11 @@ struct ArtistWatchOut {
     discovering: bool,
 }
 
-/// A wanted item, as far as the artist page needs it.
+/// A wanted item, as far as the artist and label pages need it.
 #[derive(Serialize, utoipa::ToSchema)]
-struct WantedRef {
-    id: i64,
-    state: String,
+pub(crate) struct WantedRef {
+    pub(crate) id: i64,
+    pub(crate) state: String,
 }
 
 /// One release group by the artist.
@@ -165,16 +165,16 @@ struct ArtistReleaseGroupOut {
 
 /// Completeness over a set of release groups.
 #[derive(Serialize, utoipa::ToSchema, Default, Debug, PartialEq, Eq)]
-struct Completeness {
-    total: i64,
+pub(crate) struct Completeness {
+    pub(crate) total: i64,
     /// Held by beets.
-    owned: i64,
+    pub(crate) owned: i64,
     /// Not held, and being acquired: wanted, searching, candidates or
     /// grabbing.
-    wanted: i64,
+    pub(crate) wanted: i64,
     /// Not held, tracked but unmonitored (`paused`). Unavailable, handed-off
     /// and owned rows are in neither count.
-    paused: i64,
+    pub(crate) paused: i64,
 }
 
 /// Completeness for every listed group and for the listed groups passing
@@ -187,12 +187,15 @@ struct ArtistCompleteness {
 }
 
 /// The type filter the counts and `in_filter` were computed with: the
-/// watch's own, or discovery's default when the artist is not watched.
+/// watch's own, or discovery's default when nothing is watched.
 #[derive(Serialize, utoipa::ToSchema)]
-struct EffectiveFilter {
+pub(crate) struct EffectiveFilter {
     primary: Vec<String>,
     excluded_secondary: Vec<String>,
     official_only: bool,
+    /// Label watches skip groups credited to Various Artists; artist
+    /// watches ignore this.
+    exclude_various_artists: bool,
 }
 
 /// An artist page.
@@ -290,8 +293,13 @@ async fn get_artist(
         artist: page.artist.into(),
         library_available: page.library_available,
         completeness: ArtistCompleteness {
-            all: completeness(release_groups.iter()),
-            filtered: completeness(release_groups.iter().filter(|g| g.in_filter)),
+            all: completeness(release_groups.iter().map(|g| (g.owned, g.wanted.as_ref()))),
+            filtered: completeness(
+                release_groups
+                    .iter()
+                    .filter(|g| g.in_filter)
+                    .map(|g| (g.owned, g.wanted.as_ref())),
+            ),
         },
         filter: effective_filter(&filter),
         watch: watch.map(|w| ArtistWatchOut {
@@ -306,11 +314,14 @@ async fn get_artist(
     }))
 }
 
-fn completeness<'a>(groups: impl Iterator<Item = &'a ArtistReleaseGroupOut>) -> Completeness {
-    groups.fold(Completeness::default(), |mut c, g| {
+/// Counts over `(owned, wanted)` pairs, one per release group.
+pub(crate) fn completeness<'a>(
+    groups: impl Iterator<Item = (bool, Option<&'a WantedRef>)>,
+) -> Completeness {
+    groups.fold(Completeness::default(), |mut c, (owned, wanted)| {
         c.total += 1;
-        let state = g.wanted.as_ref().and_then(|w| WantedState::parse(&w.state));
-        if g.owned {
+        let state = wanted.and_then(|w| WantedState::parse(&w.state));
+        if owned {
             c.owned += 1;
         } else if let Some(s) = state {
             match s {
@@ -326,11 +337,12 @@ fn completeness<'a>(groups: impl Iterator<Item = &'a ArtistReleaseGroupOut>) -> 
     })
 }
 
-fn effective_filter(f: &TypeFilter) -> EffectiveFilter {
+pub(crate) fn effective_filter(f: &TypeFilter) -> EffectiveFilter {
     EffectiveFilter {
         primary: f.primary.clone(),
         excluded_secondary: f.excluded_secondary.clone(),
         official_only: f.official_only,
+        exclude_various_artists: f.exclude_various_artists,
     }
 }
 
@@ -543,6 +555,10 @@ mod tests {
         }
     }
 
+    fn pair(g: &ArtistReleaseGroupOut) -> (bool, Option<&WantedRef>) {
+        (g.owned, g.wanted.as_ref())
+    }
+
     #[test]
     fn owned_wins_over_wanted_in_counts() {
         let groups = [
@@ -551,7 +567,7 @@ mod tests {
             rg(false, None, false),
         ];
         assert_eq!(
-            completeness(groups.iter()),
+            completeness(groups.iter().map(pair)),
             Completeness {
                 total: 3,
                 owned: 1,
@@ -560,7 +576,7 @@ mod tests {
             }
         );
         assert_eq!(
-            completeness(groups.iter().filter(|g| g.in_filter)),
+            completeness(groups.iter().filter(|g| g.in_filter).map(pair)),
             Completeness {
                 total: 2,
                 owned: 1,
@@ -589,7 +605,7 @@ mod tests {
         .map(|s| rg(false, Some(s), true))
         .collect();
         assert_eq!(
-            completeness(groups.iter()),
+            completeness(groups.iter().map(pair)),
             Completeness {
                 total: 9,
                 owned: 0,

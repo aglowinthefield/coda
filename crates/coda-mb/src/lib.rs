@@ -29,11 +29,13 @@ use uuid::Uuid;
 
 mod album;
 mod artist;
+mod label;
 mod ladder;
 mod subject;
 
 pub use album::{Album, AlbumRelease, AlbumTrack, CreditedArtist, ReleaseLabel, format_summary};
 pub use artist::{ArtistInfo, ArtistReleaseGroup, ArtistReleaseGroups};
+pub use label::{LabelInfo, LabelReleaseGroup, LabelReleaseGroups};
 pub use ladder::{max_track_count, min_track_count, search_ladder};
 pub use subject::{ArtistAlias, MatchSubject, ReleaseTracklist};
 

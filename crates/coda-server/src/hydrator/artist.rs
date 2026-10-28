@@ -87,8 +87,28 @@ impl MbHydrator {
             .artist_all_release_groups(mbid, ARTIST_PAGE_CAP)
             .await?;
 
-        let rg_ids: Vec<String> = release_groups.iter().map(|g| g.mbid.to_string()).collect();
-        let release_ids: Vec<String> = release_groups
+        let (owned, library_available) = self
+            .owned_groups(&release_groups.iter().collect::<Vec<_>>())
+            .await;
+
+        Ok(Some(ArtistPage {
+            artist,
+            release_groups,
+            total_release_groups,
+            owned,
+            library_available,
+        }))
+    }
+
+    /// Which of these groups beets holds, by group id or by one of its
+    /// release ids, in one beets query. beets degrades as in `hydrate_page`:
+    /// unreadable means an empty set and `false`.
+    pub(crate) async fn owned_groups(
+        &self,
+        groups: &[&ArtistReleaseGroup],
+    ) -> (HashSet<Uuid>, bool) {
+        let rg_ids: Vec<String> = groups.iter().map(|g| g.mbid.to_string()).collect();
+        let release_ids: Vec<String> = groups
             .iter()
             .flat_map(|g| g.release_mbids.iter().map(Uuid::to_string))
             .collect();
@@ -99,7 +119,7 @@ impl MbHydrator {
                 (OwnedIds::default(), false)
             }
         };
-        let owned = release_groups
+        let owned = groups
             .iter()
             .filter(|g| {
                 held.release_groups.contains(&g.mbid.to_string())
@@ -109,14 +129,7 @@ impl MbHydrator {
             })
             .map(|g| g.mbid)
             .collect();
-
-        Ok(Some(ArtistPage {
-            artist,
-            release_groups,
-            total_release_groups,
-            owned,
-            library_available,
-        }))
+        (owned, library_available)
     }
 
     /// One page of the artists beets holds. Entirely a beets read: the names

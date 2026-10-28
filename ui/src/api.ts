@@ -27,6 +27,11 @@ export const LIBRARY_SORT_KEYS: readonly LibrarySortKey[] = ['name', 'album_coun
 export type ArtistHit = components['schemas']['ArtistSearchHit']
 export type ArtistPage = components['schemas']['ArtistPageOut']
 export type ArtistReleaseGroup = components['schemas']['ArtistReleaseGroupOut']
+export type WatchedLabels = components['schemas']['WatchedLabelsOut']
+export type WatchedLabel = components['schemas']['WatchedLabelOut']
+export type LabelHit = components['schemas']['LabelSearchHit']
+export type LabelPage = components['schemas']['LabelPageOut']
+export type LabelReleaseGroup = components['schemas']['LabelReleaseGroupOut']
 export type Completeness = components['schemas']['Completeness']
 export type Album = components['schemas']['AlbumOut']
 export type AlbumRelease = components['schemas']['AlbumReleaseOut']
@@ -131,6 +136,13 @@ export const api = {
     req<ArtistHit[]>(`/api/artists/search?${new URLSearchParams({ q, limit: String(limit) })}`),
 
   artist: (mbid: string) => req<ArtistPage>(`/api/artists/${mbid}`),
+
+  labels: () => req<WatchedLabels>('/api/labels'),
+
+  searchLabels: (q: string, limit = 12) =>
+    req<LabelHit[]>(`/api/labels/search?${new URLSearchParams({ q, limit: String(limit) })}`),
+
+  label: (mbid: string) => req<LabelPage>(`/api/labels/${mbid}`),
 
   album: (rgMbid: string, release?: string) =>
     req<Album>(`/api/albums/${rgMbid}${release ? `?${new URLSearchParams({ release })}` : ''}`),

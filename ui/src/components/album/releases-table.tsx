@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { CheckIcon } from 'lucide-react'
 import type { AlbumRelease } from '@/api'
 import { TableFrame } from '@/components/data-table-frame'
@@ -10,6 +10,31 @@ function labelText(r: AlbumRelease) {
     .map((l) => [l.name, l.catalog_number].filter(Boolean).join(' '))
     .filter(Boolean)
     .join('; ')
+}
+
+/**
+ * Label names link to the label page. The row itself selects the release,
+ * so a label click stops there.
+ */
+function ReleaseLabels({ release }: { release: AlbumRelease }) {
+  return release.labels.map((l, i) => (
+    <span key={i}>
+      {i > 0 && '; '}
+      {l.mbid && l.name ? (
+        <Link
+          to="/label/$mbid"
+          params={{ mbid: l.mbid }}
+          className="hover:text-primary hover:underline underline-offset-4"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {l.name}
+        </Link>
+      ) : (
+        l.name
+      )}
+      {l.catalog_number && ` ${l.catalog_number}`}
+    </span>
+  ))
 }
 
 /** Every release of the group; choosing one shows its tracklist. */
@@ -73,7 +98,7 @@ export function ReleasesTable({
                 <TableCell className="truncate" title={r.formats.join(', ')}>{r.format ?? ''}</TableCell>
                 <TableCell className="truncate text-muted-foreground" title={labelText(r)}>
                   {r.title && <span className="sr-only">{r.title}: </span>}
-                  {labelText(r)}
+                  <ReleaseLabels release={r} />
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{r.track_count ?? ''}</TableCell>
                 <TableCell>

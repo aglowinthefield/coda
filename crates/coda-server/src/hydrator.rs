@@ -8,6 +8,7 @@
 //! compile without re-implementing what is already here.
 
 mod artist;
+mod label;
 
 #[cfg(test)]
 pub(crate) use artist::live_state;

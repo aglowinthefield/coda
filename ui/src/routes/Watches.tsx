@@ -110,6 +110,14 @@ export function Watches() {
                     >
                       {watch.name}
                     </Link>
+                  ) : watch.kind === 'label' ? (
+                    <Link
+                      to="/label/$mbid"
+                      params={{ mbid: watch.mbid }}
+                      className="hover:text-primary hover:underline underline-offset-4"
+                    >
+                      {watch.name}
+                    </Link>
                   ) : watch.kind === 'release_group' ? (
                     <Link
                       to="/album/$rgMbid"
