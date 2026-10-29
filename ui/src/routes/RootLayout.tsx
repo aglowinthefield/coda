@@ -15,7 +15,7 @@ const DEP_LABELS: Record<string, string> = {
   mb: 'MusicBrainz replica',
   beets: 'beets library',
   slskd: 'slskd',
-  betanin: 'betanin',
+  importer: 'importer',
 }
 
 /** MusicBrainz snapshot date and age from GET /api/replica. */
@@ -71,7 +71,7 @@ function StatusBar() {
           <TooltipTrigger asChild>
             <Badge variant="destructive">Kill switch on</Badge>
           </TooltipTrigger>
-          <TooltipContent>Acquisition is paused. Use DELETE /api/acquisition/pause to resume.</TooltipContent>
+          <TooltipContent>Acquisition is paused. Resume it in Settings.</TooltipContent>
         </Tooltip>
       )}
     </div>
@@ -101,7 +101,7 @@ function DependencyBanner() {
       className="flex items-center gap-2 border-b border-destructive/30 bg-destructive/10 px-6 py-2 text-sm text-destructive"
     >
       <TriangleAlertIcon className="size-4 shrink-0" />
-      {depsDown.join(', ')} unavailable. Jobs are paused until the connection is restored.
+      {depsDown.join(', ')} unavailable. coda retries once the connection is back.
     </div>
   )
 }

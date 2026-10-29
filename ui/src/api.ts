@@ -48,6 +48,11 @@ export type Handoff = components['schemas']['HandoffOut']
 export type GrabResult = components['schemas']['GrabResultOut']
 export type Activity = components['schemas']['ActivityOut']
 export type ActivityItem = components['schemas']['ActivityItemOut']
+export type ImporterSettings = components['schemas']['ImporterSettingsOut']
+export type ImporterSettingsIn = components['schemas']['ImporterSettingsIn']
+export type ImporterCheck = components['schemas']['ImporterCheckOut']
+export type AcquisitionState = components['schemas']['AcquisitionOut']
+export type AutoGrabFloor = components['schemas']['FloorBody']
 export type WatchFilters = NonNullable<components['schemas']['AddWatchBody']['filters']>
 
 // The spec only says `string` for the state field; the valid values are
@@ -93,6 +98,30 @@ async function req<T>(
 
 export const api = {
   health: () => req<HealthOut>('/api/health'),
+
+  importerSettings: () => req<ImporterSettings>('/api/settings/importer'),
+  saveImporterSettings: (body: ImporterSettingsIn) =>
+    req<ImporterSettings>('/api/settings/importer', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  testImporterSettings: (body: ImporterSettingsIn) =>
+    req<ImporterCheck>('/api/settings/importer/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  acquisition: () => req<AcquisitionState>('/api/acquisition'),
+  setAcquisitionPaused: (paused: boolean) =>
+    req<AcquisitionState>('/api/acquisition/pause', { method: paused ? 'POST' : 'DELETE' }),
+  autoGrabFloor: () => req<AutoGrabFloor>('/api/acquisition/auto-grab-floor'),
+  setAutoGrabFloor: (auto_grab_floor: number) =>
+    req<AutoGrabFloor>('/api/acquisition/auto-grab-floor', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ auto_grab_floor }),
+    }),
 
   login: (password: string) =>
     req<LoginOk>('/api/login', {

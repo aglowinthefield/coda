@@ -316,6 +316,18 @@ impl Store {
         Ok(())
     }
 
+    /// Record which importer an unanswered hand-off is about to go to.  The
+    /// importer can change between attempts (the settings page swaps it
+    /// live), and the row should name the one that answered.
+    pub async fn set_handoff_importer(&self, id: i64, importer: &str) -> Result<(), Error> {
+        sqlx::query("UPDATE handoff SET importer = ?2 WHERE id = ?1 AND outcome IS NULL")
+            .bind(id)
+            .bind(importer)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Keep a hand-off on the reconciler's list with the latest error.
     pub async fn note_handoff_retry(&self, id: i64, detail: &str) -> Result<(), Error> {
         sqlx::query("UPDATE handoff SET detail = ?2 WHERE id = ?1 AND outcome IS NULL")

@@ -13,6 +13,7 @@ import { LIBRARY_SORT_KEYS } from './api'
 import { Library, type LibrarySearch } from './routes/Library'
 import { Login } from './routes/Login'
 import { RootLayout } from './routes/RootLayout'
+import { Settings } from './routes/Settings'
 import { Watches } from './routes/Watches'
 import { Wanted } from './routes/Wanted'
 import { api } from './api'
@@ -92,6 +93,13 @@ const watchesRoute = createRoute({
   component: Watches,
 })
 
+const settingsRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/settings',
+  beforeLoad: requireAuth,
+  component: Settings,
+})
+
 const wantedRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/wanted',
@@ -118,6 +126,7 @@ const routeTree = rootRoute.addChildren([
   albumRoute,
   watchesRoute,
   wantedRoute,
+  settingsRoute,
 ])
 
 export const router = createRouter({ routeTree })

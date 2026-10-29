@@ -54,11 +54,44 @@ pub(crate) enum ImportOutcome {
 
 pub(crate) type ImportFuture<'a> = Pin<Box<dyn Future<Output = ImportOutcome> + Send + 'a>>;
 
+/// What the settings page's Test button found.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Check {
+    /// The importer answered and accepted the credentials.
+    Ok(String),
+    /// Unreachable, or it refused the credentials.
+    Failed(String),
+    /// No way to check without handing it an album.
+    Unchecked(String),
+}
+
+pub(crate) type CheckFuture<'a> = Pin<Box<dyn Future<Output = Check> + Send + 'a>>;
+
 /// One call: hand off a completed album folder.
 pub(crate) trait Importer: Send + Sync {
     /// Stored on the handoff row, e.g. "betanin".
     fn name(&self) -> &'static str;
     fn import<'a>(&'a self, req: &'a ImportRequest) -> ImportFuture<'a>;
+    /// Reach the importer without giving it anything to import.
+    fn check(&self) -> CheckFuture<'_> {
+        Box::pin(async { Check::Unchecked("this importer cannot be checked".into()) })
+    }
+}
+
+/// A read-only GET that proves the importer is up and takes the key.
+async fn http_check(sent: reqwest::Result<reqwest::Response>, what: &str, url: &str) -> Check {
+    match sent {
+        Err(e) => Check::Failed(format!("could not reach {what} at {url}: {e}")),
+        Ok(r) if r.status().is_success() => {
+            Check::Ok(format!("{what} answered and accepted the API key"))
+        }
+        // betanin answers a bad X-API-Key with 422, not 401.
+        Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 422) => Check::Failed(format!(
+            "{what} refused the API key (HTTP {})",
+            r.status().as_u16()
+        )),
+        Ok(r) => Check::Failed(format!("{what} answered HTTP {}", r.status().as_u16())),
+    }
 }
 
 // ------------------------------------------------------------------ config
@@ -257,6 +290,20 @@ impl Importer for Betanin {
             .await
         })
     }
+
+    /// The first page of betanin's import list: needs the key, changes nothing.
+    fn check(&self) -> CheckFuture<'_> {
+        Box::pin(async move {
+            let sent = self
+                .http
+                .get(format!("{}/api/torrents/", self.url))
+                .query(&[("page", "1"), ("per_page", "1")])
+                .header("X-API-Key", self.api_key.expose_secret())
+                .send()
+                .await;
+            http_check(sent, "betanin", &self.url).await
+        })
+    }
 }
 
 /// wrtagweb's external API: `POST {url}/op/{copy|move|reflink}` with form
@@ -291,6 +338,19 @@ impl Importer for Wrtag {
             http_outcome(sent, "wrtag", |_| None).await
         })
     }
+
+    /// wrtagweb's index sits behind the same basic auth as its API.
+    fn check(&self) -> CheckFuture<'_> {
+        Box::pin(async move {
+            let sent = self
+                .http
+                .get(format!("{}/", self.url))
+                .basic_auth("", Some(self.api_key.expose_secret()))
+                .send()
+                .await;
+            http_check(sent, "wrtag", &self.url).await
+        })
+    }
 }
 
 /// A generic JSON POST of the whole request, for anything with an HTTP hook.
@@ -303,6 +363,12 @@ struct Webhook {
 impl Importer for Webhook {
     fn name(&self) -> &'static str {
         "webhook"
+    }
+
+    fn check(&self) -> CheckFuture<'_> {
+        Box::pin(async {
+            Check::Unchecked("a webhook cannot be tested without sending it an album".into())
+        })
     }
 
     fn import<'a>(&'a self, req: &'a ImportRequest) -> ImportFuture<'a> {
@@ -346,6 +412,23 @@ fn tail(bytes: &[u8]) -> String {
 impl Importer for Command {
     fn name(&self) -> &'static str {
         "command"
+    }
+
+    fn check(&self) -> CheckFuture<'_> {
+        Box::pin(async move {
+            use std::os::unix::fs::PermissionsExt;
+            match std::fs::metadata(&self.program) {
+                Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => Check::Ok(format!(
+                    "{} exists and is executable",
+                    self.program.display()
+                )),
+                Ok(_) => Check::Failed(format!(
+                    "{} is not an executable file",
+                    self.program.display()
+                )),
+                Err(e) => Check::Failed(format!("{}: {e}", self.program.display())),
+            }
+        })
     }
 
     fn import<'a>(&'a self, req: &'a ImportRequest) -> ImportFuture<'a> {
@@ -416,7 +499,7 @@ pub(crate) mod tests {
     use axum::Router;
     use axum::extract::{Form, Path, State};
     use axum::http::{HeaderMap, StatusCode};
-    use axum::routing::post;
+    use axum::routing::{get, post};
 
     use super::*;
 
@@ -463,8 +546,9 @@ pub(crate) mod tests {
         let seen = Arc::new(Seen::default());
         *seen.status.lock().unwrap() = status;
         let app = Router::new()
-            .route("/api/torrents/", post(record))
+            .route("/api/torrents/", post(record).get(record))
             .route("/op/{op}", post(record))
+            .route("/", get(record))
             .with_state(seen.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -538,6 +622,45 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(calls[0].2.as_deref(), Some("k3y"));
+    }
+
+    #[tokio::test]
+    async fn check_reads_without_importing_and_names_a_refused_key() {
+        let (url, seen) = mock(200).await;
+        let b = build(&cfg("betanin", &url)).unwrap().unwrap();
+        assert!(matches!(b.check().await, Check::Ok(_)));
+        let calls = seen.calls.lock().unwrap().clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].2.as_deref(), Some("k3y"));
+        // A GET with query parameters only: no path was offered for import.
+        assert!(
+            calls[0]
+                .1
+                .iter()
+                .all(|(k, _)| k == "page" || k == "per_page")
+        );
+
+        // betanin answers a wrong X-API-Key with 422.
+        *seen.status.lock().unwrap() = 422;
+        let Check::Failed(m) = b.check().await else {
+            panic!()
+        };
+        assert!(m.contains("refused the API key"), "{m}");
+
+        let w = build(&cfg("wrtag", &url)).unwrap().unwrap();
+        *seen.status.lock().unwrap() = 200;
+        assert!(matches!(w.check().await, Check::Ok(_)));
+
+        let gone = build(&cfg("betanin", "http://127.0.0.1:9"))
+            .unwrap()
+            .unwrap();
+        let Check::Failed(m) = gone.check().await else {
+            panic!()
+        };
+        assert!(m.contains("could not reach"), "{m}");
+
+        let hook = build(&cfg("webhook", &url)).unwrap().unwrap();
+        assert!(matches!(hook.check().await, Check::Unchecked(_)));
     }
 
     #[tokio::test]

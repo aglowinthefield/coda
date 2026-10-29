@@ -7,6 +7,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::Shared;
+use crate::importer::Check;
 use axum::response::IntoResponse;
 
 /// Public: monitoring tools call this without a session.
@@ -44,9 +45,15 @@ impl DepHealth {
             Err(e) => Self {
                 status: DepStatus::Down,
                 latency_ms: None,
-                error: Some(e.to_string()),
+                // `#` adds anyhow's context chain; other errors ignore it.
+                error: Some(format!("{e:#}")),
             },
         }
+    }
+
+    fn redacted(mut self) -> Self {
+        self.error = self.error.map(|_| "unreachable".into());
+        self
     }
 
     fn not_configured() -> Self {
@@ -62,16 +69,15 @@ impl DepHealth {
 struct HealthOut {
     mb: DepHealth,
     beets: DepHealth,
-    /// slskd connectivity -- reported once the URL is configured (M4).
     slskd: DepHealth,
-    /// betanin connectivity -- reported once the URL is configured (M4).
-    betanin: DepHealth,
+    /// The importer in force: reached and took its key, without being
+    /// handed anything.  A webhook cannot be checked and reports `ok`.
+    importer: DepHealth,
 }
 
 /// Report the health of each dependency independently. Always returns 200.
 ///
-/// Unauthenticated so monitoring tools can check it. slskd and betanin are
-/// not yet wired in (M4) and always return `not_configured`.
+/// Unauthenticated so monitoring tools can check it.
 ///
 /// Invariant: the status here is what job handlers must check before acting.
 /// A dependency being `down` is a signal to back off and retry, never to
@@ -85,11 +91,63 @@ struct HealthOut {
     tag = "health"
 )]
 async fn health(State(state): State<Shared>) -> impl IntoResponse {
-    let (mb, beets) = state.hydrator.ping().await;
+    // This endpoint is public, so slskd and the importer report up or down
+    // only: their error text names hosts and URLs, and the settings page's
+    // Test button gives the detail to a signed-in user.
+    let slskd = async {
+        let Some(client) = &state.slskd else {
+            return DepHealth::not_configured();
+        };
+        let t = std::time::Instant::now();
+        DepHealth::from_ping(client.server_state().await.map(|_| t.elapsed())).redacted()
+    };
+    let importer = importer_health(&state);
+    let ((mb, beets), slskd, importer) = tokio::join!(state.hydrator.ping(), slskd, importer);
     Json(HealthOut {
         mb: DepHealth::from_ping(mb),
         beets: DepHealth::from_ping(beets),
-        slskd: DepHealth::not_configured(),
-        betanin: DepHealth::not_configured(),
+        slskd,
+        importer,
     })
+}
+
+/// How long one importer check answers for.  Health is polled by every open
+/// page and by monitoring, and each check is a request carrying the key.
+const IMPORTER_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The last importer check, and which importer it was for: a save swaps
+/// the `Active`, which makes the cached answer stale at once.
+static IMPORTER_CHECK: std::sync::Mutex<Option<(usize, std::time::Instant, bool, u64)>> =
+    std::sync::Mutex::new(None);
+
+async fn importer_health(state: &crate::AppState) -> DepHealth {
+    let active = state.importer.get();
+    let Some(importer) = &active.importer else {
+        return match &active.error {
+            Some(_) => DepHealth {
+                status: DepStatus::Down,
+                latency_ms: None,
+                error: Some("saved settings are invalid".into()),
+            },
+            None => DepHealth::not_configured(),
+        };
+    };
+    let id = std::sync::Arc::as_ptr(&active) as usize;
+    let cached = *IMPORTER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    let (up, ms) = match cached {
+        Some((at_id, at, up, ms)) if at_id == id && at.elapsed() < IMPORTER_CHECK_TTL => (up, ms),
+        _ => {
+            let t = std::time::Instant::now();
+            let up = !matches!(importer.check().await, Check::Failed(_));
+            let ms = t.elapsed().as_millis() as u64;
+            *IMPORTER_CHECK.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((id, std::time::Instant::now(), up, ms));
+            (up, ms)
+        }
+    };
+    DepHealth {
+        status: if up { DepStatus::Ok } else { DepStatus::Down },
+        latency_ms: up.then_some(ms),
+        error: (!up).then(|| "unreachable or refused the key".into()),
+    }
 }

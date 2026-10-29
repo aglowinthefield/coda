@@ -3,7 +3,9 @@
 //! Auth is on from the first route, not retrofitted. This process holds
 //! credentials for slskd and the importer, which makes it a credential vault as much
 //! as a music tool -- the failure mode to avoid is Huntarr's, where an
-//! unauthenticated endpoint leaked every connected service's API key.
+//! unauthenticated endpoint leaked every connected service's API key. An
+//! importer key saved from the settings page is accepted and never returned
+//! (ADR 0008).
 //!
 //! Metadata never comes from coda's own database: the wanted list stores only
 //! release-group MBIDs, hydrated per page from the MusicBrainz replica, with
@@ -19,6 +21,7 @@ mod error;
 mod grab;
 mod hydrator;
 mod importer;
+mod importer_settings;
 mod jobs;
 mod monitor;
 mod routes;
@@ -105,7 +108,7 @@ struct Args {
     importer_url: Option<String>,
 
     /// betanin X-API-Key, wrtag basic-auth password, or webhook X-API-Key.
-    /// Never stored in coda.db.
+    /// A key saved from the settings page overrides it (ADR 0008).
     #[arg(long, env = "CODA_IMPORTER_API_KEY")]
     importer_api_key: Option<ApiKey>,
 
@@ -171,6 +174,11 @@ struct AppState {
     slskd: Option<coda_slskd::SlskdClient>,
     /// None when slskd is not configured: grabbing answers 503.
     grabber: Option<grab::Grabber<MbHydrator>>,
+    /// The live importer; the settings page swaps it.
+    importer: importer_settings::ImporterSlot,
+    /// `CODA_IMPORTER*` as coda started: the fallback for every field the
+    /// settings page has not saved.
+    importer_env: importer_settings::EnvImporter,
     throttle: routes::auth::LoginThrottle,
 }
 
@@ -247,23 +255,24 @@ async fn main() -> Result<()> {
         tracing::warn!("CODA_SLSKD_API_KEY not set; searching is disabled");
     }
     let hydrator = MbHydrator::new(mb.clone(), beets.clone());
-    let importer = importer::build(&importer::ImporterConfig {
-        kind: args.importer.clone(),
-        url: args.importer_url.clone(),
-        api_key: args.importer_api_key.map(|k| k.secret),
-        command: args.importer_command.clone(),
-        operation: args.importer_operation.clone(),
-        timeout: args
-            .importer_timeout_secs
-            .map(std::time::Duration::from_secs),
-    })?;
-    let path_map = args
-        .importer_path_map
-        .as_deref()
-        .map(importer::PathMap::parse)
-        .transpose()?;
-    if importer.is_none() {
-        tracing::warn!("CODA_IMPORTER=none; finished downloads wait as 'downloaded'");
+    let importer_env = importer_settings::EnvImporter {
+        cfg: importer::ImporterConfig {
+            kind: args.importer.clone(),
+            url: args.importer_url.clone(),
+            api_key: args.importer_api_key.map(|k| k.secret),
+            command: args.importer_command.clone(),
+            operation: args.importer_operation.clone(),
+            timeout: args
+                .importer_timeout_secs
+                .map(std::time::Duration::from_secs),
+        },
+        path_map: args.importer_path_map.clone(),
+    };
+    let importer = importer_settings::ImporterSlot::new(
+        importer_settings::startup(&store, &importer_env).await?,
+    );
+    if importer.get().importer.is_none() {
+        tracing::warn!("no importer configured; finished downloads wait as 'downloaded'");
     }
     let grabber = slskd.clone().map(|slskd| grab::Grabber {
         store: store.clone(),
@@ -301,8 +310,7 @@ async fn main() -> Result<()> {
     let monitor_task = grabber.clone().map(|grabber| {
         let monitor = monitor::Monitor {
             grabber,
-            importer: importer.map(std::sync::Arc::from),
-            path_map,
+            importer: importer.clone(),
             stall_after: monitor::STALL_AFTER,
         };
         tokio::spawn(monitor.run(shutdown_rx.clone()))
@@ -316,6 +324,8 @@ async fn main() -> Result<()> {
         jobs,
         slskd,
         grabber,
+        importer,
+        importer_env,
         throttle: Arc::new(Mutex::new(HashMap::new())),
     });
 
@@ -362,6 +372,8 @@ pub(crate) async fn test_state() -> Shared {
         jobs,
         slskd: None,
         grabber: None,
+        importer: Default::default(),
+        importer_env: Default::default(),
         throttle: Arc::new(Mutex::new(HashMap::new())),
     })
 }

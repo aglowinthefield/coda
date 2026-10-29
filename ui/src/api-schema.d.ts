@@ -214,8 +214,7 @@ export interface paths {
         };
         /**
          * Report the health of each dependency independently. Always returns 200.
-         * @description Unauthenticated so monitoring tools can check it. slskd and betanin are
-         *     not yet wired in (M4) and always return `not_configured`.
+         * @description Unauthenticated so monitoring tools can check it.
          *
          *     Invariant: the status here is what job handlers must check before acting.
          *     A dependency being `down` is a signal to back off and retry, never to
@@ -338,6 +337,47 @@ export interface paths {
         get: operations["get_replica"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/importer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The importer settings in force and where each came from. */
+        get: operations["get_importer"];
+        /**
+         * Save the importer settings and switch the monitor to them at once.
+         *     Nothing is saved unless the result builds into a working importer.
+         */
+        put: operations["put_importer"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/importer/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check the form's settings against the importer without saving them or
+         *     giving it anything to import.
+         */
+        post: operations["test_importer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -605,6 +645,13 @@ export interface components {
             /** Format: int32 */
             track_count?: number | null;
         };
+        /** @description The key itself is never sent back. */
+        ApiKeyOut: {
+            /** @description Whether `.env` has a key to fall back to. */
+            env_set: boolean;
+            set: boolean;
+            source: components["schemas"]["Source"];
+        };
         /**
          * @description Completeness for every listed group and for the listed groups passing
          *     the filter. When the page is `truncated` these cover the listed groups
@@ -744,6 +791,8 @@ export interface components {
             /** @description auto_grab | below_floor | rejected */
             verdict: string;
         };
+        /** @enum {string} */
+        CheckStatus: "ok" | "failed" | "unchecked";
         /** @description Completeness over a set of release groups. */
         Completeness: {
             /**
@@ -813,6 +862,15 @@ export interface components {
             excluded_secondary: string[];
             official_only: boolean;
             primary: string[];
+        };
+        /**
+         * @description One setting: the value in force, where it came from, and what `.env`
+         *     would give if the saved value were removed.
+         */
+        FieldOut: {
+            env?: string | null;
+            source: components["schemas"]["Source"];
+            value?: string | null;
         };
         FileOut: {
             /** Format: int32 */
@@ -889,10 +947,12 @@ export interface components {
         };
         HealthOut: {
             beets: components["schemas"]["DepHealth"];
-            /** @description betanin connectivity -- reported once the URL is configured (M4). */
-            betanin: components["schemas"]["DepHealth"];
+            /**
+             * @description The importer in force: reached and took its key, without being
+             *     handed anything.  A webhook cannot be checked and reports `ok`.
+             */
+            importer: components["schemas"]["DepHealth"];
             mb: components["schemas"]["DepHealth"];
-            /** @description slskd connectivity -- reported once the URL is configured (M4). */
             slskd: components["schemas"]["DepHealth"];
         };
         HistoryOut: {
@@ -901,6 +961,40 @@ export interface components {
             from_state?: string | null;
             reason: string;
             to_state: string;
+        };
+        ImporterCheckOut: {
+            message: string;
+            status: components["schemas"]["CheckStatus"];
+        };
+        /**
+         * @description The whole importer form.  `null` for a field means "use .env"; an empty
+         *     string saves a blank over it.
+         */
+        ImporterSettingsIn: {
+            /** @description A new key.  Absent or `null` keeps the one in force. */
+            api_key?: string | null;
+            /** @description Drop the saved key and fall back to `.env`. */
+            clear_api_key?: boolean;
+            kind?: string | null;
+            operation?: string | null;
+            path_map?: string | null;
+            url?: string | null;
+        };
+        ImporterSettingsOut: {
+            /** @description The importer the monitor is handing folders to now. */
+            active: string;
+            api_key: components["schemas"]["ApiKeyOut"];
+            /** @description `CODA_IMPORTER_COMMAND`; the page shows it but cannot set it. */
+            command?: string | null;
+            /** @description Why the settings in force could not be built; hand-off is off. */
+            error?: string | null;
+            kind: components["schemas"]["FieldOut"];
+            /** @description The kinds the page may choose; `command` is `.env` only. */
+            kinds: string[];
+            /** @description wrtag only: copy, move or reflink. */
+            operation: components["schemas"]["FieldOut"];
+            path_map: components["schemas"]["FieldOut"];
+            url: components["schemas"]["FieldOut"];
         };
         /** @description Completeness over every listed group and over those passing the filter. */
         LabelCompleteness: {
@@ -1103,6 +1197,11 @@ export interface components {
             /** Format: int64 */
             job_id: number;
         };
+        /**
+         * @description Where a merged value came from.
+         * @enum {string}
+         */
+        Source: "saved" | "env" | "unset";
         /**
          * @description Snapshot of search-budget consumption and the global kill switch.
          *
@@ -1918,6 +2017,109 @@ export interface operations {
             };
             /** @description Not signed in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_importer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Importer settings */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImporterSettingsOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    put_importer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImporterSettingsIn"];
+            };
+        };
+        responses: {
+            /** @description Saved and in force */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImporterSettingsOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Settings would not build an importer */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    test_importer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImporterSettingsIn"];
+            };
+        };
+        responses: {
+            /** @description What the importer said */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImporterCheckOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Settings would not build an importer */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
