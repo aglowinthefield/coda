@@ -82,6 +82,15 @@ impl Store {
         Ok(())
     }
 
+    /// Remove a value from the `setting` table; absent is not an error.
+    pub async fn delete_setting(&self, key: &str) -> Result<(), Error> {
+        sqlx::query("DELETE FROM setting WHERE key = ?1")
+            .bind(key)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     /// Return `true` when `acquisition.paused` is set to `"true"`.
     pub async fn is_acquisition_paused(&self) -> Result<bool, Error> {
         Ok(self.get_setting(ACQUISITION_PAUSED_KEY).await?.as_deref() == Some("true"))
@@ -136,6 +145,17 @@ mod tests {
         assert_eq!(s.auto_grab_floor().await.unwrap(), 2.0);
         s.set_setting(AUTO_GRAB_FLOOR_KEY, "0.85").await.unwrap();
         assert_eq!(s.auto_grab_floor().await.unwrap(), 0.85);
+    }
+
+    #[tokio::test]
+    async fn delete_setting_removes_only_that_key() {
+        let s = test_store().await;
+        s.set_setting("a", "1").await.unwrap();
+        s.set_setting("b", "2").await.unwrap();
+        s.delete_setting("a").await.unwrap();
+        s.delete_setting("never-set").await.unwrap();
+        assert_eq!(s.get_setting("a").await.unwrap(), None);
+        assert_eq!(s.get_setting("b").await.unwrap().as_deref(), Some("2"));
     }
 
     // ----------------------------------------------------- disk-space guard

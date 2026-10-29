@@ -18,7 +18,6 @@
 //! grab rows, the event cursor, handoff rows.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -29,7 +28,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::grab::{EMPTY_BATCH, GrabMode, GrabOutcome, Grabber, RESUBMIT_AFTER, grab_event};
-use crate::importer::{ImportOutcome, ImportRequest, Importer, PathMap, map_path};
+use crate::importer::{ImportOutcome, ImportRequest, PathMap, map_path};
+use crate::importer_settings::ImporterSlot;
 use crate::search::Catalog;
 
 pub(crate) const POLL: Duration = Duration::from_secs(15);
@@ -46,9 +46,9 @@ const EVENT_SCAN_LIMIT: u32 = 5_000;
 #[derive(Clone)]
 pub(crate) struct Monitor<C> {
     pub grabber: Grabber<C>,
-    /// None: hand-off is off and finished grabs wait as `downloaded`.
-    pub importer: Option<Arc<dyn Importer>>,
-    pub path_map: Option<PathMap>,
+    /// Read on every pass, so the settings page takes effect without a
+    /// restart.  No importer: finished grabs wait as `downloaded`.
+    pub importer: ImporterSlot,
     pub stall_after: Duration,
 }
 
@@ -72,7 +72,7 @@ fn instant(s: &str) -> anyhow::Result<DateTime<Utc>> {
 impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
     pub(crate) async fn run(self, mut shutdown: tokio::sync::watch::Receiver<bool>) {
         tracing::info!(
-            importer = self.importer.as_ref().map_or("none", |i| i.name()),
+            importer = self.importer.get().name(),
             "acquisition monitor started"
         );
         loop {
@@ -487,7 +487,8 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
     /// lock: whoever inserts the row owns the call, and a restart finds the
     /// row and never inserts a second.
     async fn hand_off(&self) -> anyhow::Result<()> {
-        let Some(importer) = &self.importer else {
+        let active = self.importer.get();
+        let Some(importer) = &active.importer else {
             return Ok(());
         };
         if self.store().is_acquisition_paused().await? {
@@ -511,7 +512,10 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             let Some(grab) = self.store().get_grab(h.grab_id).await? else {
                 continue;
             };
-            let req = match self.request(&grab, &h.local_dir).await {
+            let req = match self
+                .request(&grab, &h.local_dir, active.path_map.as_ref())
+                .await
+            {
                 Ok(r) => r,
                 Err(reason) => {
                     self.store()
@@ -560,8 +564,13 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
         Ok(())
     }
 
-    async fn request(&self, grab: &Grab, local_dir: &str) -> Result<ImportRequest, String> {
-        let path = map_path(self.path_map.as_ref(), local_dir)?;
+    async fn request(
+        &self,
+        grab: &Grab,
+        local_dir: &str,
+        path_map: Option<&PathMap>,
+    ) -> Result<ImportRequest, String> {
+        let path = map_path(path_map, local_dir)?;
         let store = self.store();
         let wanted = store
             .get_wanted(grab.wanted_id)
@@ -634,13 +643,13 @@ fn album_dir(local: &str, dest_end: usize, remote_dir: &str, remote_folder: &str
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use serde_json::{Value, json};
 
     use super::*;
     use crate::grab::tests::{Fx, MockTransfers, cand, files_json, fixture, posts, state};
-    use crate::importer::{ImportFuture, ImportRequest};
+    use crate::importer::{ImportFuture, ImportRequest, Importer};
 
     /// Records every call; answers with a scripted outcome.
     #[derive(Default)]
@@ -674,8 +683,11 @@ mod tests {
     ) -> Monitor<crate::search::tests::StubCatalog> {
         Monitor {
             grabber: fx.g.clone(),
-            importer: importer.map(|i| i as Arc<dyn Importer>),
-            path_map: Some(PathMap::parse("/downloads:/slsk-downloads").unwrap()),
+            importer: ImporterSlot::new(crate::importer_settings::Active {
+                importer: importer.map(|i| i as Arc<dyn Importer>),
+                path_map: Some(PathMap::parse("/downloads:/slsk-downloads").unwrap()),
+                error: None,
+            }),
             stall_after: STALL_AFTER,
         }
     }

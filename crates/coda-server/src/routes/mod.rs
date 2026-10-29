@@ -17,6 +17,7 @@ mod labels;
 mod library;
 mod replica;
 mod search;
+mod settings;
 mod status;
 mod wanted;
 mod watches;
@@ -55,6 +56,7 @@ fn protected() -> OpenApiRouter<Shared> {
         .merge(search::router())
         .merge(acquisition::router())
         .merge(grabs::router())
+        .merge(settings::router())
         .merge(replica::router())
         .merge(status::router())
         .merge(events::router())

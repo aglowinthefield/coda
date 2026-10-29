@@ -7,6 +7,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::Shared;
+use crate::importer::Check;
 use axum::response::IntoResponse;
 
 /// Public: monitoring tools call this without a session.
@@ -44,7 +45,8 @@ impl DepHealth {
             Err(e) => Self {
                 status: DepStatus::Down,
                 latency_ms: None,
-                error: Some(e.to_string()),
+                // `#` adds anyhow's context chain; other errors ignore it.
+                error: Some(format!("{e:#}")),
             },
         }
     }
@@ -62,16 +64,15 @@ impl DepHealth {
 struct HealthOut {
     mb: DepHealth,
     beets: DepHealth,
-    /// slskd connectivity -- reported once the URL is configured (M4).
     slskd: DepHealth,
-    /// betanin connectivity -- reported once the URL is configured (M4).
-    betanin: DepHealth,
+    /// The importer in force: reached and took its key, without being
+    /// handed anything.  A webhook cannot be checked and reports `ok`.
+    importer: DepHealth,
 }
 
 /// Report the health of each dependency independently. Always returns 200.
 ///
-/// Unauthenticated so monitoring tools can check it. slskd and betanin are
-/// not yet wired in (M4) and always return `not_configured`.
+/// Unauthenticated so monitoring tools can check it.
 ///
 /// Invariant: the status here is what job handlers must check before acting.
 /// A dependency being `down` is a signal to back off and retry, never to
@@ -85,11 +86,34 @@ struct HealthOut {
     tag = "health"
 )]
 async fn health(State(state): State<Shared>) -> impl IntoResponse {
-    let (mb, beets) = state.hydrator.ping().await;
+    let slskd = async {
+        let Some(client) = &state.slskd else {
+            return DepHealth::not_configured();
+        };
+        let t = std::time::Instant::now();
+        DepHealth::from_ping(client.server_state().await.map(|_| t.elapsed()))
+    };
+    let importer = async {
+        let active = state.importer.get();
+        let Some(importer) = &active.importer else {
+            return match &active.error {
+                Some(e) => DepHealth::from_ping(Err::<std::time::Duration, _>(e)),
+                None => DepHealth::not_configured(),
+            };
+        };
+        let t = std::time::Instant::now();
+        match importer.check().await {
+            Check::Failed(e) => DepHealth::from_ping(Err::<std::time::Duration, _>(e)),
+            Check::Ok(_) | Check::Unchecked(_) => {
+                DepHealth::from_ping(Ok::<_, String>(t.elapsed()))
+            }
+        }
+    };
+    let ((mb, beets), slskd, importer) = tokio::join!(state.hydrator.ping(), slskd, importer);
     Json(HealthOut {
         mb: DepHealth::from_ping(mb),
         beets: DepHealth::from_ping(beets),
-        slskd: DepHealth::not_configured(),
-        betanin: DepHealth::not_configured(),
+        slskd,
+        importer,
     })
 }

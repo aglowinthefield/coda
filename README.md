@@ -92,6 +92,11 @@ The default is `none`: hand-off is off and finished grabs wait as `downloaded`.
 `CODA_IMPORTER_PATH_MAP=from:to` rewrites slskd's download directory into the
 importer's view of it.
 
+The Settings page can save each of these over `.env`, and a save takes
+effect without a restart. The API key is stored in `coda.db` and never sent
+back. The `command` importer can only be set here, in `.env`
+([ADR 0008](docs/adr/0008-importer-settings-in-coda-db.md)).
+
 ```sh
 # betanin (soulport's contract: POST /api/torrents/, form path + name)
 CODA_IMPORTER=betanin
@@ -118,8 +123,8 @@ CODA_IMPORTER=webhook
 CODA_IMPORTER_URL=http://hooks.local/coda
 ```
 
-Grabs are manual until the auto-grab floor (`PUT /api/acquisition/auto-grab-floor`,
-default 2.0, which no score reaches) is lowered. The acquisition kill switch
+Grabs are manual until the auto-grab score on the Settings page
+(`PUT /api/acquisition/auto-grab-floor`, default 2.0, which no score reaches) is lowered. The acquisition kill switch
 stops enqueues, stall cancellations and hand-offs alike.
 
 ### Development

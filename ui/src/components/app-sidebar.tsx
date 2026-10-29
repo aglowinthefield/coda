@@ -25,7 +25,7 @@ const DEP_LABELS: Record<keyof HealthOut, string> = {
   mb: 'MusicBrainz replica',
   beets: 'beets library',
   slskd: 'slskd',
-  betanin: 'betanin',
+  importer: 'importer',
 }
 
 function depSummary(d: DepHealth): string {

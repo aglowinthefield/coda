@@ -506,7 +506,7 @@
           "health"
         ],
         "summary": "Report the health of each dependency independently. Always returns 200.",
-        "description": "Unauthenticated so monitoring tools can check it. slskd and betanin are\nnot yet wired in (M4) and always return `not_configured`.\n\nInvariant: the status here is what job handlers must check before acting.\nA dependency being `down` is a signal to back off and retry, never to\nrecord `no_results` or move a wanted item to `unavailable`.",
+        "description": "Unauthenticated so monitoring tools can check it.\n\nInvariant: the status here is what job handlers must check before acting.\nA dependency being `down` is a signal to back off and retry, never to\nrecord `no_results` or move a wanted item to `unavailable`.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -802,6 +802,117 @@
           },
           "401": {
             "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/settings/importer": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "The importer settings in force and where each came from.",
+        "operationId": "get_importer",
+        "responses": {
+          "200": {
+            "description": "Importer settings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImporterSettingsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Save the importer settings and switch the monitor to them at once.\nNothing is saved unless the result builds into a working importer.",
+        "operationId": "put_importer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImporterSettingsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved and in force",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImporterSettingsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "Settings would not build an importer"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/settings/importer/test": {
+      "post": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Check the form's settings against the importer without saving them or\ngiving it anything to import.",
+        "operationId": "test_importer",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImporterSettingsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "What the importer said",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImporterCheckOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "422": {
+            "description": "Settings would not build an importer"
           }
         },
         "security": [
@@ -1599,6 +1710,27 @@
           }
         }
       },
+      "ApiKeyOut": {
+        "type": "object",
+        "description": "The key itself is never sent back.",
+        "required": [
+          "set",
+          "source",
+          "env_set"
+        ],
+        "properties": {
+          "env_set": {
+            "type": "boolean",
+            "description": "Whether `.env` has a key to fall back to."
+          },
+          "set": {
+            "type": "boolean"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          }
+        }
+      },
       "ArtistCompleteness": {
         "type": "object",
         "description": "Completeness for every listed group and for the listed groups passing\nthe filter. When the page is `truncated` these cover the listed groups\nonly: ownership of the rest is not checked.",
@@ -1990,6 +2122,14 @@
           }
         }
       },
+      "CheckStatus": {
+        "type": "string",
+        "enum": [
+          "ok",
+          "failed",
+          "unchecked"
+        ]
+      },
       "Completeness": {
         "type": "object",
         "description": "Completeness over a set of release groups.",
@@ -2137,6 +2277,30 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "FieldOut": {
+        "type": "object",
+        "description": "One setting: the value in force, where it came from, and what `.env`\nwould give if the saved value were removed.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "env": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "source": {
+            "$ref": "#/components/schemas/Source"
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -2373,22 +2537,21 @@
           "mb",
           "beets",
           "slskd",
-          "betanin"
+          "importer"
         ],
         "properties": {
           "beets": {
             "$ref": "#/components/schemas/DepHealth"
           },
-          "betanin": {
+          "importer": {
             "$ref": "#/components/schemas/DepHealth",
-            "description": "betanin connectivity -- reported once the URL is configured (M4)."
+            "description": "The importer in force: reached and took its key, without being\nhanded anything.  A webhook cannot be checked and reports `ok`."
           },
           "mb": {
             "$ref": "#/components/schemas/DepHealth"
           },
           "slskd": {
-            "$ref": "#/components/schemas/DepHealth",
-            "description": "slskd connectivity -- reported once the URL is configured (M4)."
+            "$ref": "#/components/schemas/DepHealth"
           }
         }
       },
@@ -2418,6 +2581,117 @@
           },
           "to_state": {
             "type": "string"
+          }
+        }
+      },
+      "ImporterCheckOut": {
+        "type": "object",
+        "required": [
+          "status",
+          "message"
+        ],
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/CheckStatus"
+          }
+        }
+      },
+      "ImporterSettingsIn": {
+        "type": "object",
+        "description": "The whole importer form.  `null` for a field means \"use .env\"; an empty\nstring saves a blank over it.",
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A new key.  Absent or `null` keeps the one in force."
+          },
+          "clear_api_key": {
+            "type": "boolean",
+            "description": "Drop the saved key and fall back to `.env`."
+          },
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "operation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path_map": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ImporterSettingsOut": {
+        "type": "object",
+        "required": [
+          "kind",
+          "url",
+          "api_key",
+          "path_map",
+          "operation",
+          "kinds",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "string",
+            "description": "The importer the monitor is handing folders to now."
+          },
+          "api_key": {
+            "$ref": "#/components/schemas/ApiKeyOut"
+          },
+          "command": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`CODA_IMPORTER_COMMAND`; the page shows it but cannot set it."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the settings in force could not be built; hand-off is off."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/FieldOut"
+          },
+          "kinds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The kinds the page may choose; `command` is `.env` only."
+          },
+          "operation": {
+            "$ref": "#/components/schemas/FieldOut",
+            "description": "wrtag only: copy, move or reflink."
+          },
+          "path_map": {
+            "$ref": "#/components/schemas/FieldOut"
+          },
+          "url": {
+            "$ref": "#/components/schemas/FieldOut"
           }
         }
       },
@@ -3002,6 +3276,15 @@
             "format": "int64"
           }
         }
+      },
+      "Source": {
+        "type": "string",
+        "description": "Where a merged value came from.",
+        "enum": [
+          "saved",
+          "env",
+          "unset"
+        ]
       },
       "StatusOut": {
         "type": "object",
