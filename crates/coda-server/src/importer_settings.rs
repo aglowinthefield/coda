@@ -169,20 +169,32 @@ impl Active {
 
 /// The live importer, swapped whole when the settings page saves.
 #[derive(Clone, Default)]
-pub(crate) struct ImporterSlot(Arc<RwLock<Arc<Active>>>);
+pub(crate) struct ImporterSlot {
+    live: Arc<RwLock<Arc<Active>>>,
+    /// Held from reading the saved values to swapping the importer, so two
+    /// saves cannot interleave into a mix of both.
+    saving: Arc<tokio::sync::Mutex<()>>,
+}
 
 impl ImporterSlot {
     pub(crate) fn new(active: Active) -> Self {
-        Self(Arc::new(RwLock::new(Arc::new(active))))
+        Self {
+            live: Arc::new(RwLock::new(Arc::new(active))),
+            saving: Arc::default(),
+        }
     }
 
     /// A snapshot: a pass that started with one importer finishes with it.
     pub(crate) fn get(&self) -> Arc<Active> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.live.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn set(&self, active: Active) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(active);
+        *self.live.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(active);
+    }
+
+    pub(crate) async fn lock_for_save(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.saving.lock().await
     }
 }
 
@@ -190,11 +202,13 @@ impl ImporterSlot {
 /// always has; a broken saved value only turns hand-off off, because the
 /// page that would fix it is served by this process.
 pub(crate) async fn startup(store: &coda_core::Store, env: &EnvImporter) -> anyhow::Result<Active> {
+    let from_env = Active::build(&merge(env, &Saved::default()))?;
     let saved = Saved::load(store).await?;
-    let merged = merge(env, &saved);
-    match Active::build(&merged) {
+    if saved.is_empty() {
+        return Ok(from_env);
+    }
+    match Active::build(&merge(env, &saved)) {
         Ok(a) => Ok(a),
-        Err(e) if saved.is_empty() => Err(e),
         Err(e) => {
             tracing::error!("saved importer settings are invalid; hand-off is off: {e:#}");
             Ok(Active {
@@ -266,6 +280,18 @@ mod tests {
         };
         let err = Active::build(&merge(&env(), &saved)).err().unwrap();
         assert!(err.to_string().contains("only be set in .env"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_env_stops_start_even_when_something_is_saved() {
+        let store = crate::test_state().await.store.clone();
+        store
+            .set_setting(URL_KEY, "http://saved:9394")
+            .await
+            .unwrap();
+        let mut e = env();
+        e.path_map = Some("relative:path".into());
+        assert!(startup(&store, &e).await.is_err());
     }
 
     #[tokio::test]

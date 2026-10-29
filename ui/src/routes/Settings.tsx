@@ -121,7 +121,7 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
   const kinds = kind === 'command' ? [...s.kinds, 'command'] : s.kinds
   const needsUrl = kind !== 'none' && kind !== 'command'
   const keyLabel = kind === 'wrtag' ? 'Password' : 'API key'
-  const keySource = clearKey ? (s.api_key.env_set ? 'env' : 'unset') : apiKey ? 'saved' : s.api_key.source
+  const keySource = clearKey ? (s.api_key.env_set ? 'env' : 'unset') : apiKey.trim() ? 'saved' : s.api_key.source
 
   return (
     <Section

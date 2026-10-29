@@ -51,6 +51,11 @@ impl DepHealth {
         }
     }
 
+    fn redacted(mut self) -> Self {
+        self.error = self.error.map(|_| "unreachable".into());
+        self
+    }
+
     fn not_configured() -> Self {
         Self {
             status: DepStatus::NotConfigured,
@@ -86,29 +91,17 @@ struct HealthOut {
     tag = "health"
 )]
 async fn health(State(state): State<Shared>) -> impl IntoResponse {
+    // This endpoint is public, so slskd and the importer report up or down
+    // only: their error text names hosts and URLs, and the settings page's
+    // Test button gives the detail to a signed-in user.
     let slskd = async {
         let Some(client) = &state.slskd else {
             return DepHealth::not_configured();
         };
         let t = std::time::Instant::now();
-        DepHealth::from_ping(client.server_state().await.map(|_| t.elapsed()))
+        DepHealth::from_ping(client.server_state().await.map(|_| t.elapsed())).redacted()
     };
-    let importer = async {
-        let active = state.importer.get();
-        let Some(importer) = &active.importer else {
-            return match &active.error {
-                Some(e) => DepHealth::from_ping(Err::<std::time::Duration, _>(e)),
-                None => DepHealth::not_configured(),
-            };
-        };
-        let t = std::time::Instant::now();
-        match importer.check().await {
-            Check::Failed(e) => DepHealth::from_ping(Err::<std::time::Duration, _>(e)),
-            Check::Ok(_) | Check::Unchecked(_) => {
-                DepHealth::from_ping(Ok::<_, String>(t.elapsed()))
-            }
-        }
-    };
+    let importer = importer_health(&state);
     let ((mb, beets), slskd, importer) = tokio::join!(state.hydrator.ping(), slskd, importer);
     Json(HealthOut {
         mb: DepHealth::from_ping(mb),
@@ -116,4 +109,45 @@ async fn health(State(state): State<Shared>) -> impl IntoResponse {
         slskd,
         importer,
     })
+}
+
+/// How long one importer check answers for.  Health is polled by every open
+/// page and by monitoring, and each check is a request carrying the key.
+const IMPORTER_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The last importer check, and which importer it was for: a save swaps
+/// the `Active`, which makes the cached answer stale at once.
+static IMPORTER_CHECK: std::sync::Mutex<Option<(usize, std::time::Instant, bool, u64)>> =
+    std::sync::Mutex::new(None);
+
+async fn importer_health(state: &crate::AppState) -> DepHealth {
+    let active = state.importer.get();
+    let Some(importer) = &active.importer else {
+        return match &active.error {
+            Some(_) => DepHealth {
+                status: DepStatus::Down,
+                latency_ms: None,
+                error: Some("saved settings are invalid".into()),
+            },
+            None => DepHealth::not_configured(),
+        };
+    };
+    let id = std::sync::Arc::as_ptr(&active) as usize;
+    let cached = *IMPORTER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
+    let (up, ms) = match cached {
+        Some((at_id, at, up, ms)) if at_id == id && at.elapsed() < IMPORTER_CHECK_TTL => (up, ms),
+        _ => {
+            let t = std::time::Instant::now();
+            let up = !matches!(importer.check().await, Check::Failed(_));
+            let ms = t.elapsed().as_millis() as u64;
+            *IMPORTER_CHECK.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some((id, std::time::Instant::now(), up, ms));
+            (up, ms)
+        }
+    };
+    DepHealth {
+        status: if up { DepStatus::Ok } else { DepStatus::Down },
+        latency_ms: up.then_some(ms),
+        error: (!up).then(|| "unreachable or refused the key".into()),
+    }
 }

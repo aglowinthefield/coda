@@ -24,7 +24,10 @@ a page that can set it lets anyone who can reach coda run anything as coda.
    blank over it. `.env`-only setups keep working unchanged.
 2. The key is write-only. `GET /api/settings/importer` reports whether a key
    is set and where it came from, never the key. The page can replace it or
-   drop the saved one, falling back to `.env`.
+   drop the saved one, falling back to `.env`. A stored key is only sent
+   where it was set for: changing the importer kind or URL, whether to save
+   or to Test, needs the key typed again.  `.env`'s own kind, URL and key
+   together are exempt.
 3. `command` stays `.env`-only. The page shows it and can switch away from
    it, but `PUT /api/settings/importer` refuses `kind: "command"`, and the
    program path is never read from `coda.db`.
@@ -45,8 +48,10 @@ start, and they change about as often as the host does.
   the backup directory like `.env`. A user who wants no secrets in `coda.db`
   keeps the key in `.env` and never types it into the page.
 - Anyone who can reach the API can point hand-off at a different URL, which
-  would send that host the folder paths and album names, and the saved key.
-  With auth on, that is a signed-in user; with `--no-auth` it is the network.
+  would send that host the folder paths and album names, but not the stored
+  key. With auth on, that is a signed-in user; with `--no-auth` it is the
+  network.
 - `GET /api/health` reports the importer by the same read-only check as the
-  page's Test button, and slskd by a real request, replacing the
-  `not_configured` placeholders.
+  page's Test button, cached for 30 s, and slskd by a real request,
+  replacing the `not_configured` placeholders. Health is public, so these
+  two report up or down without error text; the Test button has the detail.

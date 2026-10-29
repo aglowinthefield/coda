@@ -120,8 +120,9 @@ fn out(state: &crate::AppState, saved: &Saved) -> ImporterSettingsOut {
     }
 }
 
-/// The saved values the form asks for, before anything is written.
-async fn proposed(state: &crate::AppState, body: ImporterSettingsIn) -> ApiResult<Saved> {
+/// The saved values the form asks for and the importer they build, before
+/// anything is written.
+async fn proposed(state: &crate::AppState, body: ImporterSettingsIn) -> ApiResult<(Saved, Active)> {
     let tidy = |v: Option<String>| v.map(|s| s.trim().to_string());
     let kind = tidy(body.kind);
     match kind.as_deref() {
@@ -144,18 +145,42 @@ async fn proposed(state: &crate::AppState, body: ImporterSettingsIn) -> ApiResul
         }
     }
     let current = Saved::load(&state.store).await?;
-    let api_key = match (body.clear_api_key, body.api_key) {
+    let typed = body.api_key.filter(|k| !k.trim().is_empty());
+    let api_key = match (body.clear_api_key, &typed) {
         (true, _) => None,
-        (false, Some(k)) if !k.trim().is_empty() => Some(SecretString::from(k.trim().to_string())),
-        (false, _) => current.api_key,
+        (false, Some(k)) => Some(SecretString::from(k.trim().to_string())),
+        (false, None) => current.api_key.clone(),
     };
-    Ok(Saved {
+    let next = Saved {
         kind,
         url: tidy(body.url),
         api_key,
         path_map: tidy(body.path_map),
         operation: tidy(body.operation),
-    })
+    };
+    let active = build(&merge(&state.importer_env, &next))?;
+    // A key that is already stored only goes where it went before.  Without
+    // this, changing the URL (to save, or just to Test) would send the
+    // betanin key to whatever host was typed, and switching kind would send
+    // it as a webhook header or a wrtag password.
+    if typed.is_none() {
+        let (was, will) = (
+            merge(&state.importer_env, &current),
+            merge(&state.importer_env, &next),
+        );
+        let moved = was.cfg.kind != will.cfg.kind || was.cfg.url != will.cfg.url;
+        // .env's own key, kind and URL together are .env's choice, not a move.
+        let env_as_written = will.api_key_source == Source::Env
+            && will.url_source != Source::Saved
+            && will.kind_source != Source::Saved;
+        if moved && will.cfg.api_key.is_some() && will.cfg.kind != "none" && !env_as_written {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "type the API key again: a stored key is only sent to the importer and URL it was set for".into(),
+            ));
+        }
+    }
+    Ok((next, active))
 }
 
 fn build(m: &Merged) -> ApiResult<Active> {
@@ -196,27 +221,22 @@ async fn put_importer(
     State(state): State<Shared>,
     Json(body): Json<ImporterSettingsIn>,
 ) -> ApiResult<Json<ImporterSettingsOut>> {
-    let saved = proposed(&state, body).await?;
-    let active = build(&merge(&state.importer_env, &saved))?;
-    let store = &state.store;
-    for (key, value) in [
-        (KIND_KEY, &saved.kind),
-        (URL_KEY, &saved.url),
-        (PATH_MAP_KEY, &saved.path_map),
-        (OPERATION_KEY, &saved.operation),
-    ] {
-        match value {
-            Some(v) => store.set_setting(key, v).await?,
-            None => store.delete_setting(key).await?,
-        }
-    }
-    match &saved.api_key {
-        Some(k) => {
-            use secrecy::ExposeSecret;
-            store.set_setting(API_KEY_KEY, k.expose_secret()).await?
-        }
-        None => store.delete_setting(API_KEY_KEY).await?,
-    }
+    let _saving = state.importer.lock_for_save().await;
+    let (saved, active) = proposed(&state, body).await?;
+    let key = saved.api_key.as_ref().map(|k| {
+        use secrecy::ExposeSecret;
+        k.expose_secret().to_string()
+    });
+    state
+        .store
+        .put_settings(&[
+            (KIND_KEY, saved.kind.as_deref()),
+            (URL_KEY, saved.url.as_deref()),
+            (PATH_MAP_KEY, saved.path_map.as_deref()),
+            (OPERATION_KEY, saved.operation.as_deref()),
+            (API_KEY_KEY, key.as_deref()),
+        ])
+        .await?;
     tracing::info!(importer = active.name(), "importer settings saved");
     state.importer.set(active);
     Ok(Json(out(&state, &saved)))
@@ -240,8 +260,7 @@ async fn test_importer(
     State(state): State<Shared>,
     Json(body): Json<ImporterSettingsIn>,
 ) -> ApiResult<Json<ImporterCheckOut>> {
-    let saved = proposed(&state, body).await?;
-    let active = build(&merge(&state.importer_env, &saved))?;
+    let (_, active) = proposed(&state, body).await?;
     let (status, message) = match &active.importer {
         None => (CheckStatus::Unchecked, "no importer selected".to_string()),
         Some(i) => match i.check().await {
@@ -361,11 +380,11 @@ mod tests {
             state.clone(),
             "PUT",
             "/api/settings/importer",
-            json!({"kind": null, "url": null, "path_map": null, "operation": null}),
+            json!({"kind": "betanin", "url": "http://localhost:9394/", "path_map": "/downloads:/x"}),
         )
         .await;
         assert_eq!(body["api_key"]["source"], "saved");
-        assert_eq!(body["url"]["source"], "env");
+        assert_eq!(body["path_map"]["value"], "/downloads:/x");
         let (_, body) = call(
             state.clone(),
             "PUT",
@@ -375,6 +394,39 @@ mod tests {
         .await;
         assert_eq!(body["api_key"]["source"], "env");
         assert_eq!(state.store.get_setting(API_KEY_KEY).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_stored_key_is_not_sent_to_a_new_url_or_kind() {
+        let state = state_with_env().await;
+        for (body, uri) in [
+            (
+                json!({"url": "http://elsewhere"}),
+                "/api/settings/importer/test",
+            ),
+            (json!({"url": "http://elsewhere"}), "/api/settings/importer"),
+            (json!({"kind": "webhook"}), "/api/settings/importer"),
+        ] {
+            let method = if uri.ends_with("test") { "POST" } else { "PUT" };
+            let (code, out) = call(state.clone(), method, uri, body.clone()).await;
+            assert_eq!(code, 422, "{body}");
+            assert!(
+                out["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("type the API key again"),
+                "{out}"
+            );
+        }
+        // With the key typed again, the same change is fine.
+        let (code, _) = call(
+            state.clone(),
+            "PUT",
+            "/api/settings/importer",
+            json!({"url": "http://elsewhere", "api_key": "new"}),
+        )
+        .await;
+        assert_eq!(code, 200);
     }
 
     #[tokio::test]
@@ -416,7 +468,7 @@ mod tests {
             state.clone(),
             "POST",
             "/api/settings/importer/test",
-            json!({"url": "http://127.0.0.1:9"}),
+            json!({"url": "http://127.0.0.1:9", "api_key": "k"}),
         )
         .await;
         assert_eq!(code, 200);

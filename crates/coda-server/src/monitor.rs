@@ -525,6 +525,9 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
                     continue;
                 }
             };
+            self.store()
+                .set_handoff_importer(h.id, importer.name())
+                .await?;
             match importer.import(&req).await {
                 ImportOutcome::Accepted {
                     detail,
