@@ -77,7 +77,7 @@ Parallel PRs are the norm, so code is laid out so they touch different files
   `.claude/worktrees/`; both directories are ignored.
 
 - Decisions with a lasting "why" become an ADR in `docs/adr/`, numbered in sequence.
-- Kanban cards on the Hermes `coda` board mirror GitHub issues on
-  `aglowinthefield/coda`; each card body links its issue. PRs say `Closes #<n>`.
+- Work is tracked in Bakery (the board for this repo) and GitHub issues on
+  `aglowinthefield/coda`. PRs say `Closes #<n>`.
 - Comments explain *why*, at the density of the surrounding code: the gotcha, the
   measurement, the rejected alternative.
