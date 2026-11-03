@@ -152,6 +152,11 @@ struct Args {
     /// stops pinging and triggers an alert after the healthchecks grace period.
     #[arg(long, env = "CODA_HC_PING_URL")]
     hc_ping_url: Option<String>,
+    /// Seconds without byte progress before a grab counts as stalled.
+    /// Default 1800 (plan §Stage 5).  Lowered only to exercise the stall
+    /// path in acceptance runs (M4, issue #22) without a 30-minute wait.
+    #[arg(long, env = "CODA_STALL_AFTER_SECS")]
+    stall_after_secs: Option<u64>,
     /// Print the OpenAPI spec to stdout as JSON and exit. No database or
     /// network connections are made; all other flags are ignored.
     #[arg(long)]
@@ -311,7 +316,9 @@ async fn main() -> Result<()> {
         let monitor = monitor::Monitor {
             grabber,
             importer: importer.clone(),
-            stall_after: monitor::STALL_AFTER,
+            stall_after: args
+                .stall_after_secs
+                .map_or(monitor::STALL_AFTER, std::time::Duration::from_secs),
         };
         tokio::spawn(monitor.run(shutdown_rx.clone()))
     });

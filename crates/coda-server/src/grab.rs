@@ -619,7 +619,10 @@ impl<C: Catalog> Grabber<C> {
     }
 
     /// Best effort, like every job event: no subscriber is not an error.
+    /// Also logged: in the M4 acceptance run a replayed batch's 409 and its
+    /// reconcile showed only in slskd's log, never in coda's journal.
     pub(crate) fn emit(&self, grab_id: i64, step: &str, reason: Option<&str>) {
+        tracing::info!(grab_id, step, reason, "grab");
         let _ = self.events.send(grab_event(
             grab_id,
             serde_json::json!({
