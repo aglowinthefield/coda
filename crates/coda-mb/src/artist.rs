@@ -153,6 +153,35 @@ impl MbReplica {
     }
 }
 
+impl MbReplica {
+    /// Each artist's newest release group date, packed `YYYYMMDD` with 0 for
+    /// an unknown month or day, from the per-schema `coda_artist_latest_release`
+    /// table that `scripts/mb-derived.sql` builds at import (ADR 0009).
+    /// Artists with no dated release group are absent from the map.
+    ///
+    /// Fails when the table does not exist, i.e. the live schema predates the
+    /// `derive` stage: re-run `scripts/import-mb.sh` to build it.
+    ///
+    /// EXPLAIN ANALYZE against the live replica: 4,939 ids by primary key,
+    /// see `docs/adr/0009-artist-latest-release-table.md` for the timing.
+    pub async fn artist_latest_releases(
+        &self,
+        artists: &[Uuid],
+    ) -> Result<std::collections::HashMap<Uuid, i32>, Error> {
+        if artists.is_empty() {
+            return Ok(Default::default());
+        }
+        let rows: Vec<(Uuid, i32)> = sqlx::query_as(
+            "SELECT artist_mbid, released FROM coda_artist_latest_release \
+             WHERE artist_mbid = ANY($1)",
+        )
+        .bind(artists)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+}
+
 /// [`MbReplica::artist_all_release_groups`]: the kept groups and the count
 /// before the cap. `groups.len() < total` means the list was cut.
 #[derive(Debug, Clone, PartialEq, Eq)]

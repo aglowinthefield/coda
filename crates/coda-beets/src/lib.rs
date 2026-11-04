@@ -26,7 +26,9 @@ use unicode_normalization::char::is_combining_mark;
 
 mod artists;
 
-pub use artists::{LibraryArtist, LibraryArtistPage, LibrarySort, LibrarySortKey, OwnedIds};
+pub use artists::{
+    LibraryArtist, LibraryArtistPage, LibrarySort, LibrarySortKey, OwnedIds, partial_date,
+};
 
 const BUSY_TIMEOUT_MS: u32 = 3_000;
 const BUSY_RETRIES: usize = 2;

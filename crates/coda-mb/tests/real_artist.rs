@@ -157,3 +157,19 @@ async fn release_groups_cap_keeps_the_oldest_and_reports_the_total() {
     // Children (1998).
     assert!(cut.groups.iter().all(|g| g.first_year.unwrap() < 1998));
 }
+
+/// Boards of Canada's newest group in mb_20261024 is Inferno, first released
+/// 2026-05-28 (checked in psql against release_country). Later imports can
+/// only move it forward. An artist the table has never heard of is absent.
+#[tokio::test]
+async fn artist_latest_release_reads_the_derived_table() {
+    let mb = replica!();
+    let unknown = id("00000000-0000-4000-8000-000000000000");
+    let got = mb
+        .artist_latest_releases(&[id(BOARDS_OF_CANADA), unknown])
+        .await
+        .unwrap();
+    assert!(got[&id(BOARDS_OF_CANADA)] >= 20_260_528, "{got:?}");
+    assert!(!got.contains_key(&unknown));
+    assert!(mb.artist_latest_releases(&[]).await.unwrap().is_empty());
+}

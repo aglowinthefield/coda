@@ -42,6 +42,9 @@ enum LibrarySortKey {
     Name,
     AlbumCount,
     LatestRelease,
+    /// The newest release group MusicBrainz lists for the artist, owned or
+    /// not: finds artists with something new out.
+    MbLatestRelease,
     LastAdded,
 }
 
@@ -53,19 +56,33 @@ enum SortOrder {
 }
 
 impl LibraryArtistsQuery {
+    fn descending(&self) -> bool {
+        match self.order {
+            Some(o) => o == SortOrder::Desc,
+            None => !matches!(self.sort, LibrarySortKey::Name),
+        }
+    }
+
+    /// `Some(descending)` when the sort is by MusicBrainz's newest release,
+    /// which beets cannot order by.
+    fn mb_newest(&self) -> Option<bool> {
+        matches!(self.sort, LibrarySortKey::MbLatestRelease).then(|| self.descending())
+    }
+
     fn sort(&self) -> LibrarySort {
         use coda_beets::LibrarySortKey as K;
         let key = match self.sort {
             LibrarySortKey::Name => K::Name,
             LibrarySortKey::AlbumCount => K::AlbumCount,
             LibrarySortKey::LatestRelease => K::LatestRelease,
+            // Handled by the hydrator; beets just supplies the name order.
+            LibrarySortKey::MbLatestRelease => K::Name,
             LibrarySortKey::LastAdded => K::LastAdded,
         };
-        let descending = match self.order {
-            Some(o) => o == SortOrder::Desc,
-            None => key != K::Name,
-        };
-        LibrarySort { key, descending }
+        LibrarySort {
+            key,
+            descending: self.descending(),
+        }
     }
 }
 
@@ -86,6 +103,10 @@ struct LibraryArtistOut {
     /// Newest original release date among the albums held: `YYYY`,
     /// `YYYY-MM` or `YYYY-MM-DD`, as precise as beets has it.
     latest_release: Option<String>,
+    /// The newest release group MusicBrainz lists for the artist, owned or
+    /// not, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. Null when the artist has no
+    /// MBID, no dated release group, or the replica predates the table.
+    mb_latest_release: Option<String>,
     /// When beets last imported one of this artist's albums, RFC 3339 UTC.
     last_added: Option<String>,
     /// The first-listed genre most of this artist's albums carry.
@@ -122,10 +143,14 @@ async fn list_library_artists(
     let offset = q.offset.max(0);
     let page = state
         .hydrator
-        .library_artists(q.q.as_deref(), q.sort(), limit, offset)
+        .library_artists(q.q.as_deref(), q.sort(), q.mb_newest(), limit, offset)
         .await?;
 
-    let ids: Vec<String> = page.artists.iter().filter_map(|a| a.mbid.clone()).collect();
+    let ids: Vec<String> = page
+        .artists
+        .iter()
+        .filter_map(|(a, _)| a.mbid.clone())
+        .collect();
     let watches = state.store.artist_watches_by_mbids(&ids).await?;
 
     Ok(Json(LibraryArtistsOut {
@@ -133,13 +158,14 @@ async fn list_library_artists(
         artists: page
             .artists
             .into_iter()
-            .map(|a| LibraryArtistOut {
+            .map(|(a, mb_latest_release)| LibraryArtistOut {
                 watch_id: a.mbid.as_ref().and_then(|m| watches.get(m)).map(|w| w.id),
                 mbid: a.mbid,
                 name: a.name,
                 sort_name: a.sort_name,
                 album_count: a.album_count,
                 latest_release: a.latest_release,
+                mb_latest_release,
                 last_added: a.last_added,
                 top_genre: a.top_genre,
             })
@@ -229,5 +255,48 @@ mod tests {
         let a = years(&asc);
         assert!(a.windows(2).all(|w| w[0] <= w[1]), "{a:?}");
         assert!(a[0] < d[0], "{a:?} vs {d:?}");
+    }
+
+    /// The MusicBrainz date can be ahead of anything beets holds, and an
+    /// artist without one sorts last whichever way the order runs.
+    #[tokio::test]
+    async fn sorts_by_musicbrainz_newest_release() {
+        let Some(desc) = get_json("/api/library/artists?sort=mb_latest_release&limit=500").await
+        else {
+            return;
+        };
+        let dates = |v: &Value| -> Vec<Option<String>> {
+            v["artists"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| a["mb_latest_release"].as_str().map(str::to_string))
+                .collect()
+        };
+        // `Option` orders None first, so compare with the missing ones last.
+        let sorted = |d: &[Option<String>], desc: bool| {
+            let n = d.iter().take_while(|x| x.is_some()).count();
+            d[n..].iter().all(Option::is_none)
+                && d[..n]
+                    .windows(2)
+                    .all(|w| if desc { w[0] >= w[1] } else { w[0] <= w[1] })
+        };
+        let d = dates(&desc);
+        assert!(sorted(&d, true), "{d:?}");
+        assert!(d[0].as_deref() >= Some("2026"), "{d:?}");
+
+        let asc = get_json("/api/library/artists?sort=mb_latest_release&order=asc&limit=500")
+            .await
+            .unwrap();
+        let a = dates(&asc);
+        assert!(sorted(&a, false), "{a:?}");
+        assert!(a[0] < d[0], "{a:?} vs {d:?}");
+
+        // Paging cuts the same ordering: page two starts where one ended.
+        let page2 = get_json("/api/library/artists?sort=mb_latest_release&limit=2&offset=2")
+            .await
+            .unwrap();
+        assert_eq!(dates(&page2), d[2..4]);
+        assert_eq!(page2["total"], desc["total"]);
     }
 }
