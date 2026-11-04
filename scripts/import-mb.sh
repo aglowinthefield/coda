@@ -101,7 +101,7 @@ psql_soft() {
 cpath() { printf '%s' "/dumps${1#"$DATA_DIR"}"; }
 
 # Stage markers. `--force-stage X` clears X and every later stage.
-STAGES=(fetch extract ddl copy index search finalize)
+STAGES=(fetch extract ddl copy index search finalize derive)
 stage_done() { [[ -f "$STATE_DIR/$1.done" ]]; }
 mark_done()  { touch "$STATE_DIR/$1.done"; }
 clear_from() {
@@ -337,7 +337,17 @@ if stage_done finalize; then log "finalize: already done"; else
   mark_done finalize
 fi
 
-# --------------------------------------------------------------- 8. switch
+# --------------------------------------------------------------- 8. derive
+# Tables coda computes from the loaded data (ADR 0009). After finalize, and
+# with its own marker, so a replica imported before this stage existed gets
+# its derived tables on the next run instead of needing a reimport.
+if stage_done derive; then log "derive: already done"; else
+  log "deriving tables (scripts/mb-derived.sql)"
+  { echo "SET search_path = $SCHEMA, public;"; cat "$(dirname "$0")/mb-derived.sql"; } | psql_
+  mark_done derive
+fi
+
+# --------------------------------------------------------------- 9. switch
 if (( SWITCH )); then
   log "switching search_path to $SCHEMA"
   psql_ -c "ALTER ROLE $PGUSER SET search_path = $SCHEMA, public;"

@@ -679,6 +679,7 @@
                 "name",
                 "album_count",
                 "latest_release",
+                "mb_latest_release",
                 "last_added"
               ]
             }
@@ -3042,6 +3043,13 @@
               "null"
             ],
             "description": "Newest original release date among the albums held: `YYYY`,\n`YYYY-MM` or `YYYY-MM-DD`, as precise as beets has it."
+          },
+          "mb_latest_release": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newest release group MusicBrainz lists for the artist, owned or\nnot, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. Null when the artist has no\nMBID, no dated release group, or the replica predates the table."
           },
           "mbid": {
             "type": [

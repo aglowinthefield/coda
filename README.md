@@ -74,6 +74,8 @@ The replica lives at `/kura/coda/pgdata`; dumps and resumable import state live
 at `/kura/coda/mb`. Mount kura before starting the container or importing.
 Compose requires both directories to exist. `coda.db` remains on NVMe.
 See [the storage decision](docs/adr/0006-musicbrainz-storage-on-kura.md).
+The last stage, `derive`, builds the per-artist newest-release table the Library's
+"Newest on MusicBrainz" sort reads ([ADR 0009](docs/adr/0009-artist-latest-release-table.md)).
 
 Refreshing is a re-import into a new versioned schema followed by one statement:
 

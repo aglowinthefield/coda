@@ -244,7 +244,7 @@ impl BeetsLibrary {
 
 /// `YYYYMMDD` with zeroes for unknown month or day, as the SQL packs it, to
 /// `YYYY`, `YYYY-MM` or `YYYY-MM-DD`.
-fn partial_date(key: i64) -> String {
+pub fn partial_date(key: i64) -> String {
     let (y, m, d) = (key / 10_000, key / 100 % 100, key % 100);
     match (m, d) {
         (0, _) => format!("{y:04}"),

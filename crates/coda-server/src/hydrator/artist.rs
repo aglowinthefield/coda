@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use coda_beets::{LibraryArtistPage, OwnedIds};
+use coda_beets::OwnedIds;
 use coda_mb::{ArtistInfo, ArtistReleaseGroup};
 use uuid::Uuid;
 
@@ -132,16 +132,102 @@ impl MbHydrator {
         (owned, library_available)
     }
 
-    /// One page of the artists beets holds. Entirely a beets read: the names
-    /// shown are beets' own, which is what the user tagged.
+    /// One page of the artists beets holds, each with the date of the artist's
+    /// newest release group in MusicBrainz. The names shown are beets' own,
+    /// which is what the user tagged.
+    ///
+    /// `mb_newest` sorts by that MusicBrainz date instead of a beets column:
+    /// `Some(descending)`. beets cannot order by a Postgres value, so this
+    /// reads every matching artist from beets (one scan, ~75 ms for 5,000),
+    /// looks all their dates up in one primary-key query on the precomputed
+    /// `coda_artist_latest_release` table, and orders and pages here. Artists
+    /// with no date sort last either way, then by name as beets ordered them.
+    ///
+    /// The date column is decoration on the other sorts: if the table cannot
+    /// be read it is left blank with a warning. Sorting by it has nothing to
+    /// fall back to, so there the error is returned.
     pub async fn library_artists(
         &self,
         query: Option<&str>,
         sort: coda_beets::LibrarySort,
+        mb_newest: Option<bool>,
         limit: i64,
         offset: i64,
-    ) -> Result<LibraryArtistPage, coda_beets::Error> {
-        self.beets.library_artists(query, sort, limit, offset).await
+    ) -> anyhow::Result<LibraryPage> {
+        let Some(descending) = mb_newest else {
+            let page = self
+                .beets
+                .library_artists(query, sort, limit, offset)
+                .await?;
+            let dates = self.mb_latest_releases(&page.artists, false).await?;
+            return Ok(LibraryPage::new(page.total, page.artists, &dates));
+        };
+
+        let all = self
+            .beets
+            .library_artists(query, coda_beets::LibrarySort::default(), i64::MAX, 0)
+            .await?;
+        let mut artists = all.artists;
+        let dates = self.mb_latest_releases(&artists, true).await?;
+        // Stable, so ties and undated artists keep beets' name order.
+        artists.sort_by_key(|a| {
+            let d = a.mbid.as_deref().and_then(|m| dates.get(m)).copied();
+            (d.is_none(), d.map(|d| if descending { -d } else { d }))
+        });
+        let page = artists
+            .into_iter()
+            .skip(usize::try_from(offset).unwrap_or(0))
+            .take(usize::try_from(limit).unwrap_or(0))
+            .collect();
+        Ok(LibraryPage::new(all.total, page, &dates))
+    }
+
+    /// Newest MusicBrainz release date per artist MBID. `strict` makes a
+    /// failed lookup an error; otherwise it is logged and the map is empty.
+    async fn mb_latest_releases(
+        &self,
+        artists: &[coda_beets::LibraryArtist],
+        strict: bool,
+    ) -> anyhow::Result<HashMap<String, i32>> {
+        let ids: Vec<Uuid> = artists
+            .iter()
+            .filter_map(|a| a.mbid.as_deref()?.parse().ok())
+            .collect();
+        match self.mb.artist_latest_releases(&ids).await {
+            Ok(m) => Ok(m.into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+            Err(e) if strict => Err(e.into()),
+            Err(e) => {
+                tracing::warn!(error = %e, "artist latest-release table unavailable; column left blank");
+                Ok(HashMap::new())
+            }
+        }
+    }
+}
+
+/// A page of library artists with their MusicBrainz newest-release dates.
+pub struct LibraryPage {
+    pub total: i64,
+    pub artists: Vec<(coda_beets::LibraryArtist, Option<String>)>,
+}
+
+impl LibraryPage {
+    fn new(
+        total: i64,
+        artists: Vec<coda_beets::LibraryArtist>,
+        dates: &HashMap<String, i32>,
+    ) -> Self {
+        let artists = artists
+            .into_iter()
+            .map(|a| {
+                let d = a
+                    .mbid
+                    .as_ref()
+                    .and_then(|m| dates.get(m))
+                    .map(|d| coda_beets::partial_date(i64::from(*d)));
+                (a, d)
+            })
+            .collect();
+        Self { total, artists }
     }
 }
 

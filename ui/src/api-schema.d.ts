@@ -1123,6 +1123,12 @@ export interface components {
              */
             latest_release?: string | null;
             /**
+             * @description The newest release group MusicBrainz lists for the artist, owned or
+             *     not, as `YYYY`, `YYYY-MM` or `YYYY-MM-DD`. Null when the artist has no
+             *     MBID, no dated release group, or the replica predates the table.
+             */
+            mb_latest_release?: string | null;
+            /**
              * @description beets `mb_albumartistid`; null for albums tagged without one, which
              *     are grouped by name.
              */
@@ -1926,7 +1932,7 @@ export interface operations {
             query?: {
                 /** @description Case-insensitive substring of the artist name. */
                 q?: string | null;
-                sort?: "name" | "album_count" | "latest_release" | "last_added";
+                sort?: "name" | "album_count" | "latest_release" | "mb_latest_release" | "last_added";
                 /**
                  * @description Defaults to ascending for `name` and descending for the rest, so a
                  *     first click on a column shows the biggest or newest first.

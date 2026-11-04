@@ -42,7 +42,7 @@ export interface LibrarySearch {
 
 const naturalOrder = (key: LibrarySortKey): SortOrder => (key === 'name' ? 'asc' : 'desc')
 
-type ColumnId = 'albums' | 'latest_release' | 'last_added' | 'genre' | 'monitoring'
+type ColumnId = 'albums' | 'latest_release' | 'mb_latest_release' | 'last_added' | 'genre' | 'monitoring'
 
 interface Column {
   id: ColumnId
@@ -69,6 +69,13 @@ const COLUMNS: Column[] = [
     sort: 'latest_release',
     className: 'w-32 tabular-nums',
     cell: (a) => a.latest_release ?? dash,
+  },
+  {
+    id: 'mb_latest_release',
+    label: 'Newest on MusicBrainz',
+    sort: 'mb_latest_release',
+    className: 'w-40 tabular-nums',
+    cell: (a) => a.mb_latest_release ?? dash,
   },
   {
     id: 'last_added',
