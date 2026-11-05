@@ -200,10 +200,10 @@ async fn set_floor(
 /// How much auto-grab may download.
 #[derive(Serialize, Deserialize, utoipa::ToSchema)]
 struct LimitsBody {
-    /// Downloads in flight at once before auto-grab waits.
-    max_active_grabs: i64,
-    /// Auto-grabs started in any rolling 24 hours.
-    max_auto_grabs_per_day: i64,
+    /// Downloads in flight at once before auto-grab waits; null is no limit.
+    max_active_grabs: Option<i64>,
+    /// Auto-grabs started in any rolling 24 hours; null is no limit.
+    max_auto_grabs_per_day: Option<i64>,
 }
 
 /// Read the auto-grab limits.
@@ -225,7 +225,8 @@ async fn get_limits(State(state): State<Shared>) -> ApiResult<Json<LimitsBody>> 
     }))
 }
 
-/// Set the auto-grab limits.  0 stops auto-grab without touching the floor.
+/// Set the auto-grab limits.  0 stops auto-grab without touching the floor;
+/// null removes that limit.
 #[utoipa::path(
     put,
     path = "/api/acquisition/auto-grab-limits",
@@ -242,7 +243,9 @@ async fn set_limits(
     State(state): State<Shared>,
     Json(body): Json<LimitsBody>,
 ) -> ApiResult<Json<LimitsBody>> {
-    if body.max_active_grabs < 0 || body.max_auto_grabs_per_day < 0 {
+    if body.max_active_grabs.is_some_and(|n| n < 0)
+        || body.max_auto_grabs_per_day.is_some_and(|n| n < 0)
+    {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "limits must be >= 0".into(),
@@ -252,17 +255,21 @@ async fn set_limits(
         .store
         .set_setting(
             coda_core::MAX_ACTIVE_GRABS_KEY,
-            &body.max_active_grabs.to_string(),
+            &limit_value(body.max_active_grabs),
         )
         .await?;
     state
         .store
         .set_setting(
             coda_core::MAX_AUTO_GRABS_PER_DAY_KEY,
-            &body.max_auto_grabs_per_day.to_string(),
+            &limit_value(body.max_auto_grabs_per_day),
         )
         .await?;
     Ok(Json(body))
+}
+
+fn limit_value(limit: Option<i64>) -> String {
+    limit.map_or_else(|| coda_core::NO_LIMIT.to_string(), |n| n.to_string())
 }
 
 /// One grab with its hand-off, for the album and wanted pages.

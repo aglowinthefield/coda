@@ -51,7 +51,10 @@ export interface paths {
         };
         /** Read the auto-grab limits. */
         get: operations["get_limits"];
-        /** Set the auto-grab limits.  0 stops auto-grab without touching the floor. */
+        /**
+         * Set the auto-grab limits.  0 stops auto-grab without touching the floor;
+         *     null removes that limit.
+         */
         put: operations["set_limits"];
         post?: never;
         delete?: never;
@@ -1175,14 +1178,14 @@ export interface components {
         LimitsBody: {
             /**
              * Format: int64
-             * @description Downloads in flight at once before auto-grab waits.
+             * @description Downloads in flight at once before auto-grab waits; null is no limit.
              */
-            max_active_grabs: number;
+            max_active_grabs?: number | null;
             /**
              * Format: int64
-             * @description Auto-grabs started in any rolling 24 hours.
+             * @description Auto-grabs started in any rolling 24 hours; null is no limit.
              */
-            max_auto_grabs_per_day: number;
+            max_auto_grabs_per_day?: number | null;
         };
         /** @description POST body for login. */
         LoginBody: {

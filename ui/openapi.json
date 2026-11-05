@@ -140,7 +140,7 @@
         "tags": [
           "acquisition"
         ],
-        "summary": "Set the auto-grab limits.  0 stops auto-grab without touching the floor.",
+        "summary": "Set the auto-grab limits.  0 stops auto-grab without touching the floor;\nnull removes that limit.",
         "operationId": "set_limits",
         "requestBody": {
           "content": {
@@ -3178,20 +3178,22 @@
       "LimitsBody": {
         "type": "object",
         "description": "How much auto-grab may download.",
-        "required": [
-          "max_active_grabs",
-          "max_auto_grabs_per_day"
-        ],
         "properties": {
           "max_active_grabs": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Downloads in flight at once before auto-grab waits."
+            "description": "Downloads in flight at once before auto-grab waits; null is no limit."
           },
           "max_auto_grabs_per_day": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "format": "int64",
-            "description": "Auto-grabs started in any rolling 24 hours."
+            "description": "Auto-grabs started in any rolling 24 hours; null is no limit."
           }
         }
       },
