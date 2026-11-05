@@ -108,6 +108,75 @@
         ]
       }
     },
+    "/api/acquisition/auto-grab-limits": {
+      "get": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Read the auto-grab limits.",
+        "operationId": "get_limits",
+        "responses": {
+          "200": {
+            "description": "Current limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      },
+      "put": {
+        "tags": [
+          "acquisition"
+        ],
+        "summary": "Set the auto-grab limits.  0 stops auto-grab without touching the floor.",
+        "operationId": "set_limits",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LimitsBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "New limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitsBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Negative"
+          },
+          "401": {
+            "description": "Not signed in"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
     "/api/acquisition/pause": {
       "post": {
         "tags": [
@@ -3103,6 +3172,26 @@
             "type": "integer",
             "format": "int64",
             "description": "Artists matching `q`, across all pages."
+          }
+        }
+      },
+      "LimitsBody": {
+        "type": "object",
+        "description": "How much auto-grab may download.",
+        "required": [
+          "max_active_grabs",
+          "max_auto_grabs_per_day"
+        ],
+        "properties": {
+          "max_active_grabs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Downloads in flight at once before auto-grab waits."
+          },
+          "max_auto_grabs_per_day": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Auto-grabs started in any rolling 24 hours."
           }
         }
       },

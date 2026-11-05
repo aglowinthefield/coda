@@ -18,6 +18,7 @@ pub(crate) fn router() -> OpenApiRouter<Shared> {
         .routes(routes!(retry_handoff))
         .routes(routes!(dismiss_grab))
         .routes(routes!(get_floor, set_floor))
+        .routes(routes!(get_limits, set_limits))
 }
 
 /// What a grab request did.
@@ -191,6 +192,74 @@ async fn set_floor(
         .set_setting(
             coda_core::AUTO_GRAB_FLOOR_KEY,
             &body.auto_grab_floor.to_string(),
+        )
+        .await?;
+    Ok(Json(body))
+}
+
+/// How much auto-grab may download.
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
+struct LimitsBody {
+    /// Downloads in flight at once before auto-grab waits.
+    max_active_grabs: i64,
+    /// Auto-grabs started in any rolling 24 hours.
+    max_auto_grabs_per_day: i64,
+}
+
+/// Read the auto-grab limits.
+#[utoipa::path(
+    get,
+    path = "/api/acquisition/auto-grab-limits",
+    responses(
+        (status = 200, description = "Current limits", body = LimitsBody),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn get_limits(State(state): State<Shared>) -> ApiResult<Json<LimitsBody>> {
+    let (max_active_grabs, max_auto_grabs_per_day) = state.store.auto_grab_limits().await?;
+    Ok(Json(LimitsBody {
+        max_active_grabs,
+        max_auto_grabs_per_day,
+    }))
+}
+
+/// Set the auto-grab limits.  0 stops auto-grab without touching the floor.
+#[utoipa::path(
+    put,
+    path = "/api/acquisition/auto-grab-limits",
+    request_body = LimitsBody,
+    responses(
+        (status = 200, description = "New limits", body = LimitsBody),
+        (status = 400, description = "Negative"),
+        (status = 401, description = "Not signed in")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "acquisition"
+)]
+async fn set_limits(
+    State(state): State<Shared>,
+    Json(body): Json<LimitsBody>,
+) -> ApiResult<Json<LimitsBody>> {
+    if body.max_active_grabs < 0 || body.max_auto_grabs_per_day < 0 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "limits must be >= 0".into(),
+        ));
+    }
+    state
+        .store
+        .set_setting(
+            coda_core::MAX_ACTIVE_GRABS_KEY,
+            &body.max_active_grabs.to_string(),
+        )
+        .await?;
+    state
+        .store
+        .set_setting(
+            coda_core::MAX_AUTO_GRABS_PER_DAY_KEY,
+            &body.max_auto_grabs_per_day.to_string(),
         )
         .await?;
     Ok(Json(body))

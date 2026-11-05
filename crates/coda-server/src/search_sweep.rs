@@ -11,6 +11,8 @@
 use anyhow::Result;
 use coda_core::job::JobQueue;
 
+use crate::grab::Grabber;
+use crate::hydrator::MbHydrator;
 use crate::search::{self, Priority, SearchJob};
 
 pub(crate) const JOB_KIND: &str = "search_sweep";
@@ -29,7 +31,18 @@ pub(crate) async fn seed(jobs: &JobQueue) -> Result<()> {
 
 /// `slskd_configured` is false when there is no searcher: the job still
 /// reschedules, so adding the key later needs no restart of the schedule.
-pub(crate) async fn handle(queue: &JobQueue, slskd_configured: bool) -> Result<()> {
+pub(crate) async fn handle(
+    queue: &JobQueue,
+    slskd_configured: bool,
+    grabber: Option<&Grabber<MbHydrator>>,
+) -> Result<()> {
+    if let Some(g) = grabber {
+        match grab_deferred(queue, g).await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!(grabbed = n, "search sweep started deferred auto-grabs"),
+            Err(e) => tracing::warn!(error = %e, "deferred auto-grabs failed"),
+        }
+    }
     let result = tick(queue, slskd_configured).await;
     let next: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now',?1)")
         .bind(format!("+{INTERVAL_MINUTES} minutes"))
@@ -42,6 +55,26 @@ pub(crate) async fn handle(queue: &JobQueue, slskd_configured: bool) -> Result<(
         Err(e) => tracing::warn!(error = %e, "search sweep tick failed"),
     }
     Ok(())
+}
+
+/// Auto-grabs the limits deferred: an item whose search found an `auto_grab`
+/// candidate while the simultaneous or daily cap was full stays in
+/// `candidates`, and nothing else would pick it up again.  Also catches any
+/// item searched before the floor was lowered, once its stored verdict
+/// qualifies.
+async fn grab_deferred(queue: &JobQueue, grabber: &Grabber<MbHydrator>) -> Result<usize> {
+    let room = grabber.auto_capacity().await?;
+    if room <= 0 {
+        return Ok(0);
+    }
+    let floor = queue.store().auto_grab_floor().await?;
+    let mut started = 0;
+    for id in queue.store().wanted_awaiting_auto_grab(floor, room).await? {
+        if grabber.auto_grab(id).await?.is_some() {
+            started += 1;
+        }
+    }
+    Ok(started)
 }
 
 async fn tick(queue: &JobQueue, slskd_configured: bool) -> Result<usize> {
