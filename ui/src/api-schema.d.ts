@@ -42,6 +42,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/acquisition/auto-grab-limits": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the auto-grab limits. */
+        get: operations["get_limits"];
+        /** Set the auto-grab limits.  0 stops auto-grab without touching the floor. */
+        put: operations["set_limits"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/acquisition/pause": {
         parameters: {
             query?: never;
@@ -1153,6 +1171,19 @@ export interface components {
              */
             total: number;
         };
+        /** @description How much auto-grab may download. */
+        LimitsBody: {
+            /**
+             * Format: int64
+             * @description Downloads in flight at once before auto-grab waits.
+             */
+            max_active_grabs: number;
+            /**
+             * Format: int64
+             * @description Auto-grabs started in any rolling 24 hours.
+             */
+            max_auto_grabs_per_day: number;
+        };
         /** @description POST body for login. */
         LoginBody: {
             password: string;
@@ -1466,6 +1497,71 @@ export interface operations {
                 };
             };
             /** @description Not a finite non-negative number */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current limits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsBody"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    set_limits: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LimitsBody"];
+            };
+        };
+        responses: {
+            /** @description New limits */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LimitsBody"];
+                };
+            };
+            /** @description Negative */
             400: {
                 headers: {
                     [name: string]: unknown;

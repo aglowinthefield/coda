@@ -54,6 +54,7 @@ export type ImporterSettingsIn = components['schemas']['ImporterSettingsIn']
 export type ImporterCheck = components['schemas']['ImporterCheckOut']
 export type AcquisitionState = components['schemas']['AcquisitionOut']
 export type AutoGrabFloor = components['schemas']['FloorBody']
+export type AutoGrabLimits = components['schemas']['LimitsBody']
 export type WatchFilters = NonNullable<components['schemas']['AddWatchBody']['filters']>
 
 // The spec only says `string` for the state field; the valid values are
@@ -117,6 +118,13 @@ export const api = {
   setAcquisitionPaused: (paused: boolean) =>
     req<AcquisitionState>('/api/acquisition/pause', { method: paused ? 'POST' : 'DELETE' }),
   autoGrabFloor: () => req<AutoGrabFloor>('/api/acquisition/auto-grab-floor'),
+  autoGrabLimits: () => req<AutoGrabLimits>('/api/acquisition/auto-grab-limits'),
+  setAutoGrabLimits: (limits: AutoGrabLimits) =>
+    req<AutoGrabLimits>('/api/acquisition/auto-grab-limits', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(limits),
+    }),
   setAutoGrabFloor: (auto_grab_floor: number) =>
     req<AutoGrabFloor>('/api/acquisition/auto-grab-floor', {
       method: 'PUT',

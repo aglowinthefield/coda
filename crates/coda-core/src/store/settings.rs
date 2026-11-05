@@ -146,7 +146,33 @@ pub const AUTO_GRAB_FLOOR_KEY: &str = "acquisition.auto_grab_floor";
 /// lowering this row.
 pub const AUTO_GRAB_FLOOR_DEFAULT: f64 = 2.0;
 
+/// Most downloads in flight at once before auto-grab waits (manual grabs
+/// ignore it).
+pub const MAX_ACTIVE_GRABS_KEY: &str = "acquisition.max_active_grabs";
+pub const MAX_ACTIVE_GRABS_DEFAULT: i64 = 2;
+/// Most auto-grabs started in any rolling 24 hours.
+pub const MAX_AUTO_GRABS_PER_DAY_KEY: &str = "acquisition.max_auto_grabs_per_day";
+pub const MAX_AUTO_GRABS_PER_DAY_DEFAULT: i64 = 6;
+
 impl Store {
+    /// `(max in flight, max auto-grabs per 24h)`.  Unparsable or negative
+    /// values fall back to the defaults, which are the cautious ones.
+    pub async fn auto_grab_limits(&self) -> Result<(i64, i64), Error> {
+        let read = |key: &'static str, default: i64| async move {
+            Ok::<_, Error>(
+                self.get_setting(key)
+                    .await?
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .filter(|v| *v >= 0)
+                    .unwrap_or(default),
+            )
+        };
+        Ok((
+            read(MAX_ACTIVE_GRABS_KEY, MAX_ACTIVE_GRABS_DEFAULT).await?,
+            read(MAX_AUTO_GRABS_PER_DAY_KEY, MAX_AUTO_GRABS_PER_DAY_DEFAULT).await?,
+        ))
+    }
+
     /// The auto-grab floor, read on every decision.  An unparsable value is
     /// treated as the default, which can only make coda more cautious.
     pub async fn auto_grab_floor(&self) -> Result<f64, Error> {
@@ -163,6 +189,17 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::test_store;
+
+    #[tokio::test]
+    async fn auto_grab_limits_default_and_ignore_garbage() {
+        let s = test_store().await;
+        assert_eq!(s.auto_grab_limits().await.unwrap(), (2, 6));
+        s.set_setting(MAX_ACTIVE_GRABS_KEY, "5").await.unwrap();
+        s.set_setting(MAX_AUTO_GRABS_PER_DAY_KEY, "-1")
+            .await
+            .unwrap();
+        assert_eq!(s.auto_grab_limits().await.unwrap(), (5, 6));
+    }
 
     #[tokio::test]
     async fn auto_grab_floor_defaults_to_unreachable() {

@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { ChevronRightIcon, DownloadIcon, LoaderCircleIcon } from 'lucide-react'
-import type { Candidate } from '@/api'
+import { api, type Candidate } from '@/api'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
@@ -201,7 +202,13 @@ export function CandidateCard({
   grabbable?: boolean
 }) {
   const [open, setOpen] = useState(false)
-  const verdict = verdictOf(candidate.verdict)
+  const floor = useQuery({ queryKey: ['auto-grab-floor'], queryFn: api.autoGrabFloor })
+  // Scores stop at 1, so a floor above that means nothing is auto-grabbed, not that this match is poor.
+  const autoGrabOff = (floor.data?.auto_grab_floor ?? 0) > 1
+  const verdict =
+    candidate.verdict === 'below_floor' && autoGrabOff
+      ? { ...verdictOf('below_floor'), label: 'Auto-grab off' }
+      : verdictOf(candidate.verdict)
   const rejected = candidate.verdict === 'rejected'
   const size = candidate.files.reduce((s, f) => s + f.size, 0)
   const exts = [...new Set(candidate.files.map((f) => f.filename.split('.').pop()?.toUpperCase()).filter(Boolean))]

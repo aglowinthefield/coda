@@ -38,7 +38,10 @@ impl JobHandler for CodaJobHandler {
         Box::pin(async move {
             match job.kind.as_str() {
                 "prune_attempts" => prune_attempts(&queue).await,
-                search_sweep::JOB_KIND => search_sweep::handle(&queue, searcher.is_some()).await,
+                search_sweep::JOB_KIND => {
+                    let grabber = searcher.as_ref().and_then(|s| s.grabber.as_ref());
+                    search_sweep::handle(&queue, searcher.is_some(), grabber).await
+                }
                 owned_sweep::JOB_KIND => owned_sweep::handle(&queue, &mb, &beets).await,
                 "purge_sessions" => auth::purge_sessions(&queue).await,
                 "backup" => {
