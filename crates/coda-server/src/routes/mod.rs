@@ -116,6 +116,9 @@ pub(crate) fn build_app(state: Shared, auth_enabled: bool) -> Router {
     Router::from(public())
         .merge(protected)
         .fallback(serve_ui)
+        // JSON and the SPA bundle shrink several-fold; on a slow link that is
+        // most of the wait. The default predicate leaves SSE streams alone.
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -167,6 +170,19 @@ mod tests {
         }
         ops.sort();
         ops
+    }
+
+    /// The compression layer covers API JSON.
+    #[tokio::test]
+    async fn json_is_gzipped_on_request() {
+        let app = build_app(test_state().await, false);
+        let req = Request::builder()
+            .uri("/api/openapi.json")
+            .header("accept-encoding", "gzip")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.headers()["content-encoding"], "gzip");
     }
 
     /// Every API route except /api/health and /api/login must return 401 when

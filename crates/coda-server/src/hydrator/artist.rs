@@ -36,9 +36,27 @@ pub struct ArtistHits {
     pub library_available: bool,
 }
 
+/// Stable partition: hits with a library count above 0 first, each group in
+/// its incoming (MB rank) order, then cut to `limit`.
+fn owned_first<T>(hits: &mut Vec<(T, i64)>, limit: i64) {
+    hits.sort_by_key(|(_, n)| *n == 0);
+    hits.truncate(usize::try_from(limit).unwrap_or(0));
+}
+
+/// How many MusicBrainz hits artist search ranks before putting owned
+/// artists first and cutting to the caller's limit. Owned artists further
+/// down MB's ranking than this stay out. Measured against the live server:
+/// "the", "nirvana" and "a" take the same 26-28 ms at limit 8, 40 and 100,
+/// because each fuzzy branch of the MB query is already capped at 200.
+const SEARCH_POOL: i64 = 50;
+
 impl MbHydrator {
     /// Artist search results, each with how many albums beets holds by that
     /// artist (`mb_albumartistid`). One MB query, one beets query.
+    ///
+    /// Artists in the library come first, in MB's order, then the rest:
+    /// someone typing "the" more likely means The Cure on their shelf than an
+    /// artist literally named "The".
     ///
     /// beets degrades on its own, as in `hydrate_page`: an unreachable library
     /// reports 0 albums, flagged by `library_available`, rather than failing
@@ -48,7 +66,10 @@ impl MbHydrator {
         query: &str,
         limit: i64,
     ) -> Result<ArtistHits, coda_mb::Error> {
-        let hits = self.mb.search_artists(query, limit).await?;
+        let hits = self
+            .mb
+            .search_artists(query, limit.max(SEARCH_POOL))
+            .await?;
         let ids: Vec<String> = hits.iter().map(|a| a.mbid.to_string()).collect();
         let (counts, library_available) = match self.beets.album_counts_by_artist(&ids).await {
             Ok(c) => (c, true),
@@ -57,14 +78,16 @@ impl MbHydrator {
                 (HashMap::new(), false)
             }
         };
+        let mut hits: Vec<(ArtistInfo, i64)> = hits
+            .into_iter()
+            .map(|a| {
+                let n = counts.get(&a.mbid.to_string()).copied().unwrap_or(0);
+                (a, n)
+            })
+            .collect();
+        owned_first(&mut hits, limit);
         Ok(ArtistHits {
-            hits: hits
-                .into_iter()
-                .map(|a| {
-                    let n = counts.get(&a.mbid.to_string()).copied().unwrap_or(0);
-                    (a, n)
-                })
-                .collect(),
+            hits,
             library_available,
         })
     }
@@ -268,4 +291,16 @@ pub(crate) async fn live_state() -> Option<crate::Shared> {
     let mut inner = std::sync::Arc::into_inner(crate::test_state().await).unwrap();
     inner.hydrator = MbHydrator::new(mb, beets);
     Some(std::sync::Arc::new(inner))
+}
+
+#[cfg(test)]
+mod owned_first_tests {
+    use super::owned_first;
+
+    #[test]
+    fn owned_lead_each_group_keeps_mb_order_and_limit_cuts_after() {
+        let mut hits = vec![("a", 0), ("b", 3), ("c", 0), ("d", 1), ("e", 0)];
+        owned_first(&mut hits, 4);
+        assert_eq!(hits, vec![("b", 3), ("d", 1), ("a", 0), ("c", 0)]);
+    }
 }
