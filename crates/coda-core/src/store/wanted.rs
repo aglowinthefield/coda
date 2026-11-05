@@ -262,6 +262,42 @@ impl Store {
             .collect())
     }
 
+    /// Items the background search sweep should queue now, best first.
+    ///
+    /// Eligible: `wanted` or `unavailable`, with no search job already
+    /// pending or running for them, and not searched since their backoff
+    /// began. Backoff is a day after the first search, doubling to a week
+    /// (`search_attempts` counts every search, so a run of empty results
+    /// slows down). `candidates` is left for a person to pick from, and
+    /// paused items are unmonitored. Order: never searched first, then
+    /// watch-sourced ahead of seed rows, then priority, then longest since
+    /// last searched.
+    pub async fn wanted_due_for_search(&self, limit: i64) -> Result<Vec<i64>, Error> {
+        let rows = sqlx::query_scalar(
+            "SELECT w.id FROM wanted w
+             WHERE w.state IN ('wanted', 'unavailable')
+               AND NOT EXISTS (
+                   SELECT 1 FROM job j
+                   WHERE j.kind = 'search' AND j.status IN ('pending', 'running')
+                     AND json_extract(j.payload, '$.wanted_id') = w.id)
+               AND (w.last_searched_at IS NULL
+                    OR strftime('%Y-%m-%dT%H:%M:%fZ', w.last_searched_at,
+                         '+' || (24 * min(1 << (max(w.search_attempts, 1) - 1), 7)) || ' hours')
+                       <= ?1)
+             ORDER BY w.last_searched_at IS NOT NULL,
+                      w.source = 'seed',
+                      w.priority DESC,
+                      w.last_searched_at,
+                      w.id
+             LIMIT ?2",
+        )
+        .bind(self.now_iso())
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows)
+    }
+
     pub async fn get_wanted(&self, id: i64) -> Result<Option<WantedItem>, Error> {
         let row = sqlx::query(
             "SELECT id, rg_mbid, source, state, priority, added_at FROM wanted WHERE id = ?1",
@@ -532,6 +568,55 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::test_store;
+
+    #[tokio::test]
+    async fn sweep_picks_unsearched_watch_items_before_seed_and_skips_the_rest() {
+        let s = test_store().await;
+        let add = |rg: &'static str, src| {
+            let s = s.clone();
+            async move {
+                s.add_wanted(rg, src, None).await.unwrap();
+                s.wanted_by_rg_mbid(rg).await.unwrap().unwrap().id
+            }
+        };
+        let seed = add("seed", WantedSource::Seed).await;
+        let watch = add("watch", WantedSource::Watch).await;
+        let recent = add("recent", WantedSource::Watch).await;
+        let paused = add("paused", WantedSource::Watch).await;
+        let queued = add("queued", WantedSource::Watch).await;
+        let cand = add("cand", WantedSource::Watch).await;
+        s.mark_searched(recent).await.unwrap();
+        s.set_wanted_state(paused, WantedState::Paused, "t", "t")
+            .await
+            .unwrap();
+        s.set_wanted_state(cand, WantedState::Searching, "t", "t")
+            .await
+            .unwrap();
+        s.set_wanted_state(cand, WantedState::Candidates, "t", "t")
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO job (kind, payload, run_after, created_at) VALUES ('search', ?1, '1970-01-01', '1970-01-01')")
+            .bind(format!("{{\"wanted_id\":{queued},\"priority\":\"background\"}}"))
+            .execute(&s.pool)
+            .await
+            .unwrap();
+
+        assert_eq!(s.wanted_due_for_search(10).await.unwrap(), [watch, seed]);
+        assert_eq!(s.wanted_due_for_search(1).await.unwrap(), [watch]);
+
+        // Searched long ago: due again, behind the never-searched.
+        sqlx::query(
+            "UPDATE wanted SET last_searched_at = '2020-01-01T00:00:00.000Z' WHERE id = ?1",
+        )
+        .bind(recent)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            s.wanted_due_for_search(10).await.unwrap(),
+            [watch, seed, recent]
+        );
+    }
 
     /// Re-running discovery must not disturb items already in flight -- this is
     /// the property that stops the re-request loop.

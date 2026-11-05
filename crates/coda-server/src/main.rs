@@ -27,6 +27,7 @@ mod monitor;
 mod owned_sweep;
 mod routes;
 mod search;
+mod search_sweep;
 
 use std::collections::HashMap;
 use std::net::SocketAddr;

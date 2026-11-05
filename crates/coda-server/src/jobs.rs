@@ -14,6 +14,7 @@ use crate::hydrator::MbHydrator;
 use crate::owned_sweep;
 use crate::routes::auth;
 use crate::search::{self, Searcher};
+use crate::search_sweep;
 
 ///
 /// Clone is cheap: every inner type is reference-counted.
@@ -37,6 +38,7 @@ impl JobHandler for CodaJobHandler {
         Box::pin(async move {
             match job.kind.as_str() {
                 "prune_attempts" => prune_attempts(&queue).await,
+                search_sweep::JOB_KIND => search_sweep::handle(&queue, searcher.is_some()).await,
                 owned_sweep::JOB_KIND => owned_sweep::handle(&queue, &mb, &beets).await,
                 "purge_sessions" => auth::purge_sessions(&queue).await,
                 "backup" => {
@@ -116,5 +118,6 @@ pub(crate) async fn seed(
         jobs.enqueue("prune_attempts", "{}").await?;
     }
     owned_sweep::seed(jobs).await?;
+    search_sweep::seed(jobs).await?;
     Ok(())
 }
