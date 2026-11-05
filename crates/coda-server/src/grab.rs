@@ -160,10 +160,13 @@ impl<C: Catalog> Grabber<C> {
     /// rest of today's budget, whichever is smaller.  Manual grabs ignore it.
     pub(crate) async fn auto_capacity(&self) -> anyhow::Result<i64> {
         let (max_active, per_day) = self.store.auto_grab_limits().await?;
+        // No limit on a side leaves the other to decide.
         let day_ago = coda_core::clock::to_iso(self.store.clock().now() - FRESH_CANDIDATES);
         let active = self.store.active_grab_count().await?;
         let today = self.store.auto_grabs_since(&day_ago).await?;
-        Ok((max_active - active).min(per_day - today))
+        Ok(max_active
+            .map_or(i64::MAX, |m| m - active)
+            .min(per_day.map_or(i64::MAX, |m| m - today)))
     }
 
     /// After a search: grab the best stored candidate if it clears the floor.
@@ -1179,6 +1182,17 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(fx.g.auto_capacity().await.unwrap(), 0, "still downloading");
+
+        // No daily limit: only the simultaneous cap applies.
+        store
+            .set_setting(coda_core::MAX_AUTO_GRABS_PER_DAY_KEY, coda_core::NO_LIMIT)
+            .await
+            .unwrap();
+        store
+            .set_setting(coda_core::MAX_ACTIVE_GRABS_KEY, "3")
+            .await
+            .unwrap();
+        assert_eq!(fx.g.auto_capacity().await.unwrap(), 2);
     }
 
     #[tokio::test]

@@ -304,12 +304,14 @@ function AcquisitionCard() {
   const text = floorText ?? (current != null ? String(current) : '')
   const parsed = Number(text)
   const valid = text.trim() !== '' && Number.isFinite(parsed) && parsed >= 0
-  const wholeNumber = (t: string) => t.trim() !== '' && Number.isInteger(Number(t)) && Number(t) >= 0
+  // Blank is no limit.
+  const wholeNumber = (t: string) => t.trim() === '' || (Number.isInteger(Number(t)) && Number(t) >= 0)
+  const toLimit = (t: string) => (t.trim() === '' ? null : Number(t))
   const activeNow = activeText ?? String(limits.data?.max_active_grabs ?? '')
   const dayNow = dayText ?? String(limits.data?.max_auto_grabs_per_day ?? '')
   const limitsValid = wholeNumber(activeNow) && wholeNumber(dayNow)
   const limitsChanged =
-    Number(activeNow) !== limits.data?.max_active_grabs || Number(dayNow) !== limits.data?.max_auto_grabs_per_day
+    toLimit(activeNow) !== limits.data?.max_active_grabs || toLimit(dayNow) !== limits.data?.max_auto_grabs_per_day
 
   return (
     <Section title="Acquisition">
@@ -359,6 +361,7 @@ function AcquisitionCard() {
               id="max-active-grabs"
               className="w-20"
               inputMode="numeric"
+              placeholder="none"
               value={activeNow}
               onChange={(e) => setActiveText(e.target.value)}
             />
@@ -367,15 +370,16 @@ function AcquisitionCard() {
               aria-label="Auto-grabs per day"
               className="w-20"
               inputMode="numeric"
+              placeholder="none"
               value={dayNow}
               onChange={(e) => setDayText(e.target.value)}
             />
             <span className="text-muted-foreground">started per 24 hours</span>
             <Button
               variant="outline"
-              disabled={!limitsValid || !limitsChanged || saveLimits.isPending}
+              disabled={!limits.data || !limitsValid || !limitsChanged || saveLimits.isPending}
               onClick={() =>
-                saveLimits.mutate({ max_active_grabs: Number(activeNow), max_auto_grabs_per_day: Number(dayNow) })
+                saveLimits.mutate({ max_active_grabs: toLimit(activeNow), max_auto_grabs_per_day: toLimit(dayNow) })
               }
             >
               Save
@@ -383,7 +387,7 @@ function AcquisitionCard() {
           </div>
           <p className="text-xs text-muted-foreground">
             Auto-grab waits when either limit is full and resumes as downloads finish. Grabs you start by hand ignore
-            these. 0 stops auto-grab.
+            these. Leave a field blank for no limit; 0 stops auto-grab.
           </p>
         </div>
       </div>
