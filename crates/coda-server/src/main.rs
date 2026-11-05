@@ -24,6 +24,7 @@ mod importer;
 mod importer_settings;
 mod jobs;
 mod monitor;
+mod owned_sweep;
 mod routes;
 mod search;
 

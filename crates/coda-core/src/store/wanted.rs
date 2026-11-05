@@ -241,6 +241,27 @@ impl Store {
             .collect())
     }
 
+    /// `(id, rg_mbid, state)` of every item the ownership sweep may close:
+    /// those still waiting (`wanted`) or given up on (`unavailable`). Items
+    /// in flight, paused or already owned are left to their own flow.
+    pub async fn wanted_open_for_ownership(
+        &self,
+    ) -> Result<Vec<(i64, String, WantedState)>, Error> {
+        let rows = sqlx::query(
+            "SELECT id, rg_mbid, state FROM wanted
+             WHERE state IN ('wanted', 'unavailable') ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let state = WantedState::parse(&r.get::<String, _>("state"))?;
+                Some((r.get("id"), r.get("rg_mbid"), state))
+            })
+            .collect())
+    }
+
     pub async fn get_wanted(&self, id: i64) -> Result<Option<WantedItem>, Error> {
         let row = sqlx::query(
             "SELECT id, rg_mbid, source, state, priority, added_at FROM wanted WHERE id = ?1",
