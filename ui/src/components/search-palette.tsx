@@ -15,12 +15,39 @@ import {
 } from '@/components/ui/command'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { NAV } from '@/lib/nav'
+import { matchLibraryArtists } from '@/lib/library-match'
+import { plural } from '@/lib/format'
+
+const LIBRARY_PAGE = 500
 
 /**
- * Global search: page jumps, plus MusicBrainz artists as you type. Enter on
- * an artist opens their page. MB already ranks the hits (aliases and CJK
- * names included), so cmdk's own filter is off and page jumps are matched
- * by hand.
+ * Every artist in the library, fetched once when the palette first opens and
+ * matched in the browser, so artists you own appear instantly however slow
+ * the link to the server is.
+ */
+function useLibraryArtists(enabled: boolean) {
+  return useQuery({
+    queryKey: ['library-artists-all'],
+    queryFn: async () => {
+      const first = await api.libraryArtists('', 'name', 'asc', LIBRARY_PAGE, 0)
+      const pages = Math.ceil(first.total / LIBRARY_PAGE)
+      const rest = await Promise.all(
+        Array.from({ length: Math.max(0, pages - 1) }, (_, i) =>
+          api.libraryArtists('', 'name', 'asc', LIBRARY_PAGE, (i + 1) * LIBRARY_PAGE),
+        ),
+      )
+      return [first, ...rest].flatMap((p) => p.artists)
+    },
+    enabled,
+    staleTime: 5 * 60_000,
+  })
+}
+
+/**
+ * Global search: page jumps, artists in your library (matched locally, shown
+ * at once), and MusicBrainz artists as you type. Enter on an artist opens
+ * their page. MB already ranks the hits (aliases and CJK names included), so
+ * cmdk's own filter is off and page jumps are matched by hand.
  */
 export function SearchPalette() {
   const [open, setOpen] = useState(false)
@@ -33,6 +60,10 @@ export function SearchPalette() {
     enabled: open && term.length >= 2,
     staleTime: 60_000,
   })
+  const library = useLibraryArtists(open)
+  const owned = matchLibraryArtists(library.data ?? [], q, 5)
+  const ownedIds = new Set(owned.map((a) => a.mbid))
+  const mbHits = artists.data?.filter((h) => !ownedIds.has(h.mbid)) ?? []
   const pages = NAV.filter((n) => n.label.toLowerCase().includes(q.trim().toLowerCase()))
   const searching = term.length >= 2 && (artists.isFetching || term !== q.trim())
 
@@ -72,19 +103,37 @@ export function SearchPalette() {
         <Command shouldFilter={false}>
           <CommandInput placeholder="Search artists…" value={q} onValueChange={setQ} />
           <CommandList>
-            {!searching && (
+            {!searching && owned.length === 0 && (
               <CommandEmpty>{term.length >= 2 ? `No artist matches “${term}”.` : 'Type an artist name.'}</CommandEmpty>
             )}
-            {searching && !artists.data?.length && (
+            {owned.length > 0 && (
+              <CommandGroup heading="In your library">
+                {owned.map((a) => (
+                  <CommandItem
+                    key={a.mbid}
+                    value={`library-${a.mbid}`}
+                    onSelect={() => {
+                      setOpen(false)
+                      setQ('')
+                      void navigate({ to: '/artist/$mbid', params: { mbid: a.mbid } })
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate font-medium">{a.name}</span>
+                    <span className="shrink-0 text-xs text-state-owned">{plural(a.album_count, 'album')} owned</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+            {searching && mbHits.length === 0 && (
               <div className="flex items-center justify-center gap-2 py-6 text-sm text-muted-foreground">
                 <LoaderCircleIcon className="size-4 animate-spin" />
-                Searching MusicBrainz
+                Searching the MusicBrainz copy
               </div>
             )}
             {artists.isError && <p className="px-3 py-2 text-sm text-destructive">{artists.error.message}</p>}
-            {term.length >= 2 && artists.data && artists.data.length > 0 && (
-              <CommandGroup heading="Artists">
-                {artists.data.map((hit) => (
+            {term.length >= 2 && mbHits.length > 0 && (
+              <CommandGroup heading={owned.length > 0 ? 'More artists' : 'Artists'}>
+                {mbHits.map((hit) => (
                   <CommandItem
                     key={hit.mbid}
                     value={hit.mbid}
