@@ -74,6 +74,29 @@ The job queue persists in `coda.db`. Pending and in-progress jobs resume exactly
 off when the service restarts. Nothing re-derives intent from scratch; the `grab` rows record what
 was already enqueued, so no album can be re-requested after restart.
 
+## Importer hand-off
+
+On this host coda hands finished albums to `betanin-slsk`, the betanin soulport uses. It
+imports into the main beets library with `move: yes`. The settings live in `coda.db` (saved
+from Settings → Importer, ADR 0008), not in `.env`:
+
+- kind `betanin`, URL `http://127.0.0.1:9394` (the container's published port)
+- API key: betanin-slsk's key, the same value as `BETANIN_API_KEY` in the soulport container
+- path map `/downloads:/slsk-downloads`. slskd reports `/downloads/coda/<id>-<batch>`, and
+  betanin mounts the same directory at `/slsk-downloads`.
+
+soulport skips transfers that carry a batch id, so coda's grabs are imported only by coda.
+
+betanin's POST only queues a job and returns `null`. A handoff row that says `accepted` with
+`HTTP 200: null` means betanin took the folder, not that beets imported it. To check that it
+landed, read the job's console in betanin (`GET /api/torrents/<id>/console/stdout`), the tail
+of `~/docker/mochis/betanin-slsk/beets/beets.log`, or the album's `owned` flag in coda. beets
+skips quietly in two cases. With `duplicate_action: skip` keyed on albumartist and album, a
+second MusicBrainz release group with the same name as an owned album is logged as
+`duplicate-skip`. A match weaker than `strong_rec_thresh` falls to `quiet_fallback: skip`. In
+both cases the folder stays under `/media/slsk/downloads/coda/` and betanin shows the job as
+COMPLETED.
+
 ## Healthchecks integration
 
 The job loop sends a fire-and-forget HTTP GET to `CODA_HC_PING_URL` on every iteration. Set it in
