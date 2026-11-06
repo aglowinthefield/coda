@@ -3,24 +3,30 @@ import type { LabelReleaseGroup } from '@/api'
 import { AlbumMonitorToggle } from '@/components/album-monitor-toggle'
 import { AlbumStatus } from '@/components/album-status'
 import { TableFrame } from '@/components/data-table-frame'
+import { SortHead } from '@/components/sort-head'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import type { SortState } from '@/lib/use-sort'
 import { cn } from '@/lib/utils'
+import type { LabelSortKey } from './sort'
 
 const LINK = 'hover:text-primary hover:underline underline-offset-4'
 
-/** One page of a label's catalogue, newest first, with artist and type. */
-export function LabelReleaseTable({ groups }: { groups: LabelReleaseGroup[] }) {
+/**
+ * One page of a label's catalogue, with artist and type. The caller sorts
+ * the whole list before paging, so `sort` only drives the headers here.
+ */
+export function LabelReleaseTable({ groups, sort }: { groups: LabelReleaseGroup[]; sort: SortState<LabelSortKey> }) {
   return (
     <TableFrame>
       <Table className="table-fixed">
         <TableHeader>
           <TableRow>
-            <TableHead className="w-16">Year</TableHead>
-            <TableHead>Title</TableHead>
-            <TableHead className="w-[28%]">Artist</TableHead>
-            <TableHead className="w-24">Type</TableHead>
-            <TableHead className="w-32">Status</TableHead>
+            <SortHead label="Year" sortKey="year" sort={sort} className="w-16" />
+            <SortHead label="Title" sortKey="title" sort={sort} />
+            <SortHead label="Artist" sortKey="artist" sort={sort} className="w-[28%]" />
+            <SortHead label="Type" sortKey="type" sort={sort} className="w-24" />
+            <SortHead label="Status" sortKey="status" sort={sort} className="w-32" />
             <TableHead className="w-24 text-right">Monitor</TableHead>
           </TableRow>
         </TableHeader>

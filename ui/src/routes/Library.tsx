@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
-  ArrowDownIcon,
-  ArrowUpIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   Columns3Icon,
@@ -15,6 +13,7 @@ import { api, type LibraryArtist, type LibrarySortKey, type SortOrder } from '@/
 import { AddArtistDialog } from '@/components/add-artist-dialog'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
+import { SortHead } from '@/components/sort-head'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -143,37 +142,6 @@ function useHiddenColumns() {
   return [hidden, toggle] as const
 }
 
-function SortableHead({
-  label,
-  sortKey,
-  current,
-  order,
-  onSort,
-  className,
-}: {
-  label: string
-  sortKey: LibrarySortKey
-  current: LibrarySortKey
-  order: SortOrder
-  onSort: (key: LibrarySortKey) => void
-  className?: string
-}) {
-  const active = sortKey === current
-  const Arrow = order === 'asc' ? ArrowUpIcon : ArrowDownIcon
-  return (
-    <TableHead className={className} aria-sort={active ? (order === 'asc' ? 'ascending' : 'descending') : 'none'}>
-      <button
-        type="button"
-        onClick={() => onSort(sortKey)}
-        className={`inline-flex items-center gap-1 hover:text-foreground ${active ? 'text-foreground' : ''}`}
-      >
-        {label}
-        {active && <Arrow className="size-3.5" />}
-      </button>
-    </TableHead>
-  )
-}
-
 function ArtistName({ artist }: { artist: LibraryArtist }) {
   const sort = artist.sort_name && artist.sort_name !== artist.name ? artist.sort_name : null
   if (!artist.mbid) {
@@ -246,6 +214,8 @@ export function Library() {
     })
   }
 
+  const serverSort = { key: sort, dir: order, toggle: onSort }
+
   return (
     <section className="mx-auto max-w-5xl">
       <PageHeader
@@ -299,18 +269,10 @@ export function Library() {
         <Table className={artists.isPlaceholderData ? 'opacity-60 transition-opacity' : undefined}>
           <TableHeader>
             <TableRow>
-              <SortableHead label="Artist" sortKey="name" current={sort} order={order} onSort={onSort} />
+              <SortHead label="Artist" sortKey="name" sort={serverSort} />
               {columns.map((c) =>
                 c.sort ? (
-                  <SortableHead
-                    key={c.id}
-                    label={c.label}
-                    sortKey={c.sort}
-                    current={sort}
-                    order={order}
-                    onSort={onSort}
-                    className={c.className}
-                  />
+                  <SortHead key={c.id} label={c.label} sortKey={c.sort} sort={serverSort} className={c.className} />
                 ) : (
                   <TableHead key={c.id} className={c.className}>
                     {c.label}

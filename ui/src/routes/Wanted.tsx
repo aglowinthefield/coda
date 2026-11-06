@@ -1,15 +1,27 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { api, type WantedState } from '@/api'
+import { api, type WantedItem, type WantedState } from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
+import { SortHead } from '@/components/sort-head'
 import { StatusBadge, StatusDot } from '@/components/status-badge'
 import { WANTED_STATE_LABEL, WANTED_STATES } from '@/lib/wanted-state'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table'
+import { type SortAccessors, useSorted } from '@/lib/use-sort'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 const COLUMNS = 6
+
+type WantedSortKey = 'title' | 'year' | 'type' | 'state' | 'added' | 'source'
+const SORT: SortAccessors<WantedItem, WantedSortKey> = {
+  title: (w) => w.title ?? w.rg_mbid,
+  year: (w) => w.first_year,
+  type: (w) => w.primary_type ?? 'Unknown',
+  state: (w) => w.state,
+  added: (w) => w.added_at,
+  source: (w) => w.source,
+}
 
 export function Wanted() {
   const [state, setState] = useState<WantedState>('wanted')
@@ -17,6 +29,8 @@ export function Wanted() {
     queryKey: ['wanted', state],
     queryFn: () => api.wanted(state),
   })
+
+  const { sort, rows } = useSorted(wanted.data, SORT)
 
   return (
     <section className="mx-auto max-w-6xl">
@@ -40,12 +54,12 @@ export function Wanted() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Release group</TableHead>
-              <TableHead className="w-20 text-right">Year</TableHead>
-              <TableHead className="w-28">Type</TableHead>
-              <TableHead className="w-32">State</TableHead>
-              <TableHead className="w-28">Added</TableHead>
-              <TableHead className="w-24">Source</TableHead>
+              <SortHead label="Release group" sortKey="title" sort={sort} />
+              <SortHead label="Year" sortKey="year" sort={sort} className="w-20 text-right" />
+              <SortHead label="Type" sortKey="type" sort={sort} className="w-28" />
+              <SortHead label="State" sortKey="state" sort={sort} className="w-32" />
+              <SortHead label="Added" sortKey="added" sort={sort} className="w-28" />
+              <SortHead label="Source" sortKey="source" sort={sort} className="w-24" />
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -60,7 +74,7 @@ export function Wanted() {
             {wanted.data?.length === 0 && (
               <MessageRow columns={COLUMNS}>No releases in this state.</MessageRow>
             )}
-            {wanted.data?.map((item) => (
+            {rows?.map((item) => (
               <TableRow key={item.id}>
                 <TableCell className="max-w-0 whitespace-normal">
                   <Link

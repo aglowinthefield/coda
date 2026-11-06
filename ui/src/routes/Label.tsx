@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
 import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from 'lucide-react'
 import { api } from '@/api'
+import { useSorted } from '@/lib/use-sort'
 import { CompletenessMeter } from '@/components/artist/completeness-meter'
 import { BUCKET_TITLE, TYPE_BUCKETS, bucketOf, type TypeBucket } from '@/components/artist/groups'
 import { LabelReleaseTable } from '@/components/label/label-release-table'
+import { LABEL_SORT } from '@/components/label/sort'
 import { LibraryUnavailable } from '@/components/library-unavailable'
 import { MonitorWatch } from '@/components/monitor-watch'
 import { Button } from '@/components/ui/button'
@@ -64,7 +66,9 @@ export function Label() {
     for (const g of matching) c[bucketOf(g)]++
     return c
   }, [matching])
-  const visible = tab === 'all' ? matching : matching.filter((g) => bucketOf(g) === tab)
+  const filtered = tab === 'all' ? matching : matching.filter((g) => bucketOf(g) === tab)
+  // Sorted before paging, so a header orders the whole catalogue, not one page.
+  const { sort, rows: visible = [] } = useSorted(filtered, LABEL_SORT)
   const pages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE))
   const current = Math.min(page, pages)
   const rows = visible.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)
@@ -146,7 +150,7 @@ export function Label() {
               : 'No release groups match these filters.'}
         </div>
       ) : (
-        <LabelReleaseTable groups={rows} />
+        <LabelReleaseTable groups={rows} sort={sort} />
       )}
       {pages > 1 && (
         <nav aria-label="Pages" className="mt-4 flex items-center justify-end gap-2 text-sm">

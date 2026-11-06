@@ -3,13 +3,26 @@ import type { ArtistReleaseGroup } from '@/api'
 import { AlbumMonitorToggle } from '@/components/album-monitor-toggle'
 import { AlbumStatus } from '@/components/album-status'
 import { TableFrame } from '@/components/data-table-frame'
+import { SortHead } from '@/components/sort-head'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { type SortAccessors, useSorted } from '@/lib/use-sort'
 import { cn } from '@/lib/utils'
 import { BUCKET_TITLE, type TypeBucket } from './groups'
 
+type GroupSortKey = 'year' | 'title' | 'status'
+const SORT: SortAccessors<ArtistReleaseGroup, GroupSortKey> = {
+  year: (g) => g.first_year,
+  title: (g) => g.title,
+  status: (g) => statusRank(g),
+}
+
+/** Owned, then tracked, then missing. */
+const statusRank = (g: { owned: boolean; wanted?: unknown }) => (g.owned ? 0 : g.wanted ? 1 : 2)
+
 /** One primary-type section of the discography. */
 export function ReleaseGroupTable({ bucket, groups }: { bucket: TypeBucket; groups: ArtistReleaseGroup[] }) {
+  const { sort, rows } = useSorted(groups, SORT)
   const owned = groups.filter((g) => g.owned).length
   return (
     <section>
@@ -23,14 +36,14 @@ export function ReleaseGroupTable({ bucket, groups }: { bucket: TypeBucket; grou
         <Table className="table-fixed">
           <TableHeader>
             <TableRow>
-              <TableHead className="w-16">Year</TableHead>
-              <TableHead>Title</TableHead>
-              <TableHead className="w-32">Status</TableHead>
+              <SortHead label="Year" sortKey="year" sort={sort} className="w-16" />
+              <SortHead label="Title" sortKey="title" sort={sort} />
+              <SortHead label="Status" sortKey="status" sort={sort} className="w-32" />
               <TableHead className="w-24 text-right">Monitor</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {groups.map((g) => (
+            {rows?.map((g) => (
               <TableRow key={g.mbid} className={cn(!g.in_filter && !g.owned && !g.wanted && 'text-muted-foreground')}>
                 <TableCell className="tabular-nums text-muted-foreground">{g.first_year ?? '—'}</TableCell>
                 <TableCell className="truncate">

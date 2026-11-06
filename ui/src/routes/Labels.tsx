@@ -7,9 +7,11 @@ import { AddLabelDialog } from '@/components/add-label-dialog'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { LibraryUnavailable } from '@/components/library-unavailable'
 import { PageHeader } from '@/components/page-header'
+import { SortHead } from '@/components/sort-head'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table'
+import { type SortAccessors, useSorted } from '@/lib/use-sort'
 
 const COLUMNS = 5
 const HIDE_COMPLETE_KEY = 'coda.labels.hideComplete'
@@ -33,6 +35,15 @@ function OwnedCell({ label }: { label: WatchedLabel }) {
       </span>
     </div>
   )
+}
+
+type LabelSortKey = 'name' | 'owned' | 'wanted' | 'groups' | 'checked'
+const SORT: SortAccessors<WatchedLabel, LabelSortKey> = {
+  name: (l) => l.name,
+  owned: (l) => (l.filtered.total ? l.filtered.owned / l.filtered.total : null),
+  wanted: (l) => l.filtered.wanted,
+  groups: (l) => l.total_release_groups,
+  checked: (l) => l.watch.last_run_at,
 }
 
 function lastRun(label: WatchedLabel) {
@@ -59,8 +70,9 @@ export function Labels() {
     setHideComplete(v)
     localStorage.setItem(HIDE_COMPLETE_KEY, v ? '1' : '0')
   }
-  const visible = labels.data?.labels.filter((l) => !(hideComplete && isComplete(l)))
-  const hidden = (labels.data?.labels.length ?? 0) - (visible?.length ?? 0)
+  const { sort, rows } = useSorted(labels.data?.labels, SORT)
+  const visible = rows?.filter((l) => !(hideComplete && isComplete(l)))
+  const hidden = (rows?.length ?? 0) - (visible?.length ?? 0)
 
   return (
     <section className="mx-auto max-w-5xl">
@@ -79,11 +91,11 @@ export function Labels() {
         <Table className="table-fixed">
           <TableHeader>
             <TableRow>
-              <TableHead>Label</TableHead>
-              <TableHead className="w-[30%]">Owned</TableHead>
-              <TableHead className="w-20 text-right">Wanted</TableHead>
-              <TableHead className="w-28 text-right">Release groups</TableHead>
-              <TableHead className="w-48">Last checked</TableHead>
+              <SortHead label="Label" sortKey="name" sort={sort} />
+              <SortHead label="Owned" sortKey="owned" sort={sort} className="w-[30%]" />
+              <SortHead label="Wanted" sortKey="wanted" sort={sort} className="w-20 text-right" />
+              <SortHead label="Release groups" sortKey="groups" sort={sort} className="w-28 text-right" />
+              <SortHead label="Last checked" sortKey="checked" sort={sort} className="w-48" />
             </TableRow>
           </TableHeader>
           <TableBody>
