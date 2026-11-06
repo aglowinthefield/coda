@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { api, type Watch } from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
+import { SortHead } from '@/components/sort-head'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,11 +21,20 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { type SortAccessors, useSorted } from '@/lib/use-sort'
 
 const KINDS = ['label', 'series', 'artist', 'release_group'] as const
 type WatchKind = (typeof KINDS)[number]
 
 const COLUMNS = 5
+
+type WatchSortKey = 'name' | 'kind' | 'wanted' | 'last_run'
+const SORT: SortAccessors<Watch, WatchSortKey> = {
+  name: (w) => w.name,
+  kind: (w) => kindLabel(w.kind),
+  wanted: (w) => w.wanted_count,
+  last_run: (w) => w.last_run_at,
+}
 
 function kindLabel(kind: string) {
   return kind === 'release_group' ? 'Release group' : kind.charAt(0).toUpperCase() + kind.slice(1)
@@ -42,6 +52,7 @@ export function Watches() {
     refetchInterval: (q) => (q.state.data?.some((w) => w.discovering) ? 2000 : false),
   })
 
+  const { sort, rows } = useSorted(watches.data, SORT)
   const [kind, setKind] = useState<WatchKind>('label')
   const [mbid, setMbid] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
@@ -78,10 +89,10 @@ export function Watches() {
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Watch</TableHead>
-              <TableHead className="w-36">Kind</TableHead>
-              <TableHead className="w-24 text-right">Wanted</TableHead>
-              <TableHead className="w-48">Last run</TableHead>
+              <SortHead label="Watch" sortKey="name" sort={sort} />
+              <SortHead label="Kind" sortKey="kind" sort={sort} className="w-36" />
+              <SortHead label="Wanted" sortKey="wanted" sort={sort} className="w-24 text-right" />
+              <SortHead label="Last run" sortKey="last_run" sort={sort} className="w-48" />
               <TableHead className="w-24">
                 <span className="sr-only">Actions</span>
               </TableHead>
@@ -99,7 +110,7 @@ export function Watches() {
             {watches.data?.length === 0 && (
               <MessageRow columns={COLUMNS}>No watches yet. Add a label, series or artist below.</MessageRow>
             )}
-            {watches.data?.map((watch) => (
+            {rows?.map((watch) => (
               <TableRow key={watch.id}>
                 <TableCell className="font-medium">
                   {watch.kind === 'artist' ? (

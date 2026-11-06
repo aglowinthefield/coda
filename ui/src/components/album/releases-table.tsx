@@ -2,7 +2,9 @@ import { Link, useNavigate } from '@tanstack/react-router'
 import { CheckIcon } from 'lucide-react'
 import type { AlbumRelease } from '@/api'
 import { TableFrame } from '@/components/data-table-frame'
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { SortHead } from '@/components/sort-head'
+import { Table, TableBody, TableCell, TableHeader, TableRow } from '@/components/ui/table'
+import { type SortAccessors, useSorted } from '@/lib/use-sort'
 import { cn } from '@/lib/utils'
 
 function labelText(r: AlbumRelease) {
@@ -10,6 +12,16 @@ function labelText(r: AlbumRelease) {
     .map((l) => [l.name, l.catalog_number].filter(Boolean).join(' '))
     .filter(Boolean)
     .join('; ')
+}
+
+type ReleaseSortKey = 'date' | 'country' | 'format' | 'label' | 'tracks' | 'library'
+const SORT: SortAccessors<AlbumRelease, ReleaseSortKey> = {
+  date: (r) => r.date,
+  country: (r) => r.country,
+  format: (r) => r.format,
+  label: labelText,
+  tracks: (r) => r.track_count,
+  library: (r) => r.in_library,
 }
 
 /**
@@ -48,6 +60,7 @@ export function ReleasesTable({
   selected?: string | null
 }) {
   const navigate = useNavigate()
+  const { sort, rows } = useSorted(releases, SORT)
   const choose = (mbid: string) =>
     void navigate({
       to: '/album/$rgMbid',
@@ -62,16 +75,16 @@ export function ReleasesTable({
       <Table className="table-fixed">
         <TableHeader>
           <TableRow>
-            <TableHead className="w-28">Date</TableHead>
-            <TableHead className="w-16">Country</TableHead>
-            <TableHead className="w-32">Format</TableHead>
-            <TableHead>Label and catalog no.</TableHead>
-            <TableHead className="w-16 text-right">Tracks</TableHead>
-            <TableHead className="w-24">Library</TableHead>
+            <SortHead label="Date" sortKey="date" sort={sort} className="w-28" />
+            <SortHead label="Country" sortKey="country" sort={sort} className="w-16" />
+            <SortHead label="Format" sortKey="format" sort={sort} className="w-32" />
+            <SortHead label="Label and catalog no." sortKey="label" sort={sort} />
+            <SortHead label="Tracks" sortKey="tracks" sort={sort} className="w-16 text-right" />
+            <SortHead label="Library" sortKey="library" sort={sort} className="w-24" />
           </TableRow>
         </TableHeader>
         <TableBody>
-          {releases.map((r) => {
+          {rows?.map((r) => {
             const active = r.mbid === selected
             return (
               <TableRow
