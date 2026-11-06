@@ -146,7 +146,35 @@ pub const AUTO_GRAB_FLOOR_KEY: &str = "acquisition.auto_grab_floor";
 /// lowering this row.
 pub const AUTO_GRAB_FLOOR_DEFAULT: f64 = 2.0;
 
+/// Most downloads in flight at once before auto-grab waits (manual grabs
+/// ignore it).
+pub const MAX_ACTIVE_GRABS_KEY: &str = "acquisition.max_active_grabs";
+/// Stored in place of a number when a limit is switched off.
+pub const NO_LIMIT: &str = "none";
+pub const MAX_ACTIVE_GRABS_DEFAULT: i64 = 2;
+/// Most auto-grabs started in any rolling 24 hours.
+pub const MAX_AUTO_GRABS_PER_DAY_KEY: &str = "acquisition.max_auto_grabs_per_day";
+pub const MAX_AUTO_GRABS_PER_DAY_DEFAULT: i64 = 6;
+
 impl Store {
+    /// `(max in flight, max auto-grabs per 24h)`; `None` is no limit.  An
+    /// unset, unparsable or negative value falls back to the default, which
+    /// is the cautious one; no limit has to be asked for with
+    /// [`NO_LIMIT`].
+    pub async fn auto_grab_limits(&self) -> Result<(Option<i64>, Option<i64>), Error> {
+        let read = |key: &'static str, default: i64| async move {
+            Ok::<_, Error>(match self.get_setting(key).await?.as_deref() {
+                Some(NO_LIMIT) => None,
+                Some(v) => Some(v.parse::<i64>().ok().filter(|v| *v >= 0).unwrap_or(default)),
+                None => Some(default),
+            })
+        };
+        Ok((
+            read(MAX_ACTIVE_GRABS_KEY, MAX_ACTIVE_GRABS_DEFAULT).await?,
+            read(MAX_AUTO_GRABS_PER_DAY_KEY, MAX_AUTO_GRABS_PER_DAY_DEFAULT).await?,
+        ))
+    }
+
     /// The auto-grab floor, read on every decision.  An unparsable value is
     /// treated as the default, which can only make coda more cautious.
     pub async fn auto_grab_floor(&self) -> Result<f64, Error> {
@@ -163,6 +191,21 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::test_store;
+
+    #[tokio::test]
+    async fn auto_grab_limits_default_and_ignore_garbage() {
+        let s = test_store().await;
+        assert_eq!(s.auto_grab_limits().await.unwrap(), (Some(2), Some(6)));
+        s.set_setting(MAX_ACTIVE_GRABS_KEY, "5").await.unwrap();
+        s.set_setting(MAX_AUTO_GRABS_PER_DAY_KEY, "-1")
+            .await
+            .unwrap();
+        assert_eq!(s.auto_grab_limits().await.unwrap(), (Some(5), Some(6)));
+        s.set_setting(MAX_AUTO_GRABS_PER_DAY_KEY, NO_LIMIT)
+            .await
+            .unwrap();
+        assert_eq!(s.auto_grab_limits().await.unwrap(), (Some(5), None));
+    }
 
     #[tokio::test]
     async fn auto_grab_floor_defaults_to_unreachable() {

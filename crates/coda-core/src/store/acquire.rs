@@ -64,6 +64,56 @@ impl Store {
         }))
     }
 
+    /// Downloads that have not finished (the states in `ACTIVE_GRAB_STATES`):
+    /// what the simultaneous-grab cap counts.
+    pub async fn active_grab_count(&self) -> Result<i64, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM grab
+             WHERE state IN ('pending', 'enqueued', 'downloading', 'downloaded')",
+        )
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Auto-grabs started at or after `since` (ISO).  Read from the state
+    /// history, whose reason names who chose the candidate, so it needs no
+    /// column of its own.
+    pub async fn auto_grabs_since(&self, since: &str) -> Result<i64, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM wanted_state_history
+             WHERE to_state = 'grabbing' AND reason LIKE 'auto grab of %' AND at >= ?1",
+        )
+        .bind(since)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Items in `candidates` whose latest attempt holds an untried
+    /// `auto_grab` candidate at or above `floor`: grabs that a cap deferred.
+    pub async fn wanted_awaiting_auto_grab(
+        &self,
+        floor: f64,
+        limit: i64,
+    ) -> Result<Vec<i64>, Error> {
+        Ok(sqlx::query_scalar(
+            "SELECT w.id FROM wanted w
+             WHERE w.state = 'candidates'
+               AND EXISTS (
+                   SELECT 1 FROM candidate c
+                   WHERE c.attempt_id = (SELECT a.id FROM attempt a
+                                         WHERE a.wanted_id = w.id AND a.finished_at IS NOT NULL
+                                         ORDER BY a.started_at DESC, a.id DESC LIMIT 1)
+                     AND c.verdict = 'auto_grab' AND c.score >= ?1
+                     AND NOT EXISTS (SELECT 1 FROM grab g WHERE g.candidate_id = c.id))
+             ORDER BY w.priority DESC, w.id
+             LIMIT ?2",
+        )
+        .bind(floor)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     /// The candidates a re-source may still try: the newest finished attempt
     /// that stored any, minus rejected and superseded ones and any already
     /// grabbed, best first.  Also returns that attempt's `finished_at`, which

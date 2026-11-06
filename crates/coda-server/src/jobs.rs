@@ -11,8 +11,10 @@ use coda_mb::MbReplica;
 
 use crate::discovery;
 use crate::hydrator::MbHydrator;
+use crate::owned_sweep;
 use crate::routes::auth;
 use crate::search::{self, Searcher};
+use crate::search_sweep;
 
 ///
 /// Clone is cheap: every inner type is reference-counted.
@@ -36,6 +38,11 @@ impl JobHandler for CodaJobHandler {
         Box::pin(async move {
             match job.kind.as_str() {
                 "prune_attempts" => prune_attempts(&queue).await,
+                search_sweep::JOB_KIND => {
+                    let grabber = searcher.as_ref().and_then(|s| s.grabber.as_ref());
+                    search_sweep::handle(&queue, searcher.is_some(), grabber).await
+                }
+                owned_sweep::JOB_KIND => owned_sweep::handle(&queue, &mb, &beets).await,
                 "purge_sessions" => auth::purge_sessions(&queue).await,
                 "backup" => {
                     let Some(config) = backup_config else {
@@ -113,5 +120,7 @@ pub(crate) async fn seed(
     if !jobs.has_pending_or_running("prune_attempts").await? {
         jobs.enqueue("prune_attempts", "{}").await?;
     }
+    owned_sweep::seed(jobs).await?;
+    search_sweep::seed(jobs).await?;
     Ok(())
 }

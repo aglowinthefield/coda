@@ -268,6 +268,19 @@ function AcquisitionCard() {
   const acquisition = useQuery({ queryKey: ['acquisition'], queryFn: api.acquisition })
   const floor = useQuery({ queryKey: ['auto-grab-floor'], queryFn: api.autoGrabFloor })
   const [floorText, setFloorText] = useState<string | null>(null)
+  const limits = useQuery({ queryKey: ['auto-grab-limits'], queryFn: api.autoGrabLimits })
+  const [activeText, setActiveText] = useState<string | null>(null)
+  const [dayText, setDayText] = useState<string | null>(null)
+  const saveLimits = useMutation({
+    mutationFn: api.setAutoGrabLimits,
+    onSuccess: (out) => {
+      queryClient.setQueryData(['auto-grab-limits'], out)
+      setActiveText(null)
+      setDayText(null)
+      toast.success('Auto-grab limits saved')
+    },
+    onError: (e: Error) => toast.error(e.message),
+  })
 
   const pause = useMutation({
     mutationFn: api.setAcquisitionPaused,
@@ -291,6 +304,14 @@ function AcquisitionCard() {
   const text = floorText ?? (current != null ? String(current) : '')
   const parsed = Number(text)
   const valid = text.trim() !== '' && Number.isFinite(parsed) && parsed >= 0
+  // Blank is no limit.
+  const wholeNumber = (t: string) => t.trim() === '' || (Number.isInteger(Number(t)) && Number(t) >= 0)
+  const toLimit = (t: string) => (t.trim() === '' ? null : Number(t))
+  const activeNow = activeText ?? String(limits.data?.max_active_grabs ?? '')
+  const dayNow = dayText ?? String(limits.data?.max_auto_grabs_per_day ?? '')
+  const limitsValid = wholeNumber(activeNow) && wholeNumber(dayNow)
+  const limitsChanged =
+    toLimit(activeNow) !== limits.data?.max_active_grabs || toLimit(dayNow) !== limits.data?.max_auto_grabs_per_day
 
   return (
     <Section title="Acquisition">
@@ -331,6 +352,42 @@ function AcquisitionCard() {
             coda grabs a candidate without asking when it scores at least this. Scores run from 0 to 1, so anything
             above 1 means every grab is manual.
             {current != null && current > 1 && ' Auto-grab is off.'}
+          </p>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Label htmlFor="max-active-grabs">Auto-grab limits</Label>
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <Input
+              id="max-active-grabs"
+              className="w-20"
+              inputMode="numeric"
+              placeholder="none"
+              value={activeNow}
+              onChange={(e) => setActiveText(e.target.value)}
+            />
+            <span className="text-muted-foreground">downloading at once, up to</span>
+            <Input
+              aria-label="Auto-grabs per day"
+              className="w-20"
+              inputMode="numeric"
+              placeholder="none"
+              value={dayNow}
+              onChange={(e) => setDayText(e.target.value)}
+            />
+            <span className="text-muted-foreground">started per 24 hours</span>
+            <Button
+              variant="outline"
+              disabled={!limits.data || !limitsValid || !limitsChanged || saveLimits.isPending}
+              onClick={() =>
+                saveLimits.mutate({ max_active_grabs: toLimit(activeNow), max_auto_grabs_per_day: toLimit(dayNow) })
+              }
+            >
+              Save
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Auto-grab waits when either limit is full and resumes as downloads finish. Grabs you start by hand ignore
+            these. Leave a field blank for no limit; 0 stops auto-grab.
           </p>
         </div>
       </div>

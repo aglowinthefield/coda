@@ -156,6 +156,19 @@ impl<C: Catalog> Grabber<C> {
         self.follow(first).await
     }
 
+    /// How many auto-grabs may start now: the free simultaneous slots or the
+    /// rest of today's budget, whichever is smaller.  Manual grabs ignore it.
+    pub(crate) async fn auto_capacity(&self) -> anyhow::Result<i64> {
+        let (max_active, per_day) = self.store.auto_grab_limits().await?;
+        // No limit on a side leaves the other to decide.
+        let day_ago = coda_core::clock::to_iso(self.store.clock().now() - FRESH_CANDIDATES);
+        let active = self.store.active_grab_count().await?;
+        let today = self.store.auto_grabs_since(&day_ago).await?;
+        Ok(max_active
+            .map_or(i64::MAX, |m| m - active)
+            .min(per_day.map_or(i64::MAX, |m| m - today)))
+    }
+
     /// After a search: grab the best stored candidate if it clears the floor.
     pub(crate) async fn auto_grab(&self, wanted_id: i64) -> anyhow::Result<Option<GrabOutcome>> {
         let Some(item) = self.store.get_wanted(wanted_id).await? else {
@@ -203,6 +216,9 @@ impl<C: Catalog> Grabber<C> {
         }
         if self.gate.is_paused().await? {
             return refuse("acquisition is paused".into());
+        }
+        if mode == GrabMode::Auto && self.auto_capacity().await? <= 0 {
+            return refuse("auto-grab limit reached; waiting for a free slot".into());
         }
         let Some(item) = self.store.get_wanted(ctx.wanted_id).await? else {
             return Ok(GrabOutcome::NotFound);
@@ -1111,6 +1127,72 @@ pub(crate) mod tests {
         let g = &fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap()[0];
         assert_eq!(g.candidate_id, fx.cands[0]);
         assert_eq!(verdicts(&fx.g).await[0], "auto_grab");
+    }
+
+    #[tokio::test]
+    async fn auto_grab_waits_at_the_limits_and_manual_grabs_ignore_them() {
+        let fx = fixture(MockTransfers::default(), three()).await;
+        let store = &fx.g.store;
+        store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        store
+            .set_setting(coda_core::MAX_AUTO_GRABS_PER_DAY_KEY, "0")
+            .await
+            .unwrap();
+        let out = fx.g.auto_grab(fx.wanted).await.unwrap().unwrap();
+        assert!(
+            matches!(&out, GrabOutcome::Refused(m) if m.contains("limit reached")),
+            "{out:?}"
+        );
+        assert!(fx.mock.log().is_empty());
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+        // The deferred item is findable once there is room.
+        assert_eq!(
+            store.wanted_awaiting_auto_grab(0.8, 10).await.unwrap(),
+            [fx.wanted]
+        );
+
+        // A person is not rate-limited.
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert!(matches!(out, GrabOutcome::Enqueued { .. }), "{out:?}");
+    }
+
+    #[tokio::test]
+    async fn daily_budget_counts_auto_grabs_and_frees_up_after_a_day() {
+        let fx = fixture(MockTransfers::default(), three()).await;
+        let store = &fx.g.store;
+        store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        store
+            .set_setting(coda_core::MAX_AUTO_GRABS_PER_DAY_KEY, "1")
+            .await
+            .unwrap();
+        assert_eq!(fx.g.auto_capacity().await.unwrap(), 1);
+        fx.g.auto_grab(fx.wanted).await.unwrap();
+        // One in flight (max 2) and one started today (max 1).
+        assert_eq!(fx.g.auto_capacity().await.unwrap(), 0);
+        fx.clock.advance(FRESH_CANDIDATES + Duration::from_secs(60));
+        assert_eq!(fx.g.auto_capacity().await.unwrap(), 1);
+        store
+            .set_setting(coda_core::MAX_ACTIVE_GRABS_KEY, "1")
+            .await
+            .unwrap();
+        assert_eq!(fx.g.auto_capacity().await.unwrap(), 0, "still downloading");
+
+        // No daily limit: only the simultaneous cap applies.
+        store
+            .set_setting(coda_core::MAX_AUTO_GRABS_PER_DAY_KEY, coda_core::NO_LIMIT)
+            .await
+            .unwrap();
+        store
+            .set_setting(coda_core::MAX_ACTIVE_GRABS_KEY, "3")
+            .await
+            .unwrap();
+        assert_eq!(fx.g.auto_capacity().await.unwrap(), 2);
     }
 
     #[tokio::test]

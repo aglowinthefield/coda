@@ -24,6 +24,7 @@ type LibraryArtistsParams = NonNullable<operations['list_library_artists']['para
 export type LibrarySortKey = NonNullable<LibraryArtistsParams['sort']>
 export type SortOrder = NonNullable<LibraryArtistsParams['order']>
 export const LIBRARY_SORT_KEYS: readonly LibrarySortKey[] = ['name', 'album_count', 'latest_release', 'mb_latest_release', 'last_added']
+type ArtistSearchOut = components['schemas']['ArtistSearchOut']
 export type ArtistHit = components['schemas']['ArtistSearchHit']
 export type ArtistPage = components['schemas']['ArtistPageOut']
 export type ArtistReleaseGroup = components['schemas']['ArtistReleaseGroupOut']
@@ -53,6 +54,7 @@ export type ImporterSettingsIn = components['schemas']['ImporterSettingsIn']
 export type ImporterCheck = components['schemas']['ImporterCheckOut']
 export type AcquisitionState = components['schemas']['AcquisitionOut']
 export type AutoGrabFloor = components['schemas']['FloorBody']
+export type AutoGrabLimits = components['schemas']['LimitsBody']
 export type WatchFilters = NonNullable<components['schemas']['AddWatchBody']['filters']>
 
 // The spec only says `string` for the state field; the valid values are
@@ -116,6 +118,13 @@ export const api = {
   setAcquisitionPaused: (paused: boolean) =>
     req<AcquisitionState>('/api/acquisition/pause', { method: paused ? 'POST' : 'DELETE' }),
   autoGrabFloor: () => req<AutoGrabFloor>('/api/acquisition/auto-grab-floor'),
+  autoGrabLimits: () => req<AutoGrabLimits>('/api/acquisition/auto-grab-limits'),
+  setAutoGrabLimits: (limits: AutoGrabLimits) =>
+    req<AutoGrabLimits>('/api/acquisition/auto-grab-limits', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(limits),
+    }),
   setAutoGrabFloor: (auto_grab_floor: number) =>
     req<AutoGrabFloor>('/api/acquisition/auto-grab-floor', {
       method: 'PUT',
@@ -163,8 +172,9 @@ export const api = {
       `/api/library/artists?${new URLSearchParams({ q, sort, order, limit: String(limit), offset: String(offset) })}`,
     ),
 
-  searchArtists: (q: string, limit = 12) =>
-    req<ArtistHit[]>(`/api/artists/search?${new URLSearchParams({ q, limit: String(limit) })}`),
+  // The server wraps the hits as { library_available, artists }; callers want the list.
+  searchArtists: async (q: string, limit = 12) =>
+    (await req<ArtistSearchOut>(`/api/artists/search?${new URLSearchParams({ q, limit: String(limit) })}`)).artists,
 
   artist: (mbid: string) => req<ArtistPage>(`/api/artists/${mbid}`),
 
