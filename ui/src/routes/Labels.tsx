@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Loader2Icon } from 'lucide-react'
@@ -7,9 +8,16 @@ import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-fr
 import { LibraryUnavailable } from '@/components/library-unavailable'
 import { PageHeader } from '@/components/page-header'
 import { Badge } from '@/components/ui/badge'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 
 const COLUMNS = 5
+const HIDE_COMPLETE_KEY = 'coda.labels.hideComplete'
+
+/** Everything the watch wants is owned; `total` of 0 is not complete, just empty. */
+function isComplete(l: WatchedLabel) {
+  return l.filtered.total > 0 && l.filtered.owned === l.filtered.total
+}
 
 /** Owned of what the watch wants, as a count and a thin bar. */
 function OwnedCell({ label }: { label: WatchedLabel }) {
@@ -46,6 +54,14 @@ export function Labels() {
     refetchInterval: (q) => (q.state.data?.labels.some((l) => l.watch.discovering) ? 2000 : false),
   })
 
+  const [hideComplete, setHideComplete] = useState(() => localStorage.getItem(HIDE_COMPLETE_KEY) === '1')
+  const setHide = (v: boolean) => {
+    setHideComplete(v)
+    localStorage.setItem(HIDE_COMPLETE_KEY, v ? '1' : '0')
+  }
+  const visible = labels.data?.labels.filter((l) => !(hideComplete && isComplete(l)))
+  const hidden = (labels.data?.labels.length ?? 0) - (visible?.length ?? 0)
+
   return (
     <section className="mx-auto max-w-5xl">
       <PageHeader
@@ -54,6 +70,11 @@ export function Labels() {
         actions={<AddLabelDialog />}
       />
       {labels.data && <LibraryUnavailable available={labels.data.library_available} />}
+      <label className="mb-3 flex w-fit items-center gap-2 text-sm">
+        <Checkbox checked={hideComplete} onCheckedChange={(c) => setHide(c === true)} />
+        Hide fully owned labels
+        {hideComplete && hidden > 0 && <span className="text-muted-foreground">({hidden} hidden)</span>}
+      </label>
       <TableFrame>
         <Table className="table-fixed">
           <TableHeader>
@@ -75,7 +96,7 @@ export function Labels() {
             {labels.data?.labels.length === 0 && (
               <MessageRow columns={COLUMNS}>No labels monitored yet. Add one to start.</MessageRow>
             )}
-            {labels.data?.labels.map((l) => (
+            {visible?.map((l) => (
               <TableRow key={l.watch.id}>
                 <TableCell className="truncate font-medium">
                   <Link to="/label/$mbid" params={{ mbid: l.mbid }} className="hover:text-primary hover:underline underline-offset-4">
