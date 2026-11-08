@@ -274,7 +274,7 @@ impl<C: Catalog> Grabber<C> {
                 .await?;
         }
         let batch = Uuid::new_v4();
-        let destination = destination(ctx.wanted_id, batch);
+        let destination = destination(ctx.wanted_id, batch, &c.remote_folder);
         let grab_id = self
             .store
             .insert_pending_grab(
@@ -660,11 +660,42 @@ pub(crate) fn grab_event(grab_id: i64, detail: serde_json::Value) -> JobEvent {
     }
 }
 
-/// `coda/<wanted_id>-<8 hex of the batch id>`: one relative segment under
-/// slskd's download dir, unique per grab, and recognisable in events so
-/// soularr's downloads are never mistaken for coda's.
-pub(crate) fn destination(wanted_id: i64, batch: Uuid) -> String {
-    format!("coda/{wanted_id}-{}", &batch.simple().to_string()[..8])
+/// `coda/<wanted_id>-<8 hex of the batch id> <folder name>`: one relative
+/// segment under slskd's download dir, unique per grab, and recognisable in
+/// events so soularr's downloads are never mistaken for coda's. The folder
+/// name is the last component of the peer's folder, only so the importer's
+/// list reads as an album and not as two numbers; the monitor looks a grab
+/// up by the leading `<id>-<hex>` and the stored destination, never the name.
+pub(crate) fn destination(wanted_id: i64, batch: Uuid, remote_folder: &str) -> String {
+    let id = format!("{wanted_id}-{}", &batch.simple().to_string()[..8]);
+    match readable_name(remote_folder) {
+        Some(name) => format!("coda/{id} {name}"),
+        None => format!("coda/{id}"),
+    }
+}
+
+/// Longest name kept, in characters; paths stay well under filesystem limits.
+const NAME_MAX: usize = 80;
+
+/// The last component of a Soulseek path (`\`-separated), with characters
+/// that are unsafe in a path segment replaced.
+fn readable_name(remote_folder: &str) -> Option<String> {
+    let last = remote_folder
+        .rsplit(['\\', '/'])
+        .find(|s| !s.trim().is_empty())?;
+    let cleaned: String = last
+        .chars()
+        .map(|c| {
+            if c.is_control() || ":*?\"<>|".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .take(NAME_MAX)
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    (!cleaned.is_empty()).then(|| cleaned.to_string())
 }
 
 /// Why a grab whose slskd batch has no transfers failed.  Shared with the
@@ -695,6 +726,29 @@ fn first_failure(failures: &[EnqueueFailure]) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    #[test]
+    fn destination_names_the_album_and_stays_one_safe_segment() {
+        let b = Uuid::parse_str("44063318-0000-4000-8000-000000000000").unwrap();
+        assert_eq!(
+            destination(3764, b, "@@abc\\Music\\Artist - Album (2020)"),
+            "coda/3764-44063318 Artist - Album (2020)"
+        );
+        assert_eq!(destination(1, b, "a/b:c*d"), "coda/1-44063318 b_c_d");
+        assert_eq!(destination(1, b, "x\\a:b?c"), "coda/1-44063318 a_b_c");
+        assert_eq!(destination(1, b, ""), "coda/1-44063318");
+        assert_eq!(destination(1, b, ".."), "coda/1-44063318");
+        let long = "é".repeat(200);
+        assert_eq!(
+            destination(1, b, &long).chars().count(),
+            "coda/1-44063318 ".len() + 80
+        );
+        assert!(crate::monitor::is_grab_segment(
+            destination(3764, b, "x\\Artist - Album")
+                .strip_prefix("coda/")
+                .unwrap()
+        ));
+    }
+
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -1082,7 +1136,7 @@ pub(crate) mod tests {
         assert_eq!(
             grab.destination,
             format!(
-                "coda/{}-{}",
+                "coda/{}-{} Album",
                 fx.wanted,
                 &grab.batch_id.replace('-', "")[..8]
             )

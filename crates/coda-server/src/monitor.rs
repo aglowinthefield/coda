@@ -620,7 +620,9 @@ fn our_destination(local: &str) -> Option<(String, usize)> {
     })
 }
 
-fn is_grab_segment(s: &str) -> bool {
+/// `<id>-<8 hex>`, optionally followed by a space and a readable name.
+pub(crate) fn is_grab_segment(s: &str) -> bool {
+    let s = s.split_once(' ').map_or(s, |(head, _)| head);
     let Some((id, hex)) = s.split_once('-') else {
         return false;
     };
@@ -778,6 +780,10 @@ mod tests {
             None
         );
         assert_eq!(our_destination("/downloads/coda/notours/x"), None);
+        // A readable name after the id is part of the destination.
+        let (dest, end) = our_destination("/dl/coda/7-0a1b2c3d Artist - Album/CD1").unwrap();
+        assert_eq!(dest, "coda/7-0a1b2c3d Artist - Album");
+        assert_eq!(end, 3);
     }
 
     #[tokio::test]
@@ -1227,7 +1233,7 @@ mod tests {
                     fx.wanted,
                     fx.cands[0],
                     &batch.to_string(),
-                    &crate::grab::destination(fx.wanted, batch),
+                    &crate::grab::destination(fx.wanted, batch, "@@x\\Music\\Artist - Album"),
                 )
                 .await
                 .unwrap();
