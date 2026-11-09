@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useParams } from '@tanstack/react-router'
-import { ChevronLeftIcon, ChevronRightIcon, SearchIcon } from 'lucide-react'
+import { ChevronLeftIcon, SearchIcon } from 'lucide-react'
 import { api } from '@/api'
 import { useSorted } from '@/lib/use-sort'
 import { CompletenessMeter } from '@/components/artist/completeness-meter'
@@ -10,7 +10,7 @@ import { LabelReleaseTable } from '@/components/label/label-release-table'
 import { LABEL_SORT } from '@/components/label/sort'
 import { LibraryUnavailable } from '@/components/library-unavailable'
 import { MonitorWatch } from '@/components/monitor-watch'
-import { Button } from '@/components/ui/button'
+import { Pager } from '@/components/pager'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Label as FieldLabel } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -152,21 +152,7 @@ export function Label() {
       ) : (
         <LabelReleaseTable groups={rows} sort={sort} />
       )}
-      {pages > 1 && (
-        <nav aria-label="Pages" className="mt-4 flex items-center justify-end gap-2 text-sm">
-          <Button variant="outline" size="sm" disabled={current <= 1} onClick={() => setPage(current - 1)}>
-            <ChevronLeftIcon />
-            Previous
-          </Button>
-          <span className="px-2 text-muted-foreground tabular-nums">
-            Page {current} of {pages}
-          </span>
-          <Button variant="outline" size="sm" disabled={current >= pages} onClick={() => setPage(current + 1)}>
-            Next
-            <ChevronRightIcon />
-          </Button>
-        </nav>
-      )}
+      <Pager page={current} pages={pages} onPage={setPage} />
     </section>
   )
 }

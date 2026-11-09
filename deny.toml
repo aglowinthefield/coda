@@ -17,3 +17,13 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.8
+[advisories]
+ignore = [
+    # Bundled SQLite < 3.54 can return stale page-cache bytes when a database is
+    # opened with a crafted `-wal` of a different page size. The patched
+    # libsqlite3-sys (0.39) is out of reach: sqlx-sqlite 0.9.0, the latest,
+    # pins `>=0.30.1, <0.38.0`. coda opens only its own coda.db and the user's
+    # beets library.db, neither writable by a less trusted party. Drop this
+    # entry once sqlx allows libsqlite3-sys >= 0.39.
+    { id = "RUSTSEC-2026-0459", reason = "patched libsqlite3-sys blocked by sqlx-sqlite 0.9 pin; coda opens only trusted local databases" },
+]

@@ -4,6 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { api, type WantedItem, type WantedState } from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
+import { Pager } from '@/components/pager'
 import { SortHead } from '@/components/sort-head'
 import { StatusBadge, StatusDot } from '@/components/status-badge'
 import { WANTED_STATE_LABEL, WANTED_STATES } from '@/lib/wanted-state'
@@ -12,6 +13,8 @@ import { type SortAccessors, useSorted } from '@/lib/use-sort'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
 const COLUMNS = 6
+/** The wanted state holds about 2,900 rows; the whole state loads, 100 render at a time. */
+const PAGE_SIZE = 100
 
 type WantedSortKey = 'title' | 'year' | 'type' | 'state' | 'added' | 'source'
 const SORT: SortAccessors<WantedItem, WantedSortKey> = {
@@ -25,12 +28,25 @@ const SORT: SortAccessors<WantedItem, WantedSortKey> = {
 
 export function Wanted() {
   const [state, setState] = useState<WantedState>('wanted')
+  const [page, setPage] = useState(1)
   const wanted = useQuery({
     queryKey: ['wanted', state],
     queryFn: () => api.wanted(state),
   })
 
-  const { sort, rows } = useSorted(wanted.data, SORT)
+  // Sorted before paging, so a header orders the whole state, not one page.
+  const { sort: sortState, rows: sorted = [] } = useSorted(wanted.data, SORT)
+  // A new order starts again at page 1; staying on page 7 would show arbitrary rows.
+  const sort = {
+    ...sortState,
+    toggle: (key: WantedSortKey) => {
+      sortState.toggle(key)
+      setPage(1)
+    },
+  }
+  const pages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE))
+  const current = Math.min(page, pages)
+  const rows = sorted.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)
 
   return (
     <section className="mx-auto max-w-6xl">
@@ -38,7 +54,14 @@ export function Wanted() {
         title="Wanted"
         description="Release groups coda is tracking, by state. Titles and artists come from MusicBrainz each time this list loads."
       />
-      <Tabs value={state} onValueChange={(v) => setState(v as WantedState)} className="mb-4">
+      <Tabs
+        value={state}
+        onValueChange={(v) => {
+          setState(v as WantedState)
+          setPage(1)
+        }}
+        className="mb-4"
+      >
         <div className="overflow-x-auto">
           <TabsList aria-label="State">
             {WANTED_STATES.map((option) => (
@@ -74,7 +97,7 @@ export function Wanted() {
             {wanted.data?.length === 0 && (
               <MessageRow columns={COLUMNS}>No releases in this state.</MessageRow>
             )}
-            {rows?.map((item) => (
+            {rows.map((item) => (
               <TableRow key={item.id}>
                 <TableCell className="max-w-0 whitespace-normal">
                   <Link
@@ -99,6 +122,10 @@ export function Wanted() {
           </TableBody>
         </Table>
       </TableFrame>
+      <div className="mt-4 flex items-center justify-between gap-2 text-sm text-muted-foreground tabular-nums">
+        <span>{wanted.data && `${sorted.length.toLocaleString()} release groups`}</span>
+        <Pager page={current} pages={pages} onPage={setPage} className="" />
+      </div>
     </section>
   )
 }

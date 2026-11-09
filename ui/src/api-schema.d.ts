@@ -2263,7 +2263,12 @@ export interface operations {
         parameters: {
             query?: {
                 state?: string;
-                limit?: number;
+                /**
+                 * @description Omit for every row in the state. The UI loads the whole state and
+                 *     sorts and pages it in the browser, so a column header orders all of
+                 *     it, not one server page.
+                 */
+                limit?: number | null;
             };
             header?: never;
             path?: never;
