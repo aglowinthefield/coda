@@ -5,13 +5,13 @@
 //! recurs, one block to `seed`.
 
 use anyhow::{Context, Result};
-use coda_beets::BeetsLibrary;
 use coda_core::job::{HandlerFuture, Job, JobHandler, JobQueue};
 use coda_mb::MbReplica;
 
 use crate::discovery;
 use crate::hydrator::MbHydrator;
 use crate::owned_sweep;
+use crate::ownership::Ownership;
 use crate::routes::auth;
 use crate::search::{self, Searcher};
 use crate::search_sweep;
@@ -22,7 +22,7 @@ use crate::search_sweep;
 pub(crate) struct CodaJobHandler {
     pub(crate) queue: JobQueue,
     pub(crate) mb: MbReplica,
-    pub(crate) beets: BeetsLibrary,
+    pub(crate) ownership: Ownership,
     pub(crate) backup_config: Option<coda_core::backup::BackupConfig>,
     /// None when slskd is not configured.
     pub(crate) searcher: Option<Searcher<MbHydrator>>,
@@ -32,7 +32,7 @@ impl JobHandler for CodaJobHandler {
     fn handle(&self, job: Job) -> HandlerFuture {
         let queue = self.queue.clone();
         let mb = self.mb.clone();
-        let beets = self.beets.clone();
+        let ownership = self.ownership.clone();
         let backup_config = self.backup_config.clone();
         let searcher = self.searcher.clone();
         Box::pin(async move {
@@ -42,7 +42,7 @@ impl JobHandler for CodaJobHandler {
                     let grabber = searcher.as_ref().and_then(|s| s.grabber.as_ref());
                     search_sweep::handle(&queue, searcher.is_some(), grabber).await
                 }
-                owned_sweep::JOB_KIND => owned_sweep::handle(&queue, &mb, &beets).await,
+                owned_sweep::JOB_KIND => owned_sweep::handle(&queue, &ownership).await,
                 "purge_sessions" => auth::purge_sessions(&queue).await,
                 "backup" => {
                     let Some(config) = backup_config else {
@@ -58,7 +58,7 @@ impl JobHandler for CodaJobHandler {
                     Some(s) => s.handle(job).await,
                     None => anyhow::bail!("search job queued but CODA_SLSKD_API_KEY is not set"),
                 },
-                _ => discovery::handle_job(&queue, &mb, &beets, job).await,
+                _ => discovery::handle_job(&queue, &mb, &ownership, job).await,
             }
         })
     }

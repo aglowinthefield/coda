@@ -13,12 +13,14 @@ mod label;
 #[cfg(test)]
 pub(crate) use artist::live_state;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::time::Duration;
 
-use coda_beets::{BeetsLibrary, OwnedBy};
+use coda_beets::BeetsLibrary;
 use coda_mb::{MatchSubject, MbReplica, ReleaseGroupRef};
 use uuid::Uuid;
+
+use crate::ownership::Ownership;
 
 /// Metadata and ownership for one release group, as needed by list views.
 #[derive(Debug, Clone)]
@@ -36,11 +38,22 @@ pub struct Hydrated {
 pub struct MbHydrator {
     mb: MbReplica,
     beets: BeetsLibrary,
+    ownership: Ownership,
 }
 
 impl MbHydrator {
     pub fn new(mb: MbReplica, beets: BeetsLibrary) -> Self {
-        Self { mb, beets }
+        let ownership = Ownership::new(mb.clone(), beets.clone());
+        Self {
+            mb,
+            beets,
+            ownership,
+        }
+    }
+
+    /// Every "is this owned?" question goes through this.
+    pub(crate) fn ownership(&self) -> &Ownership {
+        &self.ownership
     }
 
     /// The raw handles, for tests that drive the job handlers directly.
@@ -78,15 +91,7 @@ impl MbHydrator {
             });
 
         // One beets query for all ownership on this page.
-        let id_strings: Vec<String> = rg_mbids.iter().map(|u| u.to_string()).collect();
-        let owned_set = self
-            .beets
-            .owned_release_groups(&id_strings)
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "beets library unavailable; ownership check skipped");
-                HashSet::new()
-            });
+        let owned_set = self.ownership.listing(rg_mbids).await.owned;
 
         let meta_map: HashMap<Uuid, ReleaseGroupRef> =
             meta_list.into_iter().map(|g| (g.mbid, g)).collect();
@@ -95,7 +100,7 @@ impl MbHydrator {
             .iter()
             .map(|id| {
                 let meta = meta_map.get(id).cloned();
-                let owned = owned_set.contains(&id.to_string());
+                let owned = owned_set.contains(id);
                 (*id, Hydrated { meta, owned })
             })
             .collect()
@@ -141,25 +146,11 @@ impl MbHydrator {
         self.mb.snapshot_info().await
     }
 
-    /// Decision-time ownership with the release-level fallback, which costs
-    /// an MB query only when the release-group id is absent from beets.
-    pub async fn owned_at_decision(&self, rg: Uuid) -> anyhow::Result<Option<OwnedBy>> {
-        let rg_str = rg.to_string();
-        if let Some(by) = self.beets.owns_release_group(&rg_str, &[]).await? {
-            return Ok(Some(by));
-        }
-        let releases = self.mb.release_mbids(rg).await?;
-        Ok(self.beets.owns_release_group(&rg_str, &releases).await?)
-    }
-
     /// The same replica with a beets library that fails every query, for
     /// tests of how routes behave when beets is unreachable.
     #[cfg(test)]
     pub(crate) async fn with_beets_down(&self) -> Self {
-        Self {
-            mb: self.mb.clone(),
-            beets: BeetsLibrary::for_testing().await,
-        }
+        Self::new(self.mb.clone(), BeetsLibrary::for_testing().await)
     }
 
     /// Everything the scorer and search ladder need about one release group,

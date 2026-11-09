@@ -221,7 +221,12 @@ async fn add_wanted(
     // with a release of this group under an older group id) is not queued.
     // If ownership cannot be checked, refuse: queueing on a guess is how
     // duplicates get downloaded, and the user can retry once beets is back.
-    let is_owned = match state.hydrator.owned_at_decision(body.rg_mbid).await {
+    let is_owned = match state
+        .hydrator
+        .ownership()
+        .at_decision_one(body.rg_mbid)
+        .await
+    {
         Ok(by) => by.is_some(),
         Err(e) => {
             tracing::warn!(error = %e, "ownership check failed; not queueing");

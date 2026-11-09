@@ -9,11 +9,10 @@
 
 use std::collections::HashSet;
 
+use crate::ownership::Ownership;
 use anyhow::Result;
-use coda_beets::BeetsLibrary;
 use coda_core::job::JobQueue;
 use coda_core::{Store, WantedState};
-use coda_mb::MbReplica;
 use uuid::Uuid;
 
 pub(crate) const JOB_KIND: &str = "owned_sweep";
@@ -21,9 +20,6 @@ const ACTOR: &str = "owned-sweep";
 /// Beets is read at the sweep, not cached, so the interval only bounds how
 /// long an imported album stays listed as wanted.
 const INTERVAL_HOURS: u32 = 6;
-/// Group ids per beets query; the batch is one `json_each` parameter, this
-/// just bounds the string.
-const CHUNK: usize = 500;
 
 pub(crate) async fn seed(jobs: &JobQueue) -> Result<()> {
     if !jobs.has_pending_or_running(JOB_KIND).await? {
@@ -32,10 +28,10 @@ pub(crate) async fn seed(jobs: &JobQueue) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn handle(queue: &JobQueue, mb: &MbReplica, beets: &BeetsLibrary) -> Result<()> {
+pub(crate) async fn handle(queue: &JobQueue, ownership: &Ownership) -> Result<()> {
     // Reschedule whatever happens, or one beets outage would end the sweep
     // until the next restart.
-    let result = sweep(queue.store(), mb, beets).await;
+    let result = sweep(queue.store(), ownership).await;
     let next: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now',?1)")
         .bind(format!("+{INTERVAL_HOURS} hours"))
         .fetch_one(queue.store().pool())
@@ -51,28 +47,18 @@ pub(crate) async fn handle(queue: &JobQueue, mb: &MbReplica, beets: &BeetsLibrar
 }
 
 /// Returns how many items were closed.
-async fn sweep(store: &Store, mb: &MbReplica, beets: &BeetsLibrary) -> Result<usize> {
+async fn sweep(store: &Store, ownership: &Ownership) -> Result<usize> {
     let open = store.wanted_open_for_ownership().await?;
-    let mut owned: HashSet<String> = HashSet::new();
-    for chunk in open.chunks(CHUNK) {
-        let ids: Vec<String> = chunk.iter().map(|(_, rg, _)| rg.clone()).collect();
-        owned.extend(beets.owned_release_groups(&ids).await?);
-    }
-
-    // The group id is absent from beets for albums imported under another
-    // release of the same group; those need the release-level fallback, one
-    // MB lookup each, so only the misses pay for it.
-    let mut by_release: HashSet<String> = HashSet::new();
-    for (_, rg, _) in open.iter().filter(|(_, rg, _)| !owned.contains(rg)) {
-        let Ok(gid) = Uuid::parse_str(rg) else {
-            continue;
-        };
-        let releases = mb.release_mbids(gid).await?;
-        if beets.owns_release_group(rg, &releases).await?.is_some() {
-            by_release.insert(rg.clone());
-        }
-    }
-    owned.extend(by_release);
+    let ids: Vec<Uuid> = open
+        .iter()
+        .filter_map(|(_, rg, _)| Uuid::parse_str(rg).ok())
+        .collect();
+    let owned: HashSet<String> = ownership
+        .at_decision(&ids)
+        .await?
+        .into_keys()
+        .map(|g| g.to_string())
+        .collect();
     close_owned(store, &open, &owned).await
 }
 
@@ -180,8 +166,12 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let (mb, beets) = state.hydrator.sources();
-        assert_eq!(sweep(&state.store, mb, beets).await.unwrap(), 1);
+        assert_eq!(
+            sweep(&state.store, state.hydrator.ownership())
+                .await
+                .unwrap(),
+            1
+        );
         let st = |rg: String| {
             let s = state.store.clone();
             async move { s.wanted_by_rg_mbid(&rg).await.unwrap().unwrap().state }

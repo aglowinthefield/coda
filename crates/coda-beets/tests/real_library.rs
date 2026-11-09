@@ -249,40 +249,6 @@ async fn falls_back_to_release_level_match() {
     assert_eq!(got, Some(OwnedBy::Release(release)));
 }
 
-/// The ~0.5% of albums (99 of 20,516) carrying no MBID at all are reachable
-/// only by normalised name. Self-fixtures from the live data via raw SQL.
-#[tokio::test]
-async fn name_fallback_finds_mbid_less_albums() {
-    let lib = require_library!();
-    let pool = raw_pool().await;
-
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT albumartist, album FROM albums \
-         WHERE (mb_albumid IS NULL OR mb_albumid = '') \
-           AND albumartist <> '' AND album <> '' LIMIT 1",
-    )
-    .fetch_optional(&pool)
-    .await
-    .expect("query");
-
-    let Some((artist, album)) = row else {
-        eprintln!("skipping: no MBID-less albums in this library");
-        return;
-    };
-
-    let got = lib.owns_by_name(&artist, &album).await.expect("query");
-    assert!(
-        matches!(got, Some(OwnedBy::Name { .. })),
-        "should find {artist} - {album} by name, got {got:?}"
-    );
-
-    let absent = lib
-        .owns_by_name("definitely not a real artist 8f3a", "nor a real album")
-        .await
-        .expect("query");
-    assert_eq!(absent, None);
-}
-
 async fn raw_pool() -> sqlx::SqlitePool {
     let opts = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(library_path())

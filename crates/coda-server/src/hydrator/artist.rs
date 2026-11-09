@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use coda_beets::OwnedIds;
 use coda_mb::{ArtistInfo, ArtistReleaseGroup};
 use uuid::Uuid;
 
@@ -130,29 +129,12 @@ impl MbHydrator {
         &self,
         groups: &[&ArtistReleaseGroup],
     ) -> (HashSet<Uuid>, bool) {
-        let rg_ids: Vec<String> = groups.iter().map(|g| g.mbid.to_string()).collect();
-        let release_ids: Vec<String> = groups
+        let pairs: Vec<(Uuid, &[Uuid])> = groups
             .iter()
-            .flat_map(|g| g.release_mbids.iter().map(Uuid::to_string))
+            .map(|g| (g.mbid, g.release_mbids.as_slice()))
             .collect();
-        let (held, library_available) = match self.beets.owned_ids(&rg_ids, &release_ids).await {
-            Ok(h) => (h, true),
-            Err(e) => {
-                tracing::warn!(error = %e, "beets library unavailable; ownership check skipped");
-                (OwnedIds::default(), false)
-            }
-        };
-        let owned = groups
-            .iter()
-            .filter(|g| {
-                held.release_groups.contains(&g.mbid.to_string())
-                    || g.release_mbids
-                        .iter()
-                        .any(|r| held.releases.contains(&r.to_string()))
-            })
-            .map(|g| g.mbid)
-            .collect();
-        (owned, library_available)
+        let l = self.ownership.listing_with_releases(&pairs).await;
+        (l.owned, l.library_available)
     }
 
     /// One page of the artists beets holds, each with the date of the artist's

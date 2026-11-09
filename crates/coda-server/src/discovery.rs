@@ -12,8 +12,8 @@
 
 use std::collections::HashSet;
 
+use crate::ownership::Ownership;
 use anyhow::{Context, Result};
-use coda_beets::BeetsLibrary;
 use coda_core::WantedSource;
 use coda_core::job::{Job, JobQueue};
 use coda_mb::{MbReplica, TypeFilter};
@@ -23,11 +23,11 @@ use uuid::Uuid;
 pub async fn handle_job(
     queue: &JobQueue,
     mb: &MbReplica,
-    beets: &BeetsLibrary,
+    ownership: &Ownership,
     job: Job,
 ) -> Result<()> {
     match job.kind.as_str() {
-        "discover_watch" => run_discover_watch(queue, mb, beets, &job).await,
+        "discover_watch" => run_discover_watch(queue, mb, ownership, &job).await,
         _ => anyhow::bail!("unknown job kind {:?}", job.kind),
     }
 }
@@ -35,7 +35,7 @@ pub async fn handle_job(
 async fn run_discover_watch(
     queue: &JobQueue,
     mb: &MbReplica,
-    beets: &BeetsLibrary,
+    ownership: &Ownership,
     job: &Job,
 ) -> Result<()> {
     let payload: serde_json::Value = serde_json::from_str(&job.payload)
@@ -76,23 +76,14 @@ async fn run_discover_watch(
     let mut owned_count = 0usize;
     let mut added_count = 0usize;
 
+    // One batched decision check for the whole watch. A read that fails
+    // fails the job, which is retried: adding on a guess queues duplicates.
+    let ids: Vec<Uuid> = groups.iter().map(|g| g.mbid).collect();
+    let held = ownership.at_decision(&ids).await?;
+
     for g in &groups {
         let rg_mbid = g.mbid.to_string();
-
-        // Two-step ownership check per AGENTS.md §Stage 3: fast release-group
-        // lookup first (covers 99.5% of beets albums), then the per-release
-        // fallback for the ~0.5% that carry no release-group MBID.
-        let is_owned = if beets.owns_release_group(&rg_mbid, &[]).await?.is_some() {
-            true
-        } else {
-            let releases = mb.release_mbids(g.mbid).await?;
-            beets
-                .owns_release_group(&rg_mbid, &releases)
-                .await?
-                .is_some()
-        };
-
-        if is_owned {
+        if held.contains_key(&g.mbid) {
             owned_count += 1;
         } else {
             let was_new = store
@@ -282,7 +273,8 @@ mod tests {
         let Some(state) = crate::hydrator::live_state().await else {
             return;
         };
-        let (mb, beets) = state.hydrator.sources();
+        let (mb, _) = state.hydrator.sources();
+        let ownership = state.hydrator.ownership();
         let jobs = &state.jobs;
         let id = state
             .store
@@ -332,7 +324,7 @@ mod tests {
             payload: format!(r#"{{"watch_id":{id}}}"#),
             attempts: 1,
         };
-        handle_job(jobs, mb, beets, job.clone()).await.unwrap();
+        handle_job(jobs, mb, ownership, job.clone()).await.unwrap();
 
         let wanted: Vec<String> = sqlx::query_scalar(
             "SELECT rg_mbid FROM wanted WHERE source_watch_id = ?1 ORDER BY rg_mbid",
@@ -360,7 +352,7 @@ mod tests {
 
         // A save during that run queued another: the run must not add a second.
         discover_now(jobs, id, "heavensouls").await.unwrap();
-        handle_job(jobs, mb, beets, job).await.unwrap();
+        handle_job(jobs, mb, ownership, job).await.unwrap();
         let pending = jobs_for(jobs, id)
             .await
             .into_iter()

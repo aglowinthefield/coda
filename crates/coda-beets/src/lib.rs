@@ -156,41 +156,6 @@ impl BeetsLibrary {
         Ok(row.map(|r| OwnedBy::Release(r.get::<String, _>(0))))
     }
 
-    /// Fallback for albums beets holds with no MBID at all (measured: 99 of
-    /// 20,516, i.e. 0.5%). Loads just those rows and compares normalised keys
-    /// in Rust, because beets' SQLite has no normalisation function.
-    ///
-    /// Deliberately separate from [`owns_release_group`]: it is a weaker signal
-    /// and the caller should be able to see which one fired.
-    pub async fn owns_by_name(
-        &self,
-        albumartist: &str,
-        album: &str,
-    ) -> Result<Option<OwnedBy>, Error> {
-        let want = (norm_key(albumartist), norm_key(album));
-        let rows = retry_busy(|| async {
-            sqlx::query(
-                "SELECT albumartist, album FROM albums \
-                 WHERE mb_albumid IS NULL OR mb_albumid = ''",
-            )
-            .fetch_all(&self.pool)
-            .await
-        })
-        .await?;
-
-        for row in rows {
-            let a: String = row.get(0);
-            let b: String = row.get(1);
-            if (norm_key(&a), norm_key(&b)) == want {
-                return Ok(Some(OwnedBy::Name {
-                    albumartist: a,
-                    album: b,
-                }));
-            }
-        }
-        Ok(None)
-    }
-
     /// Which of these release groups are already owned, in one query.
     ///
     /// For list views. A single-album check costs ~6ms, which is fine at a

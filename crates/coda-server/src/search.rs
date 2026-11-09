@@ -70,7 +70,7 @@ pub(crate) trait Catalog {
 
 impl Catalog for MbHydrator {
     async fn owned(&self, rg: Uuid) -> anyhow::Result<Option<OwnedBy>> {
-        self.owned_at_decision(rg).await
+        Ok(self.ownership().at_decision_one(rg).await?)
     }
 
     async fn match_subject(&self, rg: Uuid) -> anyhow::Result<Option<MatchSubject>> {

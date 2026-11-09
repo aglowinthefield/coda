@@ -25,6 +25,7 @@ mod importer_settings;
 mod jobs;
 mod monitor;
 mod owned_sweep;
+mod ownership;
 mod routes;
 mod search;
 mod search_sweep;
@@ -293,7 +294,7 @@ async fn main() -> Result<()> {
     let handler = jobs::CodaJobHandler {
         queue: jobs.clone(),
         mb,
-        beets,
+        ownership: hydrator.ownership().clone(),
         backup_config,
         searcher: slskd.clone().map(|slskd| search::Searcher {
             store: store.clone(),
