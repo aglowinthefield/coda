@@ -2,8 +2,6 @@ import { useEffect, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import {
-  ChevronLeftIcon,
-  ChevronRightIcon,
   Columns3Icon,
   EyeIcon,
   SearchIcon,
@@ -15,6 +13,7 @@ import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-fr
 import { PageHeader } from '@/components/page-header'
 import { SortHead } from '@/components/sort-head'
 import { Button } from '@/components/ui/button'
+import { Pager } from '@/components/pager'
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -310,21 +309,7 @@ export function Library() {
           </TableBody>
         </Table>
       </TableFrame>
-      {pages > 1 && (
-        <nav aria-label="Pages" className="mt-4 flex items-center justify-end gap-2 text-sm">
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => goto(page - 1)}>
-            <ChevronLeftIcon />
-            Previous
-          </Button>
-          <span className="px-2 text-muted-foreground tabular-nums">
-            Page {page} of {pages}
-          </span>
-          <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => goto(page + 1)}>
-            Next
-            <ChevronRightIcon />
-          </Button>
-        </nav>
-      )}
+      <Pager page={page} pages={pages} onPage={goto} />
     </section>
   )
 }

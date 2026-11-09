@@ -1040,9 +1040,13 @@
           {
             "name": "limit",
             "in": "query",
+            "description": "Omit for every row in the state. The UI loads the whole state and\nsorts and pages it in the browser, so a column header orders all of\nit, not one server page.",
             "required": false,
             "schema": {
-              "type": "integer",
+              "type": [
+                "integer",
+                "null"
+              ],
               "format": "int64"
             }
           }

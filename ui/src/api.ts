@@ -141,8 +141,8 @@ export const api = {
 
   watches: () => req<Watch[]>('/api/watches'),
 
-  wanted: (state: WantedState = 'wanted', limit = 50) =>
-    req<WantedItem[]>(`/api/wanted?state=${state}&limit=${limit}`),
+  /** Every row in the state; the Wanted page sorts and pages it locally. */
+  wanted: (state: WantedState = 'wanted') => req<WantedItem[]>(`/api/wanted?state=${state}`),
 
   addWanted: (rg_mbid: string) =>
     req<AddWantedOut>(
