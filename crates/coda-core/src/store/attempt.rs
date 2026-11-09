@@ -34,6 +34,38 @@ pub struct NewCandidate {
     pub verdict: String,
 }
 
+/// Reason code the scorer gives a folder without usable track lengths.  Such
+/// a folder is `below_floor` whatever it scores, so only a person grabs it.
+pub const NO_DURATION_EVIDENCE: &str = "no_duration_evidence";
+
+impl NewCandidate {
+    /// Whether auto-grab may take this candidate under the current `floor`.
+    ///
+    /// The stored verdict compared the score with the floor at search time,
+    /// and goes stale when the floor moves: a 0.989 stored as `below_floor`
+    /// under 0.99 must qualify once the floor is 0.95, and nothing searches
+    /// an item in `candidates` again to rescore it.  So the score is compared
+    /// with today's floor, and the verdict only bars `rejected`, `superseded`
+    /// and `manual_grab` rows and folders without duration evidence.
+    /// Mirrored in SQL by `Store::wanted_awaiting_auto_grab`.
+    pub fn auto_grab_eligible(&self, floor: f64) -> bool {
+        matches!(self.verdict.as_str(), "auto_grab" | "below_floor")
+            && self.score >= floor
+            && !self.has_reason(NO_DURATION_EVIDENCE)
+    }
+
+    /// An unparsable reasons column counts as having the reason, which can
+    /// only make auto-grab more cautious.
+    fn has_reason(&self, code: &str) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Reason {
+            code: String,
+        }
+        serde_json::from_str::<Vec<Reason>>(&self.reasons)
+            .map_or(true, |rs| rs.iter().any(|r| r.code == code))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AttemptRow {
     pub id: i64,
@@ -290,6 +322,32 @@ mod tests {
     use super::*;
     use crate::store::WantedSource;
     use crate::store::test_store;
+
+    #[test]
+    fn auto_grab_eligibility_uses_the_current_floor() {
+        let c = |score: f64, verdict: &str, reasons: &str| NewCandidate {
+            username: "u".into(),
+            remote_folder: "@@u\\Album".into(),
+            files: "[]".into(),
+            score,
+            score_breakdown: "{}".into(),
+            reasons: reasons.into(),
+            matched_release_mbid: None,
+            verdict: verdict.into(),
+        };
+        let ok = r#"[{"code":"duration_match","detail":"","delta":0.5}]"#;
+        let no_lengths = r#"[{"code":"no_duration_evidence","detail":"","delta":0.0}]"#;
+        // Stored under a 0.99 floor, judged under 0.95.
+        assert!(c(0.989, "below_floor", ok).auto_grab_eligible(0.95));
+        assert!(!c(0.989, "below_floor", ok).auto_grab_eligible(0.99));
+        // A raised floor holds back an old auto_grab verdict too.
+        assert!(!c(0.96, "auto_grab", ok).auto_grab_eligible(0.99));
+        assert!(!c(0.99, "below_floor", no_lengths).auto_grab_eligible(0.5));
+        assert!(!c(0.99, "below_floor", "not json").auto_grab_eligible(0.5));
+        for verdict in ["rejected", "superseded", "manual_grab"] {
+            assert!(!c(0.99, verdict, ok).auto_grab_eligible(0.5), "{verdict}");
+        }
+    }
 
     #[tokio::test]
     async fn searches_last_hour_sums_slskd_searches_not_attempts() {
