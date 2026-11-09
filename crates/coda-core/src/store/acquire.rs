@@ -9,7 +9,7 @@
 use sqlx::Row;
 
 use super::Store;
-use super::attempt::{CandidateRow, NewCandidate};
+use super::attempt::{CandidateRow, NO_DURATION_EVIDENCE, NewCandidate};
 use super::grab::{Grab, Handoff, grab_from_row, handoff_from_row};
 use crate::Error;
 
@@ -88,8 +88,10 @@ impl Store {
         .await?)
     }
 
-    /// Items in `candidates` whose latest attempt holds an untried
-    /// `auto_grab` candidate at or above `floor`: grabs that a cap deferred.
+    /// Items in `candidates` whose latest attempt holds an untried candidate
+    /// auto-grab may take at `floor` ([`NewCandidate::auto_grab_eligible`]):
+    /// grabs that a cap deferred, and items searched before the floor was
+    /// lowered.
     pub async fn wanted_awaiting_auto_grab(
         &self,
         floor: f64,
@@ -103,13 +105,16 @@ impl Store {
                    WHERE c.attempt_id = (SELECT a.id FROM attempt a
                                          WHERE a.wanted_id = w.id AND a.finished_at IS NOT NULL
                                          ORDER BY a.started_at DESC, a.id DESC LIMIT 1)
-                     AND c.verdict = 'auto_grab' AND c.score >= ?1
+                     AND c.verdict IN ('auto_grab', 'below_floor') AND c.score >= ?1
+                     AND NOT EXISTS (SELECT 1 FROM json_each(c.reasons) r
+                                     WHERE json_extract(r.value, '$.code') = ?3)
                      AND NOT EXISTS (SELECT 1 FROM grab g WHERE g.candidate_id = c.id))
              ORDER BY w.priority DESC, w.id
              LIMIT ?2",
         )
         .bind(floor)
         .bind(limit)
+        .bind(NO_DURATION_EVIDENCE)
         .fetch_all(&self.pool)
         .await?)
     }

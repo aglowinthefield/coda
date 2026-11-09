@@ -15,7 +15,7 @@ mod wanted;
 mod watch;
 
 pub use acquire::{ACTIVE_GRAB_STATES, CandidateContext};
-pub use attempt::{AttemptResult, AttemptRow, CandidateRow, NewCandidate};
+pub use attempt::{AttemptResult, AttemptRow, CandidateRow, NO_DURATION_EVIDENCE, NewCandidate};
 pub use grab::{ActivityGrab, Grab, Handoff};
 pub use settings::{
     ACQUISITION_PAUSED_KEY, AUTO_GRAB_FLOOR_DEFAULT, AUTO_GRAB_FLOOR_KEY, MAX_ACTIVE_GRABS_KEY,

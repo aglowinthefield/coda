@@ -207,9 +207,9 @@ impl<C: Catalog> Grabber<C> {
         }
         if mode == GrabMode::Auto {
             let floor = self.store.auto_grab_floor().await?;
-            if c.verdict != "auto_grab" || c.score < floor {
+            if !c.auto_grab_eligible(floor) {
                 return refuse(format!(
-                    "auto-grab needs verdict auto_grab and score >= {floor}, got {} {:.2}",
+                    "auto-grab needs score >= {floor} with duration evidence, got {} {:.3}",
                     c.verdict, c.score
                 ));
             }
@@ -268,9 +268,15 @@ impl<C: Catalog> Grabber<C> {
         {
             return self.moved(ctx.wanted_id).await;
         }
-        if mode == GrabMode::Manual && c.verdict != "auto_grab" {
+        // The verdict records who decided: a person, or auto-grab taking a
+        // candidate that was below the floor when it was scored.
+        let decided = match mode {
+            GrabMode::Manual => "manual_grab",
+            GrabMode::Auto => "auto_grab",
+        };
+        if c.verdict != "auto_grab" && c.verdict != decided {
             self.store
-                .set_candidate_verdict(candidate_id, "manual_grab")
+                .set_candidate_verdict(candidate_id, decided)
                 .await?;
         }
         let batch = Uuid::new_v4();
@@ -604,7 +610,7 @@ impl<C: Catalog> Grabber<C> {
         let (left, _) = self.store.untried_candidates(wanted_id).await?;
         Ok(left
             .iter()
-            .find(|c| c.candidate.verdict == "auto_grab" && c.candidate.score >= floor)
+            .find(|c| c.candidate.auto_grab_eligible(floor))
             .map(|c| c.id))
     }
 
@@ -1181,6 +1187,80 @@ pub(crate) mod tests {
         let g = &fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap()[0];
         assert_eq!(g.candidate_id, fx.cands[0]);
         assert_eq!(verdicts(&fx.g).await[0], "auto_grab");
+    }
+
+    /// A stored verdict reflects the floor at search time; lowering the
+    /// floor must reach candidates already stored as `below_floor`, except
+    /// those without duration evidence.
+    #[tokio::test]
+    async fn lowering_the_floor_reaches_stored_below_floor_candidates() {
+        let no_lengths = NewCandidate {
+            reasons: r#"[{"code":"no_duration_evidence","detail":"","delta":0.0}]"#.into(),
+            ..cand(
+                "dora",
+                0.995,
+                "below_floor",
+                files_json(3, "@@dora\\Music\\Album"),
+            )
+        };
+        let fx = fixture(
+            MockTransfers::default(),
+            vec![
+                no_lengths,
+                cand(
+                    "erin",
+                    0.989,
+                    "below_floor",
+                    files_json(3, "@@erin\\Music\\Album"),
+                ),
+                cand(
+                    "finn",
+                    0.90,
+                    "below_floor",
+                    files_json(3, "@@finn\\Music\\Album"),
+                ),
+            ],
+        )
+        .await;
+        let store = &fx.g.store;
+        store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.99")
+            .await
+            .unwrap();
+        assert_eq!(
+            fx.g.auto_grab(fx.wanted).await.unwrap(),
+            None,
+            "0.989 < 0.99"
+        );
+        assert!(
+            store
+                .wanted_awaiting_auto_grab(0.99, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.95")
+            .await
+            .unwrap();
+        assert_eq!(
+            store.wanted_awaiting_auto_grab(0.95, 10).await.unwrap(),
+            [fx.wanted]
+        );
+        let out = fx.g.grab(fx.cands[0], GrabMode::Auto).await.unwrap();
+        assert!(
+            matches!(&out, GrabOutcome::Refused(m) if m.contains("duration evidence")),
+            "{out:?}"
+        );
+        let out = fx.g.auto_grab(fx.wanted).await.unwrap().unwrap();
+        assert!(matches!(out, GrabOutcome::Enqueued { .. }), "{out:?}");
+        let g = &store.grabs_for_wanted(fx.wanted).await.unwrap()[0];
+        assert_eq!(g.candidate_id, fx.cands[1]);
+        assert_eq!(
+            verdicts(&fx.g).await,
+            ["below_floor", "auto_grab", "below_floor"]
+        );
     }
 
     #[tokio::test]

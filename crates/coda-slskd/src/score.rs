@@ -295,7 +295,7 @@ pub fn score_candidate(c: &CandidateFolder, t: &MatchTarget, cfg: &ScoreConfig) 
         Verdict::Rejected
     } else if !duration_ok {
         reasons.push(Reason {
-            code: "no_duration_evidence".into(),
+            code: coda_core::NO_DURATION_EVIDENCE.into(),
             detail: "no usable track lengths; a person decides".into(),
             delta: 0.0,
         });
