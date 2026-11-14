@@ -59,3 +59,5 @@ utoipa-axum = "0.3"
 tower = { version = "0.5", features = ["util"] }
 # The golden-50 capture (search/golden.rs) proxies slskd to record it.
 reqwest.workspace = true
+# The slskd mock decodes the directory it is asked to delete.
+base64 = "0.22"

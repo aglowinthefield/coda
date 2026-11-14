@@ -23,7 +23,7 @@ use std::time::Duration;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use coda_core::{Grab, WantedState};
-use coda_slskd::{EventRecord, Transfer, UserTransfers};
+use coda_slskd::{DirectoryDelete, EventRecord, Transfer, UserTransfers};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -444,11 +444,46 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             return Ok(());
         }
         let writer = self.grabber.gate.try_acquire().await?;
+        // A batch whose transfers are all finished has nothing writing into
+        // its folder, so the half-album left there can go.  Only coda's own
+        // single-segment destination is ever sent to slskd.  Delete before
+        // removing the transfers: a failed delete leaves them listed, so the
+        // next tick tries again.
+        let mut deletable: HashSet<&str> = dropped.keys().map(String::as_str).collect();
+        for t in listed(listing).filter(|t| !t.is_terminal()) {
+            if let Some(b) = &t.batch_id {
+                deletable.remove(b.as_str());
+            }
+        }
+        let mut stuck: HashSet<&str> = HashSet::new();
+        for batch in &deletable {
+            let destination = &dropped[*batch];
+            let safe = our_destination(destination).is_some_and(|(d, _)| &d == destination);
+            if !safe {
+                tracing::warn!(%destination, "not a coda destination; folder left alone");
+                continue;
+            }
+            match writer.delete_download_directory(destination).await {
+                Ok(DirectoryDelete::Deleted) => {
+                    tracing::info!(%destination, "deleted the folder of a dropped grab");
+                }
+                Ok(DirectoryDelete::Missing) => {}
+                Ok(DirectoryDelete::Forbidden) => tracing::warn!(
+                    %destination,
+                    "slskd refused to delete the folder (remote_file_management off?)"
+                ),
+                Err(e) => {
+                    tracing::warn!(%destination, "delete folder: {e:#}");
+                    stuck.insert(batch);
+                }
+            }
+        }
         let mut removed = 0;
-        for t in finished
-            .iter()
-            .filter(|t| t.batch_id.as_ref().is_some_and(|b| dropped.contains(b)))
-        {
+        for t in finished.iter().filter(|t| {
+            t.batch_id
+                .as_deref()
+                .is_some_and(|b| dropped.contains_key(b) && !stuck.contains(b))
+        }) {
             match writer.remove_download(&t.username, &t.id).await {
                 Ok(_) => removed += 1,
                 Err(e) => tracing::warn!(id = %t.id, "remove: {e:#}"),
@@ -1049,12 +1084,22 @@ mod tests {
                 .filter(|l| l.starts_with("REMOVE"))
                 .count()
         };
+        let rmdirs = |fx: &Fx| -> Vec<String> {
+            fx.mock
+                .log()
+                .into_iter()
+                .filter(|l| l.starts_with("RMDIR"))
+                .collect()
+        };
         assert_eq!(removes(&fx), 0, "cancel lands asynchronously in slskd");
+        assert!(rmdirs(&fx).is_empty(), "a transfer was still running");
         m.tick().await.unwrap();
         assert_eq!(removes(&fx), 2);
+        assert_eq!(rmdirs(&fx), [format!("RMDIR {}", grab.destination)]);
         assert!(fx.g.slskd.get_downloads().await.unwrap().is_empty());
         m.tick().await.unwrap();
         assert_eq!(removes(&fx), 2);
+        assert_eq!(rmdirs(&fx).len(), 1, "the folder is deleted once");
         let verdict: String = sqlx::query_scalar("SELECT verdict FROM candidate WHERE id = ?1")
             .bind(fx.cands[0])
             .fetch_one(fx.g.store.pool())
@@ -1064,6 +1109,28 @@ mod tests {
         // bob is auto_grab but the floor is unreachable: wait for a person,
         // and no new search (the list is fresh).
         assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    #[tokio::test]
+    async fn failed_folder_delete_keeps_the_transfers_listed_to_retry() {
+        let fx = fixture(MockTransfers::default(), one_album()).await;
+        let grab = grabbed(&fx).await;
+        let m = monitor(&fx, None);
+        fx.mock.set_batch(&grab.batch_id, |t| {
+            t["state"] = json!("Completed, Cancelled");
+        });
+        fx.g.store
+            .set_grab_state_if(grab.id, "enqueued", "failed", Some("test"))
+            .await
+            .unwrap();
+        *fx.mock.rmdir.lock().unwrap() = 500;
+        m.tick().await.unwrap();
+        assert!(!fx.g.slskd.get_downloads().await.unwrap().is_empty());
+        *fx.mock.rmdir.lock().unwrap() = 204;
+        m.tick().await.unwrap();
+        assert!(fx.g.slskd.get_downloads().await.unwrap().is_empty());
+        let rmdirs = fx.mock.log().into_iter().filter(|l| l.starts_with("RMDIR"));
+        assert_eq!(rmdirs.count(), 2);
     }
 
     #[tokio::test]
