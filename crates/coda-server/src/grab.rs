@@ -790,6 +790,8 @@ pub(crate) mod tests {
         pub delay: Mutex<Duration>,
         /// `createdAt` of batches the mock stores.
         pub created_at: Mutex<String>,
+        /// Status of `DELETE /files/downloads/directories/{dir}`.
+        pub rmdir: Mutex<u16>,
     }
 
     impl Default for MockTransfers {
@@ -805,6 +807,7 @@ pub(crate) mod tests {
                 empty_500: Mutex::new(false),
                 delay: Mutex::new(Duration::ZERO),
                 created_at: Mutex::new("2026-01-01T00:00:00Z".into()),
+                rmdir: Mutex::new(204),
             }
         }
     }
@@ -969,6 +972,19 @@ pub(crate) mod tests {
         StatusCode::NO_CONTENT
     }
 
+    /// Logs the folder slskd would delete, decoded from the base64 segment.
+    async fn rmdir(State(m): State<Arc<MockTransfers>>, Path(dir): Path<String>) -> StatusCode {
+        use base64::Engine;
+        let path = base64::engine::general_purpose::STANDARD
+            .decode(&dir)
+            .unwrap();
+        m.log
+            .lock()
+            .unwrap()
+            .push(format!("RMDIR {}", String::from_utf8(path).unwrap()));
+        StatusCode::from_u16(*m.rmdir.lock().unwrap()).unwrap()
+    }
+
     #[derive(serde::Deserialize)]
     struct Page {
         offset: usize,
@@ -993,6 +1009,7 @@ pub(crate) mod tests {
             .route("/api/v0/transfers/downloads/batches/{id}", get(get_batch))
             .route("/api/v0/transfers/downloads", get(downloads))
             .route("/api/v0/transfers/downloads/{user}/{id}", delete(cancel))
+            .route("/api/v0/files/downloads/directories/{dir}", delete(rmdir))
             .route("/api/v0/events", get(events))
             .with_state(mock.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

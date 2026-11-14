@@ -140,17 +140,19 @@ impl Store {
         Ok(res.rows_affected() == 1)
     }
 
-    /// The grabs, among `batch_ids`, that coda gave up on: their transfers
-    /// in slskd are leftovers to clear from its downloads list.
+    /// The grabs, among `batch_ids`, that coda gave up on, as batch id ->
+    /// destination: their transfers in slskd are leftovers to clear from its
+    /// downloads list, and the destination folder holds files nothing will
+    /// use.
     pub async fn dropped_grab_batches(
         &self,
         batch_ids: &[String],
-    ) -> Result<std::collections::HashSet<String>, Error> {
+    ) -> Result<std::collections::HashMap<String, String>, Error> {
         if batch_ids.is_empty() {
             return Ok(Default::default());
         }
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT batch_id FROM grab
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT batch_id, destination FROM grab
               WHERE state IN ('stalled', 'failed', 'cancelled')
                 AND batch_id IN (SELECT value FROM json_each(?1))",
         )
@@ -443,6 +445,12 @@ mod tests {
             .unwrap();
         let mut dropped: Vec<_> = dropped.into_iter().collect();
         dropped.sort();
-        assert_eq!(dropped, ["batch-a1", "batch-b1"]);
+        assert_eq!(
+            dropped,
+            [
+                ("batch-a1".to_string(), "coda/a1".to_string()),
+                ("batch-b1".to_string(), "coda/b1".to_string())
+            ]
+        );
     }
 }

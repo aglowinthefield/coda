@@ -8,6 +8,7 @@
 //! delete belong to M4 and are reachable only through `gate::WriteGate`.
 
 pub mod client;
+pub mod files;
 pub mod gate;
 pub mod grouper;
 pub mod score;
@@ -15,6 +16,7 @@ pub mod transfers;
 pub mod types;
 
 pub use client::{RetryPolicy, SearchError, SlskdClient};
+pub use files::DirectoryDelete;
 pub use gate::{ACQUISITION_PAUSED_KEY, SlskdWriter, WriteGate, WriteGateError};
 pub use transfers::{
     Batch, DirectoryComplete, ENQUEUE_TIMEOUT, EnqueueBatchRequest, EnqueueFailure, EnqueueFile,

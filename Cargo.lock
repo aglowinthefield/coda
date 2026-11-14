@@ -453,6 +453,7 @@ dependencies = [
  "anyhow",
  "argon2",
  "axum",
+ "base64",
  "chrono",
  "clap",
  "coda-beets",
@@ -484,6 +485,7 @@ name = "coda-slskd"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "clap",
  "coda-core",
  "dotenvy",
