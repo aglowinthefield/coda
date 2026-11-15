@@ -500,7 +500,7 @@
         "tags": [
           "grabs"
         ],
-        "summary": "Clear a stalled or failed grab from Activity's \"Needs attention\".  The\ngrab and its reason stay on the album page.",
+        "summary": "Hide a stalled or failed grab from Activity.  The\ngrab and its reason stay on the album page.",
         "operationId": "dismiss_grab",
         "parameters": [
           {
@@ -1491,7 +1491,7 @@
             "items": {
               "$ref": "#/components/schemas/ActivityItemOut"
             },
-            "description": "Downloaded but not taken by an importer, or stalled or failed with\nnothing replacing it. Newest first."
+            "description": "Downloaded but not taken by an importer. Newest first."
           },
           "downloading": {
             "type": "array",
@@ -1509,7 +1509,7 @@
             "items": {
               "$ref": "#/components/schemas/ActivityItemOut"
             },
-            "description": "Handed off, cancelled, or replaced by a newer grab, most recently\nfinished first."
+            "description": "Handed off, cancelled, stalled or failed, most recently finished\nfirst."
           }
         }
       },

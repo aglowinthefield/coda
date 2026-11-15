@@ -41,11 +41,10 @@ struct ActivityOut {
     paused: bool,
     /// pending, enqueued or downloading, newest first.
     downloading: Vec<ActivityItemOut>,
-    /// Downloaded but not taken by an importer, or stalled or failed with
-    /// nothing replacing it. Newest first.
+    /// Downloaded but not taken by an importer. Newest first.
     attention: Vec<ActivityItemOut>,
-    /// Handed off, cancelled, or replaced by a newer grab, most recently
-    /// finished first.
+    /// Handed off, cancelled, stalled or failed, most recently finished
+    /// first.
     recent: Vec<ActivityItemOut>,
 }
 
@@ -92,9 +91,9 @@ async fn get_activity(
         recent: Vec::new(),
     };
     for g in grabs {
-        let section = match (g.grab.state.as_str(), g.superseded) {
-            ("pending" | "enqueued" | "downloading", _) => &mut out.downloading,
-            ("downloaded", _) | ("stalled" | "failed", false) => &mut out.attention,
+        let section = match g.grab.state.as_str() {
+            "pending" | "enqueued" | "downloading" => &mut out.downloading,
+            "downloaded" => &mut out.attention,
             _ => &mut out.recent,
         };
         let m = Uuid::parse_str(&g.rg_mbid)
@@ -237,28 +236,37 @@ mod tests {
                 .collect()
         };
         assert_eq!(ids(&body, "downloading"), vec![c2]);
+        assert_eq!(ids(&body, "attention"), vec![a2], "only what is on disk");
+        let mut recent = ids(&body, "recent");
+        recent.sort();
         assert_eq!(
-            ids(&body, "attention"),
-            vec![b1, a2],
-            "stalled with no replacement, and on disk"
-        );
-        assert_eq!(
-            ids(&body, "recent"),
-            vec![c1],
-            "replaced by c2, still downloading; a1 is gone because a2 downloaded A"
+            recent,
+            vec![b1, c1],
+            "failures are history; a1 is gone because a2 downloaded A"
         );
         assert!(!ids(&body, "recent").contains(&a1));
         assert_eq!(body["paused"], false);
 
-        let stalled = &body["attention"][0];
+        let stalled = body["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["grab"]["id"] == b1)
+            .unwrap();
         assert_eq!(stalled["peer"], "carol");
         assert_eq!(stalled["remote_folder"], "@@carol\\Music\\Album");
         assert_eq!(stalled["grab"]["state"], "stalled");
         assert_eq!(stalled["grab"]["reason"], "stuck at place 40");
         assert_eq!(stalled["wanted_id"], wb);
-        assert_eq!(body["recent"][0]["superseded"], true);
+        let replaced = body["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["grab"]["id"] == c1)
+            .unwrap();
+        assert_eq!(replaced["superseded"], true);
 
-        // Dismiss clears the stall; a download waiting for import refuses.
+        // Dismiss hides the stall; a download waiting for import refuses.
         let (status, _) = call("POST", format!("/api/grabs/{b1}/dismiss")).await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (status, _) = call("POST", format!("/api/grabs/{a2}/dismiss")).await;

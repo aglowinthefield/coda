@@ -73,13 +73,14 @@ impl Store {
     /// most recently finished ones, newest first.
     ///
     /// "Waiting on a person" is every `downloaded` grab (on disk, not yet
-    /// taken by an importer) and every `stalled` or `failed` grab that no
-    /// newer grab for its wanted item has replaced. Superseded ones count as
-    /// finished, so the list does not grow with every re-source.
+    /// taken by an importer).  A `stalled` or `failed` grab is finished: coda
+    /// does not care which peer supplies an album, so a dead source is no
+    /// reason to interrupt anyone; the album stays wanted and its page says
+    /// why the source was dropped.  Listing them as "needs attention" put 77
+    /// peer-offline failures there on 2026-11-15.
     ///
     /// Left out entirely: grabs the user dismissed, and stalls or failures
-    /// for an album a later grab has since downloaded. The album page still
-    /// lists both with their reasons.
+    /// for an album a later grab has since downloaded.
     pub async fn activity_grabs(&self, recent: i64) -> Result<Vec<ActivityGrab>, Error> {
         let rows = sqlx::query(
             "WITH g AS (
@@ -100,11 +101,9 @@ impl Store {
                JOIN wanted w ON w.id = g.wanted_id
                JOIN candidate c ON c.id = g.candidate_id
               WHERE g.state IN ('pending', 'enqueued', 'downloading', 'downloaded')
-                 OR (g.state IN ('stalled', 'failed') AND NOT g.superseded)
                  OR g.id IN (SELECT id FROM g
                               WHERE state IN ('complete', 'cancelled')
-                                 OR (state IN ('stalled', 'failed') AND superseded
-                                     AND NOT resolved)
+                                 OR (state IN ('stalled', 'failed') AND NOT resolved)
                               ORDER BY COALESCE(finished_at, last_progress_at) DESC
                               LIMIT ?1)
               ORDER BY g.id DESC",
@@ -430,7 +429,7 @@ mod tests {
             first
         );
 
-        // With no room for finished grabs, the superseded failure drops out.
+        // With no room for finished grabs, every failure drops out.
         let live = store.activity_grabs(0).await.unwrap();
         assert_eq!(
             live.iter().map(|g| g.grab.id).collect::<Vec<_>>(),

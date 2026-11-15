@@ -199,7 +199,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Clear a stalled or failed grab from Activity's "Needs attention".  The
+         * Hide a stalled or failed grab from Activity.  The
          *     grab and its reason stay on the album page.
          */
         post: operations["dismiss_grab"];
@@ -561,18 +561,15 @@ export interface components {
         };
         /** @description Grabs grouped by what they need. */
         ActivityOut: {
-            /**
-             * @description Downloaded but not taken by an importer, or stalled or failed with
-             *     nothing replacing it. Newest first.
-             */
+            /** @description Downloaded but not taken by an importer. Newest first. */
             attention: components["schemas"]["ActivityItemOut"][];
             /** @description pending, enqueued or downloading, newest first. */
             downloading: components["schemas"]["ActivityItemOut"][];
             /** @description Acquisition is paused: nothing is enqueued or handed off. */
             paused: boolean;
             /**
-             * @description Handed off, cancelled, or replaced by a newer grab, most recently
-             *     finished first.
+             * @description Handed off, cancelled, stalled or failed, most recently finished
+             *     first.
              */
             recent: components["schemas"]["ActivityItemOut"][];
         };
