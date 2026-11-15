@@ -114,7 +114,7 @@ async fn retry_handoff(State(state): State<Shared>, Path(id): Path<i64>) -> ApiR
     }
 }
 
-/// Clear a stalled or failed grab from Activity's "Needs attention".  The
+/// Hide a stalled or failed grab from Activity.  The
 /// grab and its reason stay on the album page.
 #[utoipa::path(
     post,

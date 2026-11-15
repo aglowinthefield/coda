@@ -15,9 +15,8 @@ function folderName(remote: string) {
 
 function ActivityRow({ item }: { item: ActivityItem }) {
   const dismiss = useDismissGrab()
-  // Only an unresolved stall or failure: a superseded one is already in
-  // Recent, and a downloaded one still has files waiting for the importer.
-  const dismissable = ['stalled', 'failed'].includes(item.grab.state) && !item.superseded
+  // A stall or failure sits in Recent; dismissing hides it from the list.
+  const dismissable = ['stalled', 'failed'].includes(item.grab.state)
   return (
     <li className="flex flex-col gap-2 rounded-lg border bg-card px-4 py-3">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
@@ -111,7 +110,7 @@ export function Activity() {
         items={data?.attention}
       >
         <p className="text-sm text-muted-foreground">
-          Downloaded but not yet taken by the importer, or stalled or failed with no other source tried.
+          Downloaded but not yet taken by the importer.
         </p>
       </Section>
       <Section title="Recent" empty="No finished downloads yet." items={data?.recent} />

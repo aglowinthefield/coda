@@ -16,7 +16,7 @@ export function useActivity() {
   })
 }
 
-/** Clear a stalled or failed grab from "Needs attention". */
+/** Hide a stalled or failed grab from Activity. */
 export function useDismissGrab() {
   const qc = useQueryClient()
   return useMutation({
