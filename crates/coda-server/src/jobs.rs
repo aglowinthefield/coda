@@ -49,8 +49,8 @@ impl JobHandler for CodaJobHandler {
                         anyhow::bail!("backup job scheduled but CODA_BACKUP_DIR not set");
                     };
                     coda_core::backup::run_backup(queue.store().pool(), &config).await?;
-                    let next = chrono::Utc::now() + chrono::Duration::try_hours(24).unwrap();
-                    let next_str = next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let next = time::OffsetDateTime::now_utc() + time::Duration::hours(24);
+                    let next_str = coda_core::clock::to_rfc3339_millis(next);
                     queue.enqueue_at("backup", "{}", &next_str).await?;
                     Ok(())
                 }
@@ -99,17 +99,12 @@ pub(crate) async fn seed(
         .fetch_one(jobs.store().pool())
         .await?;
         if has_pending == 0 {
-            let now = chrono::Utc::now();
-            let mut next = now
-                .date_naive()
-                .and_hms_opt(2, 0, 0)
-                .unwrap()
-                .and_local_timezone(chrono::Utc)
-                .unwrap();
+            let now = time::OffsetDateTime::now_utc();
+            let mut next = now.replace_time(time::macros::time!(02:00));
             if next <= now {
-                next += chrono::Duration::try_days(1).unwrap();
+                next += time::Duration::days(1);
             }
-            let next_str = next.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+            let next_str = coda_core::clock::to_rfc3339_millis(next);
             jobs.enqueue_at("backup", "{}", &next_str).await?;
             tracing::info!(dir = %config.dir.display(), next = %next_str, "scheduled nightly backup");
         }

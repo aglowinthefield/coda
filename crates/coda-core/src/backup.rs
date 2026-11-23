@@ -29,7 +29,11 @@ pub struct BackupConfig {
 ///
 /// Returns the path of the newly created snapshot.
 pub async fn run_backup(pool: &SqlitePool, config: &BackupConfig) -> Result<PathBuf> {
-    let timestamp = chrono::Utc::now().format("%Y%m%d_%H%M%S_%3f");
+    let timestamp = time::OffsetDateTime::now_utc()
+        .format(time::macros::format_description!(
+            "[year][month][day]_[hour][minute][second]_[subsecond digits:3]"
+        ))
+        .expect("UTC timestamps always format");
     let filename = format!("coda-{timestamp}.db");
     let path = config.dir.join(&filename);
 
@@ -130,7 +134,8 @@ async fn count_wanted_by_state(pool: &SqlitePool) -> Result<Vec<(String, i64)>> 
 }
 
 async fn cleanup_old_backups(dir: &Path, retention_days: u32) -> Result<()> {
-    let cutoff = chrono::Utc::now() - chrono::Duration::try_days(retention_days as i64).unwrap();
+    let cutoff = std::time::SystemTime::now()
+        - std::time::Duration::from_secs(u64::from(retention_days) * 24 * 60 * 60);
     let mut entries = tokio::fs::read_dir(dir).await?;
 
     while let Some(entry) = entries.next_entry().await? {
@@ -138,16 +143,11 @@ async fn cleanup_old_backups(dir: &Path, retention_days: u32) -> Result<()> {
         let name = name.to_string_lossy();
         if name.starts_with("coda-") && name.ends_with(".db") {
             let meta = entry.metadata().await?;
-            if let Ok(modified) = meta.modified() {
-                let modified = modified
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let modified_dt = chrono::DateTime::UNIX_EPOCH
-                    + chrono::Duration::try_seconds(modified.as_secs() as i64).unwrap();
-                if modified_dt < cutoff {
-                    tokio::fs::remove_file(entry.path()).await?;
-                    info!(path = %entry.path().display(), "removed old backup");
-                }
+            if let Ok(modified) = meta.modified()
+                && modified < cutoff
+            {
+                tokio::fs::remove_file(entry.path()).await?;
+                info!(path = %entry.path().display(), "removed old backup");
             }
         }
     }

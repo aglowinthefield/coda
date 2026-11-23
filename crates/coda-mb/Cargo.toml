@@ -14,7 +14,7 @@ tracing.workspace = true
 uuid.workspace = true
 # MatchSubject round-trips through the M3 golden fixtures.
 serde.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+time.workspace = true
 
 [dev-dependencies]
 dotenvy.workspace = true

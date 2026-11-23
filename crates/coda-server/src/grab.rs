@@ -718,9 +718,9 @@ fn peer_unreachable(body: &str) -> bool {
 
 /// An RFC 3339 instant (slskd's `createdAt`, coda's own ISO strings).
 fn parse_instant(s: &str) -> Option<SystemTime> {
-    chrono::DateTime::parse_from_rfc3339(s)
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
         .ok()
-        .map(|d| SystemTime::from(d.with_timezone(&chrono::Utc)))
+        .map(SystemTime::from)
 }
 
 fn first_failure(failures: &[EnqueueFailure]) -> String {

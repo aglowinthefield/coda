@@ -13,7 +13,6 @@
 //! that passes without touching the data is how ADR 0002's wrong turns
 //! looked green. Set CODA_SKIP_LIVE=1 to skip deliberately.
 
-use chrono::Datelike;
 use coda_mb::{MbReplica, TypeFilter};
 use uuid::Uuid;
 

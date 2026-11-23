@@ -23,8 +23,8 @@
 //! is 1=Album 2=Single 3=EP 11=Other 12=Broadcast, while the fork's enum is
 //! 0=Album 1=EP 2=Single 3=Broadcast 4=Other).
 
-use chrono::NaiveDate;
 use sqlx::postgres::{PgPool, PgPoolOptions};
+use time::Date;
 use uuid::Uuid;
 
 mod album;
@@ -351,21 +351,20 @@ impl MbReplica {
             return Err(sqlx::Error::RowNotFound.into());
         };
 
-        // Parse `mb_YYYYMMDD` -> NaiveDate.
+        // Parse `mb_YYYYMMDD` -> Date.
         let date_part = schema_name
             .strip_prefix("mb_")
             .ok_or_else(|| sqlx::Error::RowNotFound)?;
-        let snapshot_date = NaiveDate::parse_from_str(date_part, "%Y%m%d").map_err(|e| {
-            sqlx::Error::ColumnDecode {
-                index: "schema_name".into(),
-                source: Box::new(e),
-            }
+        let snapshot_date = Date::parse(
+            date_part,
+            time::macros::format_description!("[year][month][day]"),
+        )
+        .map_err(|e| sqlx::Error::ColumnDecode {
+            index: "schema_name".into(),
+            source: Box::new(e),
         })?;
 
-        let age_days = chrono::Local::now()
-            .date_naive()
-            .signed_duration_since(snapshot_date)
-            .num_days();
+        let age_days = (time::OffsetDateTime::now_utc().date() - snapshot_date).whole_days();
 
         Ok(SnapshotInfo {
             schema_name,
@@ -379,7 +378,7 @@ impl MbReplica {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotInfo {
     pub schema_name: String,
-    pub snapshot_date: NaiveDate,
+    pub snapshot_date: Date,
     pub age_days: i64,
 }
 

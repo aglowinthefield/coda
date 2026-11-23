@@ -21,10 +21,11 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::Context;
-use chrono::{DateTime, Utc};
 use coda_core::{Grab, WantedState};
 use coda_slskd::{DirectoryDelete, EventRecord, Transfer, UserTransfers};
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use crate::grab::{EMPTY_BATCH, GrabMode, GrabOutcome, Grabber, RESUBMIT_AFTER, grab_event};
@@ -63,10 +64,8 @@ struct Cursor {
     ids: Vec<String>,
 }
 
-fn instant(s: &str) -> anyhow::Result<DateTime<Utc>> {
-    Ok(DateTime::parse_from_rfc3339(s)
-        .with_context(|| format!("timestamp {s:?}"))?
-        .with_timezone(&Utc))
+fn instant(s: &str) -> anyhow::Result<OffsetDateTime> {
+    OffsetDateTime::parse(s, &Rfc3339).with_context(|| format!("timestamp {s:?}"))
 }
 
 impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
@@ -159,13 +158,13 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
     async fn consume_events(&self) -> anyhow::Result<()> {
         // An unreadable cursor reads back to the scan limit; handling is
         // idempotent, so that costs time, not correctness.
-        let cursor: Option<(DateTime<Utc>, Vec<String>)> = self
+        let cursor: Option<(OffsetDateTime, Vec<String>)> = self
             .store()
             .get_cursor(CURSOR)
             .await?
             .and_then(|s| serde_json::from_str::<Cursor>(&s).ok())
             .and_then(|c| Some((instant(&c.timestamp).ok()?, c.ids)));
-        let mut fresh: Vec<(DateTime<Utc>, EventRecord)> = Vec::new();
+        let mut fresh: Vec<(OffsetDateTime, EventRecord)> = Vec::new();
         let mut seen = HashSet::new();
         let mut offset = 0;
         'pages: while offset < EVENT_SCAN_LIMIT {
@@ -215,7 +214,7 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             ids.extend(c_ids);
         }
         let next = Cursor {
-            timestamp: newest.to_rfc3339(),
+            timestamp: newest.format(&Rfc3339)?,
             ids,
         };
         self.store()
