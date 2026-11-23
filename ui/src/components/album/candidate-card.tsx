@@ -88,12 +88,17 @@ function Breakdown({ candidate }: { candidate: Candidate }) {
             <tr key={c.name}>
               <td className="py-0.5">
                 <span className="flex items-center gap-1.5">
-                  <span aria-hidden="true" className={cn('size-2 rounded-[2px]', meta?.color ?? 'bg-muted-foreground')} />
+                  <span
+                    aria-hidden="true"
+                    className={cn('size-2 rounded-[2px]', meta?.color ?? 'bg-muted-foreground')}
+                  />
                   {meta?.label ?? c.name}
                 </span>
               </td>
               {c.status === 'insufficient_data' ? (
-                <td colSpan={3} className="py-0.5 text-right text-muted-foreground">no data, weight moved to the rest</td>
+                <td colSpan={3} className="py-0.5 text-right text-muted-foreground">
+                  no data, weight moved to the rest
+                </td>
               ) : (
                 <>
                   <td className="py-0.5 text-right">{penalty ? '' : `${Math.round(c.value * 100)}%`}</td>
@@ -122,7 +127,9 @@ function Files({ candidate }: { candidate: Candidate }) {
             <span className="w-10 shrink-0 text-right text-muted-foreground tabular-nums">
               {m ? `${m.medium}.${m.position}` : ''}
             </span>
-            <span className="min-w-0 flex-1 truncate" title={f.filename}>{fileName(f.filename)}</span>
+            <span className="min-w-0 flex-1 truncate" title={f.filename}>
+              {fileName(f.filename)}
+            </span>
             <span className="shrink-0 text-muted-foreground tabular-nums">
               {f.length != null ? formatDuration(f.length * 1000) : ''}
               {m?.delta_s != null && (
@@ -160,14 +167,21 @@ function GrabButton({ candidate, size }: { candidate: Candidate; size: number })
         <DialogHeader>
           <DialogTitle>Grab this folder?</DialogTitle>
           <DialogDescription>
-            slskd downloads {candidate.files.length} files ({formatBytes(size)}) from {candidate.username}.
-            When every file is in, coda hands the folder to the configured importer.
+            slskd downloads {candidate.files.length} files ({formatBytes(size)}) from {candidate.username}. When every
+            file is in, coda hands the folder to the configured importer.
           </DialogDescription>
         </DialogHeader>
-        <p className="truncate text-sm" title={candidate.remote_folder}>{folderName(candidate.remote_folder)}</p>
+        <p className="truncate text-sm" title={candidate.remote_folder}>
+          {folderName(candidate.remote_folder)}
+        </p>
         {rejected && (
           <p className="text-sm text-destructive">
-            The scorer rejected this folder: {candidate.reasons.filter((r) => r.delta < 0).map((r) => r.detail).join('; ') || 'see the reasons'}.
+            The scorer rejected this folder:{' '}
+            {candidate.reasons
+              .filter((r) => r.delta < 0)
+              .map((r) => r.detail)
+              .join('; ') || 'see the reasons'}
+            .
           </p>
         )}
         <DialogFooter>
@@ -218,14 +232,23 @@ export function CandidateCard({
       <div className="flex gap-4 px-4 pt-3">
         <div className="w-14 shrink-0 text-right">
           <div className="text-xs text-muted-foreground tabular-nums">#{rank}</div>
-          <div className={cn('font-heading text-2xl font-semibold tabular-nums', rejected && 'text-muted-foreground line-through decoration-1')}>
+          <div
+            className={cn(
+              'font-heading text-2xl font-semibold tabular-nums',
+              rejected && 'text-muted-foreground line-through decoration-1',
+            )}
+          >
             {candidate.score.toFixed(2)}
           </div>
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="outline" className={verdict.className}>{verdict.label}</Badge>
-            <span className="truncate font-medium" title={candidate.remote_folder}>{folderName(candidate.remote_folder)}</span>
+            <Badge variant="outline" className={verdict.className}>
+              {verdict.label}
+            </Badge>
+            <span className="truncate font-medium" title={candidate.remote_folder}>
+              {folderName(candidate.remote_folder)}
+            </span>
             {grabbable && candidate.verdict !== 'superseded' && (
               <span className="ml-auto">
                 <GrabButton candidate={candidate} size={size} />
@@ -244,7 +267,11 @@ export function CandidateCard({
                 <span
                   className={cn(
                     'w-12 shrink-0 text-right text-xs tabular-nums',
-                    r.delta > 0.005 ? 'text-state-owned' : r.delta < -0.005 ? 'text-destructive' : 'text-muted-foreground',
+                    r.delta > 0.005
+                      ? 'text-state-owned'
+                      : r.delta < -0.005
+                        ? 'text-destructive'
+                        : 'text-muted-foreground',
                   )}
                 >
                   {signed(r.delta)}

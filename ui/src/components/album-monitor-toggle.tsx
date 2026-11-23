@@ -26,8 +26,8 @@ export function AlbumMonitorToggle({
   // can be paused.
   if (owned && !monitored) return null
   const label = monitored
-      ? 'Monitored: coda searches for it. Switch off to pause.'
-      : 'Not monitored. Switch on to want it.'
+    ? 'Monitored: coda searches for it. Switch off to pause.'
+    : 'Not monitored. Switch on to want it.'
 
   return (
     <Tooltip>

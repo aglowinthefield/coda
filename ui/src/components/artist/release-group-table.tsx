@@ -56,7 +56,9 @@ export function ReleaseGroupTable({ bucket, groups }: { bucket: TypeBucket; grou
                     {g.title}
                   </Link>
                   {bucket === 'Other' && g.primary_type && (
-                    <Badge variant="secondary" className="ml-2 align-middle">{g.primary_type}</Badge>
+                    <Badge variant="secondary" className="ml-2 align-middle">
+                      {g.primary_type}
+                    </Badge>
                   )}
                   {g.secondary_types.map((t) => (
                     <Badge key={t} variant="outline" className="ml-2 align-middle text-muted-foreground">

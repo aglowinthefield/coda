@@ -29,7 +29,11 @@ function Credit({ album }: { album: AlbumData }) {
     <>
       {album.artists.map((a) => (
         <Fragment key={`${a.mbid}-${a.credited_as}`}>
-          <Link to="/artist/$mbid" params={{ mbid: a.mbid }} className="text-foreground hover:text-primary hover:underline underline-offset-4">
+          <Link
+            to="/artist/$mbid"
+            params={{ mbid: a.mbid }}
+            className="text-foreground hover:text-primary hover:underline underline-offset-4"
+          >
             {a.credited_as}
           </Link>
           {a.join_phrase}
@@ -63,16 +67,24 @@ export function Album() {
     placeholderData: keepPreviousData,
     // Poll while a search this page started runs (3 s), or while a download
     // moves (5 s; the monitor itself polls slskd every 15 s).
-    refetchInterval: (q) =>
-      pending ? 3000 : q.state.data?.grabs.some((g) => ACTIVE_GRAB.has(g.state)) ? 5000 : false,
+    refetchInterval: (q) => (pending ? 3000 : q.state.data?.grabs.some((g) => ACTIVE_GRAB.has(g.state)) ? 5000 : false),
   })
 
-  if (album.isPending) return <section className="mx-auto max-w-6xl"><AlbumSkeleton /></section>
+  if (album.isPending)
+    return (
+      <section className="mx-auto max-w-6xl">
+        <AlbumSkeleton />
+      </section>
+    )
   if (album.isError) {
     return (
       <section className="mx-auto max-w-6xl py-16 text-center">
-        <p role="alert" className="text-destructive">{album.error.message}</p>
-        <Link to="/library" className="mt-3 inline-block text-sm text-primary hover:underline">Back to the library</Link>
+        <p role="alert" className="text-destructive">
+          {album.error.message}
+        </p>
+        <Link to="/library" className="mt-3 inline-block text-sm text-primary hover:underline">
+          Back to the library
+        </Link>
       </section>
     )
   }
@@ -110,7 +122,9 @@ export function Album() {
           <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
             <AlbumStatus owned={a.owned} wanted={a.wanted} />
             {types.map((t) => (
-              <Badge key={t} variant="outline" className="text-muted-foreground">{t}</Badge>
+              <Badge key={t} variant="outline" className="text-muted-foreground">
+                {t}
+              </Badge>
             ))}
             {a.first_year && <span className="tabular-nums">{a.first_year}</span>}
             <span>{plural(a.releases.length, 'release')}</span>

@@ -1,11 +1,7 @@
 import { useEffect, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import {
-  Columns3Icon,
-  EyeIcon,
-  SearchIcon,
-} from 'lucide-react'
+import { Columns3Icon, EyeIcon, SearchIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { api, type LibraryArtist, type LibrarySortKey, type SortOrder } from '@/api'
 import { AddArtistDialog } from '@/components/add-artist-dialog'
@@ -284,7 +280,9 @@ export function Library() {
             {artists.isPending && <SkeletonRows columns={span} rows={10} />}
             {artists.isError && (
               <MessageRow columns={span}>
-                <span role="alert" className="text-destructive">{artists.error.message}</span>
+                <span role="alert" className="text-destructive">
+                  {artists.error.message}
+                </span>
               </MessageRow>
             )}
             {artists.data?.artists.length === 0 && (

@@ -23,7 +23,13 @@ export type LibraryArtist = components['schemas']['LibraryArtistOut']
 type LibraryArtistsParams = NonNullable<operations['list_library_artists']['parameters']['query']>
 export type LibrarySortKey = NonNullable<LibraryArtistsParams['sort']>
 export type SortOrder = NonNullable<LibraryArtistsParams['order']>
-export const LIBRARY_SORT_KEYS: readonly LibrarySortKey[] = ['name', 'album_count', 'latest_release', 'mb_latest_release', 'last_added']
+export const LIBRARY_SORT_KEYS: readonly LibrarySortKey[] = [
+  'name',
+  'album_count',
+  'latest_release',
+  'mb_latest_release',
+  'last_added',
+]
 type ArtistSearchOut = components['schemas']['ArtistSearchOut']
 export type ArtistHit = components['schemas']['ArtistSearchHit']
 export type ArtistPage = components['schemas']['ArtistPageOut']
@@ -79,15 +85,12 @@ export interface JobEvent {
 }
 
 // Throws on non-2xx with a readable message.
-async function req<T>(
-  path: string,
-  opts?: RequestInit,
-): Promise<T> {
+async function req<T>(path: string, opts?: RequestInit): Promise<T> {
   const res = await fetch(path, { credentials: 'include', ...opts })
   if (!res.ok) {
     let msg = res.statusText
     try {
-      const body = await res.json() as { error?: string }
+      const body = (await res.json()) as { error?: string }
       if (body.error) msg = body.error
     } catch {
       // ignore
@@ -145,14 +148,11 @@ export const api = {
   wanted: (state: WantedState = 'wanted') => req<WantedItem[]>(`/api/wanted?state=${state}`),
 
   addWanted: (rg_mbid: string) =>
-    req<AddWantedOut>(
-      '/api/wanted',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ rg_mbid }),
-      },
-    ),
+    req<AddWantedOut>('/api/wanted', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ rg_mbid }),
+    }),
 
   /** Open an authenticated SSE stream of job state-change events. */
   events: () => new EventSource('/api/events', { withCredentials: true }),
@@ -164,8 +164,7 @@ export const api = {
       body: JSON.stringify({ kind, mbid, filters }),
     }),
 
-  deleteWatch: (id: number) =>
-    req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
+  deleteWatch: (id: number) => req<void>(`/api/watches/${id}`, { method: 'DELETE' }),
 
   libraryArtists: (q: string, sort: LibrarySortKey, order: SortOrder, limit: number, offset: number) =>
     req<LibraryArtists>(

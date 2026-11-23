@@ -1,9 +1,4 @@
-import {
-  createRootRoute,
-  createRoute,
-  createRouter,
-  redirect,
-} from '@tanstack/react-router'
+import { createRootRoute, createRoute, createRouter, redirect } from '@tanstack/react-router'
 import { Album, type AlbumSearch } from './routes/Album'
 import { Artist } from './routes/Artist'
 import { Label } from './routes/Label'
@@ -111,7 +106,9 @@ const wantedRoute = createRoute({
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/',
-  beforeLoad: () => { throw redirect({ to: '/library' }) },
+  beforeLoad: () => {
+    throw redirect({ to: '/library' })
+  },
   component: () => null,
 })
 

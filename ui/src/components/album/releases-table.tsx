@@ -108,7 +108,9 @@ export function ReleasesTable({
                   )}
                 </TableCell>
                 <TableCell className="text-muted-foreground">{r.country ?? ''}</TableCell>
-                <TableCell className="truncate" title={r.formats.join(', ')}>{r.format ?? ''}</TableCell>
+                <TableCell className="truncate" title={r.formats.join(', ')}>
+                  {r.format ?? ''}
+                </TableCell>
                 <TableCell className="truncate text-muted-foreground" title={labelText(r)}>
                   {r.title && <span className="sr-only">{r.title}: </span>}
                   <ReleaseLabels release={r} />

@@ -73,17 +73,28 @@ export function Label() {
   const current = Math.min(page, pages)
   const rows = visible.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)
   // Any filter change starts again at page 1.
-  const reset = <T,>(set: (v: T) => void) => (v: T) => {
-    set(v)
-    setPage(1)
-  }
+  const reset =
+    <T,>(set: (v: T) => void) =>
+    (v: T) => {
+      set(v)
+      setPage(1)
+    }
 
-  if (label.isPending) return <section className="mx-auto max-w-5xl"><LabelSkeleton /></section>
+  if (label.isPending)
+    return (
+      <section className="mx-auto max-w-5xl">
+        <LabelSkeleton />
+      </section>
+    )
   if (label.isError) {
     return (
       <section className="mx-auto max-w-5xl py-16 text-center">
-        <p role="alert" className="text-destructive">{label.error.message}</p>
-        <Link to="/labels" className="mt-3 inline-block text-sm text-primary hover:underline">Back to labels</Link>
+        <p role="alert" className="text-destructive">
+          {label.error.message}
+        </p>
+        <Link to="/labels" className="mt-3 inline-block text-sm text-primary hover:underline">
+          Back to labels
+        </Link>
       </section>
     )
   }
@@ -94,7 +105,10 @@ export function Label() {
 
   return (
     <section className="mx-auto max-w-5xl">
-      <Link to="/labels" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+      <Link
+        to="/labels"
+        className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+      >
         <ChevronLeftIcon className="size-4" />
         Labels
       </Link>
@@ -106,7 +120,14 @@ export function Label() {
             {facts.join(', ')}
           </p>
         </div>
-        <MonitorWatch key={data.watch?.id ?? 'none'} kind="label" mbid={l.mbid} name={l.name} watch={data.watch} filter={data.filter} />
+        <MonitorWatch
+          key={data.watch?.id ?? 'none'}
+          kind="label"
+          mbid={l.mbid}
+          name={l.name}
+          watch={data.watch}
+          filter={data.filter}
+        />
       </header>
 
       <LibraryUnavailable available={data.library_available} />
@@ -115,10 +136,13 @@ export function Label() {
       <div className="mt-8 mb-5 flex flex-wrap items-center justify-between gap-4">
         <Tabs value={tab} onValueChange={(v) => reset(setTab)(v as TypeTab)}>
           <TabsList aria-label="Release type">
-            <TabsTrigger value="all" className="px-2.5">All <span className="text-muted-foreground tabular-nums">{counts.all}</span></TabsTrigger>
+            <TabsTrigger value="all" className="px-2.5">
+              All <span className="text-muted-foreground tabular-nums">{counts.all}</span>
+            </TabsTrigger>
             {TYPE_BUCKETS.map((b) => (
               <TabsTrigger key={b} value={b} className="px-2.5" disabled={counts[b] === 0}>
-                {BUCKET_TITLE[b].replace(' releases', '')} <span className="text-muted-foreground tabular-nums">{counts[b]}</span>
+                {BUCKET_TITLE[b].replace(' releases', '')}{' '}
+                <span className="text-muted-foreground tabular-nums">{counts[b]}</span>
               </TabsTrigger>
             ))}
           </TabsList>
@@ -138,7 +162,11 @@ export function Label() {
         <InputGroupAddon>
           <SearchIcon />
         </InputGroupAddon>
-        <InputGroupInput placeholder="Filter by title or artist" value={q} onChange={(e) => reset(setQ)(e.target.value)} />
+        <InputGroupInput
+          placeholder="Filter by title or artist"
+          value={q}
+          onChange={(e) => reset(setQ)(e.target.value)}
+        />
       </InputGroup>
 
       {rows.length === 0 ? (

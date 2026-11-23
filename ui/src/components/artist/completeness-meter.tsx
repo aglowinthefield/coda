@@ -58,12 +58,16 @@ export function CompletenessMeter({ page, subject = 'artist' }: { page: MeterPag
       </div>
       {page.truncated && (
         <p className="mt-2 text-sm text-muted-foreground">
-          MusicBrainz lists {page.total_release_groups.toLocaleString()} release groups for this {subject}; these counts cover
-          the {subject === 'artist' ? 'oldest' : 'newest'} {page.release_groups.length.toLocaleString()}.
+          MusicBrainz lists {page.total_release_groups.toLocaleString()} release groups for this {subject}; these counts
+          cover the {subject === 'artist' ? 'oldest' : 'newest'} {page.release_groups.length.toLocaleString()}.
         </p>
       )}
       {groups.length > 0 ? (
-        <div className={cn('mt-4 flex gap-[3px]', dense ? 'max-h-40 flex-wrap overflow-y-auto' : 'h-7')} role="img" aria-label={`${filtered.owned} owned, ${filtered.wanted} wanted, ${filtered.paused} unmonitored, ${missing} missing`}>
+        <div
+          className={cn('mt-4 flex gap-[3px]', dense ? 'max-h-40 flex-wrap overflow-y-auto' : 'h-7')}
+          role="img"
+          aria-label={`${filtered.owned} owned, ${filtered.wanted} wanted, ${filtered.paused} unmonitored, ${missing} missing`}
+        >
           {groups.map((g) => (
             <Link
               key={g.mbid}

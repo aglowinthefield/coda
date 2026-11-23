@@ -94,7 +94,9 @@ export function MonitorWatch({ kind, mbid, name, watch, filter }: MonitorWatchPr
               size="sm"
               className="text-muted-foreground hover:text-destructive"
               disabled={monitor.isPending}
-              onClick={() => monitor.mutate({ kind, mbid, name, watchId: watch.id }, { onSuccess: () => setOpen(false) })}
+              onClick={() =>
+                monitor.mutate({ kind, mbid, name, watchId: watch.id }, { onSuccess: () => setOpen(false) })
+              }
             >
               <EyeOffIcon />
               Stop monitoring

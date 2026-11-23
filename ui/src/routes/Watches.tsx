@@ -173,8 +173,8 @@ export function Watches() {
           <DialogHeader>
             <DialogTitle>Remove {pendingDelete?.name}?</DialogTitle>
             <DialogDescription>
-              coda stops checking this {pendingDelete ? kindLabel(pendingDelete.kind).toLowerCase() : 'watch'} for
-              new releases.
+              coda stops checking this {pendingDelete ? kindLabel(pendingDelete.kind).toLowerCase() : 'watch'} for new
+              releases.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -236,9 +236,7 @@ export function Watches() {
             {addError}
           </p>
         )}
-        {addMutation.isSuccess && (
-          <p className="text-sm text-muted-foreground">Added: {addMutation.data.name}</p>
-        )}
+        {addMutation.isSuccess && <p className="text-sm text-muted-foreground">Added: {addMutation.data.name}</p>}
       </form>
     </section>
   )

@@ -51,12 +51,21 @@ export function Artist() {
     return c
   }, [visible])
 
-  if (artist.isPending) return <section className="mx-auto max-w-5xl"><ArtistSkeleton /></section>
+  if (artist.isPending)
+    return (
+      <section className="mx-auto max-w-5xl">
+        <ArtistSkeleton />
+      </section>
+    )
   if (artist.isError) {
     return (
       <section className="mx-auto max-w-5xl py-16 text-center">
-        <p role="alert" className="text-destructive">{artist.error.message}</p>
-        <Link to="/library" className="mt-3 inline-block text-sm text-primary hover:underline">Back to the library</Link>
+        <p role="alert" className="text-destructive">
+          {artist.error.message}
+        </p>
+        <Link to="/library" className="mt-3 inline-block text-sm text-primary hover:underline">
+          Back to the library
+        </Link>
       </section>
     )
   }
@@ -68,7 +77,10 @@ export function Artist() {
 
   return (
     <section className="mx-auto max-w-5xl">
-      <Link to="/library" className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground">
+      <Link
+        to="/library"
+        className="mb-4 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"
+      >
         <ChevronLeftIcon className="size-4" />
         Library
       </Link>
@@ -81,7 +93,14 @@ export function Artist() {
             {a.sort_name !== a.name && <span className="ml-2 opacity-70">({a.sort_name})</span>}
           </p>
         </div>
-        <MonitorWatch key={page.watch?.id ?? 'none'} kind="artist" mbid={a.mbid} name={a.name} watch={page.watch} filter={page.filter} />
+        <MonitorWatch
+          key={page.watch?.id ?? 'none'}
+          kind="artist"
+          mbid={a.mbid}
+          name={a.name}
+          watch={page.watch}
+          filter={page.filter}
+        />
       </header>
 
       <LibraryUnavailable available={page.library_available} />
@@ -90,10 +109,13 @@ export function Artist() {
       <div className="mt-8 mb-5 flex flex-wrap items-center justify-between gap-4">
         <Tabs value={tab} onValueChange={(v) => setTab(v as TypeTab)}>
           <TabsList aria-label="Release type">
-            <TabsTrigger value="all" className="px-2.5">All <span className="text-muted-foreground tabular-nums">{counts.all}</span></TabsTrigger>
+            <TabsTrigger value="all" className="px-2.5">
+              All <span className="text-muted-foreground tabular-nums">{counts.all}</span>
+            </TabsTrigger>
             {TYPE_BUCKETS.map((b) => (
               <TabsTrigger key={b} value={b} className="px-2.5" disabled={counts[b] === 0}>
-                {BUCKET_TITLE[b].replace(' releases', '')} <span className="text-muted-foreground tabular-nums">{counts[b]}</span>
+                {BUCKET_TITLE[b].replace(' releases', '')}{' '}
+                <span className="text-muted-foreground tabular-nums">{counts[b]}</span>
               </TabsTrigger>
             ))}
           </TabsList>

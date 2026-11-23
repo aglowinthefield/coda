@@ -8,7 +8,18 @@ import { api, type WatchFilters } from '@/api'
  * invalidates all of them rather than patching caches by hand.
  */
 function invalidateMonitoring(qc: QueryClient) {
-  for (const key of ['artist', 'label', 'labels', 'label-search', 'album', 'wanted', 'watches', 'library-artists', 'artist-search', 'activity']) {
+  for (const key of [
+    'artist',
+    'label',
+    'labels',
+    'label-search',
+    'album',
+    'wanted',
+    'watches',
+    'library-artists',
+    'artist-search',
+    'activity',
+  ]) {
     void qc.invalidateQueries({ queryKey: [key] })
   }
 }

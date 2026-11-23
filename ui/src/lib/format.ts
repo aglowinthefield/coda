@@ -52,6 +52,11 @@ export function plural(n: number, one: string, many = `${one}s`): string {
 }
 
 /** What tells two same-named artists apart: type, area, years. */
-export function artistFacts(a: { type?: string | null; area?: string | null; begin_year?: number | null; end_year?: number | null }) {
+export function artistFacts(a: {
+  type?: string | null
+  area?: string | null
+  begin_year?: number | null
+  end_year?: number | null
+}) {
   return [a.type, a.area, lifeSpan(a.begin_year, a.end_year)].filter(Boolean) as string[]
 }

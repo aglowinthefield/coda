@@ -94,9 +94,7 @@ export function Wanted() {
                 </span>
               </MessageRow>
             )}
-            {wanted.data?.length === 0 && (
-              <MessageRow columns={COLUMNS}>No releases in this state.</MessageRow>
-            )}
+            {wanted.data?.length === 0 && <MessageRow columns={COLUMNS}>No releases in this state.</MessageRow>}
             {rows.map((item) => (
               <TableRow key={item.id}>
                 <TableCell className="max-w-0 whitespace-normal">

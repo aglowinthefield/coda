@@ -12,9 +12,15 @@ const STATE: Record<string, { label: string; className: string }> = {
   pending: { label: 'Sending to slskd', className: 'text-state-searching' },
   enqueued: { label: 'Queued', className: 'text-state-grabbing border-state-grabbing/25 bg-state-grabbing/12' },
   downloading: { label: 'Downloading', className: 'text-state-grabbing border-state-grabbing/25 bg-state-grabbing/12' },
-  downloaded: { label: 'Downloaded', className: 'text-state-handed-off border-state-handed-off/25 bg-state-handed-off/12' },
+  downloaded: {
+    label: 'Downloaded',
+    className: 'text-state-handed-off border-state-handed-off/25 bg-state-handed-off/12',
+  },
   complete: { label: 'Handed off', className: 'text-state-owned border-state-owned/25 bg-state-owned/12' },
-  stalled: { label: 'Stalled', className: 'text-state-unavailable border-state-unavailable/25 bg-state-unavailable/12' },
+  stalled: {
+    label: 'Stalled',
+    className: 'text-state-unavailable border-state-unavailable/25 bg-state-unavailable/12',
+  },
   failed: { label: 'Failed', className: 'text-destructive border-destructive/30 bg-destructive/10' },
   cancelled: { label: 'Cancelled', className: 'text-muted-foreground' },
 }
@@ -63,7 +69,9 @@ export function GrabDetail({ grab }: { grab: Grab }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <Badge variant="outline" className={state.className}>{state.label}</Badge>
+        <Badge variant="outline" className={state.className}>
+          {state.label}
+        </Badge>
         <span className="text-muted-foreground" title={new Date(grab.enqueued_at).toLocaleString()}>
           started {relativeTime(grab.enqueued_at)}
         </span>
@@ -86,7 +94,12 @@ export function GrabDetail({ grab }: { grab: Grab }) {
         </div>
       )}
       {grab.reason && (
-        <p className={cn('text-sm', ['failed', 'stalled'].includes(grab.state) ? 'text-destructive' : 'text-muted-foreground')}>
+        <p
+          className={cn(
+            'text-sm',
+            ['failed', 'stalled'].includes(grab.state) ? 'text-destructive' : 'text-muted-foreground',
+          )}
+        >
           {grab.reason}
         </p>
       )}
@@ -94,7 +107,9 @@ export function GrabDetail({ grab }: { grab: Grab }) {
         <p className="text-xs text-muted-foreground">Dismissed from Activity {relativeTime(grab.dismissed_at)}</p>
       )}
       {grab.album_dir && (
-        <p className="truncate text-xs text-muted-foreground" title={grab.album_dir}>{grab.album_dir}</p>
+        <p className="truncate text-xs text-muted-foreground" title={grab.album_dir}>
+          {grab.album_dir}
+        </p>
       )}
       {grab.handoff ? (
         <HandoffLine handoff={grab.handoff} />
@@ -121,7 +136,9 @@ function GrabRow({ grab }: { grab: Grab }) {
 export function Grabs({ grabs }: { grabs: Grab[] }) {
   return (
     <ol className="flex flex-col gap-2">
-      {grabs.map((g) => <GrabRow key={g.id} grab={g} />)}
+      {grabs.map((g) => (
+        <GrabRow key={g.id} grab={g} />
+      ))}
     </ol>
   )
 }

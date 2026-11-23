@@ -18,11 +18,7 @@ export function useSortState<K extends string>(initial?: { key: K; dir: SortDir 
   const [s, setS] = useState<{ key: K | null; dir: SortDir }>(initial ?? { key: null, dir: 'asc' })
   const toggle = (key: K) =>
     setS((cur) =>
-      cur.key !== key
-        ? { key, dir: 'asc' }
-        : cur.dir === 'asc'
-          ? { key, dir: 'desc' }
-          : { key: null, dir: 'asc' },
+      cur.key !== key ? { key, dir: 'asc' } : cur.dir === 'asc' ? { key, dir: 'desc' } : { key: null, dir: 'asc' },
     )
   return { ...s, toggle }
 }

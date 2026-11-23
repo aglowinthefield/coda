@@ -124,12 +124,14 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
   const keySource = clearKey ? (s.api_key.env_set ? 'env' : 'unset') : apiKey.trim() ? 'saved' : s.api_key.source
 
   return (
-    <Section
-      title="Importer"
-      description="Who takes a finished album folder. coda never writes your library itself."
-    >
+    <Section title="Importer" description="Who takes a finished album folder. coda never writes your library itself.">
       <div className="flex flex-col gap-5">
-        <Field label="Importer" source={sourceOf('kind')} onReset={form.kind.override ? () => reset('kind') : undefined} resetLabel={resetLabel('kind')}>
+        <Field
+          label="Importer"
+          source={sourceOf('kind')}
+          onReset={form.kind.override ? () => reset('kind') : undefined}
+          resetLabel={resetLabel('kind')}
+        >
           <Select value={kind} onValueChange={(v) => set('kind', v)}>
             <SelectTrigger className="w-48">
               <SelectValue />
@@ -144,7 +146,12 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
           </Select>
           <p className="text-xs text-muted-foreground">
             {KIND_HELP[kind]}
-            {kind === 'command' && s.command && <> Runs <code>{s.command}</code>.</>}
+            {kind === 'command' && s.command && (
+              <>
+                {' '}
+                Runs <code>{s.command}</code>.
+              </>
+            )}
           </p>
           {kind !== 'command' && (
             <p className="text-xs text-muted-foreground">
@@ -154,7 +161,12 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
         </Field>
 
         {needsUrl && (
-          <Field label="URL" source={sourceOf('url')} onReset={form.url.override ? () => reset('url') : undefined} resetLabel={resetLabel('url')}>
+          <Field
+            label="URL"
+            source={sourceOf('url')}
+            onReset={form.url.override ? () => reset('url') : undefined}
+            resetLabel={resetLabel('url')}
+          >
             <Input
               value={form.url.value}
               placeholder={kind === 'betanin' ? 'http://localhost:9393' : 'http://…'}
@@ -176,8 +188,12 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
               value={apiKey}
               placeholder={
                 clearKey
-                  ? s.api_key.env_set ? 'Will use the key from .env' : 'Will be removed'
-                  : s.api_key.set ? 'Set. Type a new one to replace it.' : 'Not set'
+                  ? s.api_key.env_set
+                    ? 'Will use the key from .env'
+                    : 'Will be removed'
+                  : s.api_key.set
+                    ? 'Set. Type a new one to replace it.'
+                    : 'Not set'
               }
               onChange={(e) => {
                 setApiKey(e.target.value)
@@ -195,7 +211,8 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
           <Field
             label="Operation"
             source={sourceOf('operation')}
-            onReset={form.operation.override ? () => reset('operation') : undefined} resetLabel={resetLabel('operation')}
+            onReset={form.operation.override ? () => reset('operation') : undefined}
+            resetLabel={resetLabel('operation')}
           >
             <Select value={form.operation.value || 'copy'} onValueChange={(v) => set('operation', v)}>
               <SelectTrigger className="w-48">
@@ -203,7 +220,9 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
               </SelectTrigger>
               <SelectContent>
                 {['copy', 'move', 'reflink'].map((op) => (
-                  <SelectItem key={op} value={op}>{op}</SelectItem>
+                  <SelectItem key={op} value={op}>
+                    {op}
+                  </SelectItem>
                 ))}
               </SelectContent>
             </Select>
@@ -214,7 +233,8 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
           <Field
             label="Path map"
             source={sourceOf('path_map')}
-            onReset={form.path_map.override ? () => reset('path_map') : undefined} resetLabel={resetLabel('path_map')}
+            onReset={form.path_map.override ? () => reset('path_map') : undefined}
+            resetLabel={resetLabel('path_map')}
           >
             <Input
               value={form.path_map.value}
@@ -222,15 +242,13 @@ function ImporterForm({ s }: { s: ImporterSettings }) {
               onChange={(e) => set('path_map', e.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              <code>from:to</code>. slskd's download folder, then the same folder as the importer sees it. Leave
-              empty when both see the same path.
+              <code>from:to</code>. slskd's download folder, then the same folder as the importer sees it. Leave empty
+              when both see the same path.
             </p>
           </Field>
         )}
 
-        {s.error && (
-          <p className="text-sm text-destructive">Hand-off is off: {s.error}</p>
-        )}
+        {s.error && <p className="text-sm text-destructive">Hand-off is off: {s.error}</p>}
         {save.error && <p className="text-sm text-destructive">{save.error.message.replace(/^\d+: /, '')}</p>}
         {check && (
           <p

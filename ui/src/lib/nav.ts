@@ -1,4 +1,12 @@
-import { ArrowDownToLineIcon, DiscIcon, EyeIcon, ListMusicIcon, SettingsIcon, TagIcon, type LucideIcon } from 'lucide-react'
+import {
+  ArrowDownToLineIcon,
+  DiscIcon,
+  EyeIcon,
+  ListMusicIcon,
+  SettingsIcon,
+  TagIcon,
+  type LucideIcon,
+} from 'lucide-react'
 
 export interface NavEntry {
   to: '/library' | '/labels' | '/wanted' | '/activity' | '/watches' | '/settings'

@@ -4,7 +4,11 @@ import { formatDuration } from '@/lib/format'
 /** Tracks grouped by medium; disc headings only when there is more than one. */
 export function Tracklist({ tracks, albumArtist }: { tracks: Track[]; albumArtist: string }) {
   if (tracks.length === 0) {
-    return <p className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">MusicBrainz has no tracks for this release.</p>
+    return (
+      <p className="rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground">
+        MusicBrainz has no tracks for this release.
+      </p>
+    )
   }
   const media = new Map<number, Track[]>()
   for (const t of tracks) media.set(t.medium, [...(media.get(t.medium) ?? []), t])
@@ -27,7 +31,10 @@ export function Tracklist({ tracks, albumArtist }: { tracks: Track[]; albumArtis
             )}
             <ol>
               {list.map((t) => (
-                <li key={`${t.medium}-${t.position}`} className="flex items-baseline gap-3 border-b px-4 py-1.5 text-sm last:border-b-0">
+                <li
+                  key={`${t.medium}-${t.position}`}
+                  className="flex items-baseline gap-3 border-b px-4 py-1.5 text-sm last:border-b-0"
+                >
                   <span className="w-7 shrink-0 text-right text-xs text-muted-foreground tabular-nums">{t.number}</span>
                   <span className="min-w-0 flex-1">
                     {t.title}

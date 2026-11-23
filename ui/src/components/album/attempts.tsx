@@ -11,9 +11,15 @@ import { verdictOf } from './verdict'
 
 const OUTCOME: Record<string, { label: string; className: string }> = {
   grabbed: { label: 'Grabbed', className: 'text-state-owned border-state-owned/25 bg-state-owned/12' },
-  candidates: { label: 'Candidates found', className: 'text-state-candidates border-state-candidates/25 bg-state-candidates/12' },
+  candidates: {
+    label: 'Candidates found',
+    className: 'text-state-candidates border-state-candidates/25 bg-state-candidates/12',
+  },
   no_results: { label: 'No results', className: 'text-muted-foreground' },
-  all_rejected: { label: 'All rejected', className: 'text-state-unavailable border-state-unavailable/25 bg-state-unavailable/12' },
+  all_rejected: {
+    label: 'All rejected',
+    className: 'text-state-unavailable border-state-unavailable/25 bg-state-unavailable/12',
+  },
   error: { label: 'Error', className: 'text-destructive border-destructive/30 bg-destructive/10' },
 }
 
@@ -26,7 +32,15 @@ function verdictCounts(a: Attempt) {
   return [...n.entries()].map(([v, k]) => `${k} ${verdictOf(v).label.toLowerCase()}`).join(', ')
 }
 
-function AttemptBlock({ attempt, defaultOpen, grabbable }: { attempt: Attempt; defaultOpen: boolean; grabbable: boolean }) {
+function AttemptBlock({
+  attempt,
+  defaultOpen,
+  grabbable,
+}: {
+  attempt: Attempt
+  defaultOpen: boolean
+  grabbable: boolean
+}) {
   const [open, setOpen] = useState(defaultOpen)
   const [all, setAll] = useState(false)
   const outcome = attempt.outcome ? OUTCOME[attempt.outcome] : null
@@ -35,14 +49,18 @@ function AttemptBlock({ attempt, defaultOpen, grabbable }: { attempt: Attempt; d
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="rounded-xl border bg-muted/20">
       <CollapsibleTrigger className="flex w-full flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xl">
-        <ChevronRightIcon className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')} />
+        <ChevronRightIcon
+          className={cn('size-4 shrink-0 text-muted-foreground transition-transform', open && 'rotate-90')}
+        />
         {attempt.outcome == null ? (
           <Badge variant="outline" className="text-state-searching">
             <LoaderCircleIcon className="animate-spin" />
             Running
           </Badge>
         ) : (
-          <Badge variant="outline" className={outcome?.className}>{outcome?.label ?? attempt.outcome}</Badge>
+          <Badge variant="outline" className={outcome?.className}>
+            {outcome?.label ?? attempt.outcome}
+          </Badge>
         )}
         <span className="font-medium" title={new Date(attempt.started_at).toLocaleString()}>
           {relativeTime(attempt.started_at)}
@@ -73,7 +91,9 @@ function AttemptBlock({ attempt, defaultOpen, grabbable }: { attempt: Attempt; d
         ) : (
           <>
             <ol className="flex flex-col gap-2">
-              {shown.map((c, i) => <CandidateCard key={c.id} candidate={c} rank={i + 1} grabbable={grabbable} />)}
+              {shown.map((c, i) => (
+                <CandidateCard key={c.id} candidate={c} rank={i + 1} grabbable={grabbable} />
+              ))}
             </ol>
             {attempt.candidates.length > FIRST_CANDIDATES && (
               <Button variant="ghost" size="sm" className="mt-2" onClick={() => setAll((v) => !v)}>
@@ -95,7 +115,12 @@ export function Attempts({ attempts, grabbable = false }: { attempts: Attempt[];
   return (
     <div className="flex flex-col gap-3">
       {attempts.map((a, i) => (
-        <AttemptBlock key={a.id} attempt={a} defaultOpen={i === 0} grabbable={grabbable && i === 0 && a.outcome != null} />
+        <AttemptBlock
+          key={a.id}
+          attempt={a}
+          defaultOpen={i === 0}
+          grabbable={grabbable && i === 0 && a.outcome != null}
+        />
       ))}
     </div>
   )

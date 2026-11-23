@@ -21,7 +21,9 @@ export function LibraryCopies({ copies }: { copies: LibraryCopy[] }) {
             <span className="text-muted-foreground tabular-nums">{c.track_count} tracks</span>
           </div>
           <div className="mt-0.5 text-muted-foreground">{quality(c)}</div>
-          {c.path && <div className="mt-1.5 font-mono [overflow-wrap:anywhere] text-xs text-muted-foreground/80">{c.path}</div>}
+          {c.path && (
+            <div className="mt-1.5 font-mono [overflow-wrap:anywhere] text-xs text-muted-foreground/80">{c.path}</div>
+          )}
         </li>
       ))}
     </ul>

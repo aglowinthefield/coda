@@ -35,7 +35,12 @@ export function LabelReleaseTable({ groups, sort }: { groups: LabelReleaseGroup[
             <TableRow key={g.mbid} className={cn(!g.in_filter && !g.owned && !g.wanted && 'text-muted-foreground')}>
               <TableCell className="tabular-nums text-muted-foreground">{g.first_year ?? '—'}</TableCell>
               <TableCell className="truncate">
-                <Link to="/album/$rgMbid" params={{ rgMbid: g.mbid }} className={cn('font-medium', LINK)} title={g.title}>
+                <Link
+                  to="/album/$rgMbid"
+                  params={{ rgMbid: g.mbid }}
+                  className={cn('font-medium', LINK)}
+                  title={g.title}
+                >
                   {g.title}
                 </Link>
                 {g.secondary_types.map((t) => (

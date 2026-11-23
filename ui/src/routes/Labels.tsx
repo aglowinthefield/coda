@@ -102,7 +102,9 @@ export function Labels() {
             {labels.isPending && <SkeletonRows columns={COLUMNS} />}
             {labels.isError && (
               <MessageRow columns={COLUMNS}>
-                <span role="alert" className="text-destructive">{labels.error.message}</span>
+                <span role="alert" className="text-destructive">
+                  {labels.error.message}
+                </span>
               </MessageRow>
             )}
             {labels.data?.labels.length === 0 && (
@@ -111,18 +113,26 @@ export function Labels() {
             {visible?.map((l) => (
               <TableRow key={l.watch.id}>
                 <TableCell className="truncate font-medium">
-                  <Link to="/label/$mbid" params={{ mbid: l.mbid }} className="hover:text-primary hover:underline underline-offset-4">
+                  <Link
+                    to="/label/$mbid"
+                    params={{ mbid: l.mbid }}
+                    className="hover:text-primary hover:underline underline-offset-4"
+                  >
                     {l.name}
                   </Link>
                   {!l.watch.enabled && (
-                    <Badge variant="outline" className="ml-2 text-state-paused">Paused</Badge>
+                    <Badge variant="outline" className="ml-2 text-state-paused">
+                      Paused
+                    </Badge>
                   )}
                 </TableCell>
                 <TableCell>
                   <OwnedCell label={l} />
                 </TableCell>
                 <TableCell className="text-right tabular-nums">{l.filtered.wanted}</TableCell>
-                <TableCell className="text-right tabular-nums text-muted-foreground">{l.total_release_groups}</TableCell>
+                <TableCell className="text-right tabular-nums text-muted-foreground">
+                  {l.total_release_groups}
+                </TableCell>
                 <TableCell className="text-muted-foreground">{lastRun(l)}</TableCell>
               </TableRow>
             ))}

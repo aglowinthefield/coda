@@ -114,9 +114,7 @@ export function AppSidebar() {
                       <span>{item.label}</span>
                     </Link>
                   </SidebarMenuButton>
-                  {item.to === '/activity' && activityCount > 0 && (
-                    <SidebarMenuBadge>{activityCount}</SidebarMenuBadge>
-                  )}
+                  {item.to === '/activity' && activityCount > 0 && <SidebarMenuBadge>{activityCount}</SidebarMenuBadge>}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>
