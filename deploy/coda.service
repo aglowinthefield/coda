@@ -6,11 +6,11 @@
 
 [Unit]
 Description=coda music acquisition manager
-Documentation=file://%h/var/coda/docs/runbook.md
+Documentation=file://%h/code/coda/docs/runbook.md
 
 [Service]
 Type=simple
-WorkingDirectory=%h/var/coda
+WorkingDirectory=%h/code/coda
 
 # coda-server loads .env from WorkingDirectory itself. No EnvironmentFile:
 # systemd does not expand ${CODA_DBPASS} inside CODA_MB_URL, and dotenvy does
@@ -20,9 +20,9 @@ WorkingDirectory=%h/var/coda
 # Bind to loopback. There is no firewall on this host; 0.0.0.0 would be
 # LAN-wide. Tailscale Serve is the remote path.
 Environment=CODA_BIND=127.0.0.1:8770
-Environment=CODA_DB=%h/var/coda/coda.db
+Environment=CODA_DB=%h/code/coda/coda.db
 
-ExecStart=%h/var/coda/target/release/coda-server
+ExecStart=%h/code/coda/target/release/coda-server
 
 # Restart on any non-zero exit. The delay avoids a fast loop against a
 # MusicBrainz container that is still starting (a user unit cannot order

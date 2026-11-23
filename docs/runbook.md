@@ -30,7 +30,7 @@ Set that in `deploy/coda.service` under `[Service]`, then `systemctl --user daem
 
 ## Database location
 
-`coda.db` is at `/home/redbean/var/coda/coda.db` (set by `CODA_DB` in the service file). It is a
+`coda.db` is at `/home/redbean/code/coda/coda.db` (set by `CODA_DB` in the service file). It is a
 SQLite WAL-mode database on the nvme. It holds only MBIDs and coda's own decisions — no audio
 metadata, no `owned` column. All metadata comes from the MusicBrainz replica at query time; all
 ownership from beets' `library.db`.

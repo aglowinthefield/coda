@@ -22,12 +22,12 @@ its -wal.  Pass --baseline with an earlier copy of grab_attempts.json to count
 soularr re-enqueues since then.
 
     python3 scripts/acceptance/m5_compare.py --since 2026-11-04 \
-        --coda ~/var/coda/coda.db \
+        --coda ~/code/coda/coda.db \
         --transfers /kura/slskd-app/data/transfers.db \
         --lidarr /tmp/m5/lidarr.db \
         --attempts ~/docker/mochis/soularr/grab_attempts.json \
         --beets ~/.config/beets/library.db \
-        [--baseline ~/var/coda/m5/grab_attempts-2026-11-04.json]
+        [--baseline ~/code/coda/m5/grab_attempts-2026-11-04.json]
 """
 
 import argparse
