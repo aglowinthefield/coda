@@ -1,0 +1,8 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "sortPackageJson": false,
+  "ignorePatterns": ["dist/", "openapi.json", "src/api-schema.d.ts", "src/components/ui/", "src/hooks/use-mobile.ts"],
+  "semi": false,
+  "singleQuote": true
+}

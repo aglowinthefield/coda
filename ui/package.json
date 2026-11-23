@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "build": "tsrs -b && vite build",
+    "lint": "oxlint && oxfmt --check",
     "preview": "vite preview",
-    "generate": "openapi-typescript openapi.json -o src/api-schema.d.ts"
+    "generate": "openapi-typescript openapi.json -o src/api-schema.d.ts",
+    "format": "oxfmt"
   },
   "dependencies": {
     "@fontsource-variable/bricolage-grotesque": "^5.3.0",
@@ -33,9 +34,11 @@
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "openapi-typescript": "^7.13.0",
-    "oxlint": "^1.81.0",
+    "oxfmt": "0.79.0",
+    "oxlint": "1.94.0",
     "shadcn": "^4.22.1",
     "tailwindcss": "^4.1.11",
+    "tsrs": "7.1.0-beta.tsrs4",
     "typescript": "~6.0.2",
     "vite": "^8.3.0"
   }
