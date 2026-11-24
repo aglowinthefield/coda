@@ -60,31 +60,16 @@ slskd's HTTP API — coda speaks to slskd, never to the Soulseek protocol direct
 ## Setup
 
 ```sh
-cp .env.example .env          # then set CODA_DBPASS
-mkdir -p /kura/coda/pgdata /kura/coda/mb # kura must be mounted first
-docker compose up -d coda-mb  # MusicBrainz replica, 127.0.0.1:5433
-./scripts/import-mb.sh        # ~7.5GB download, 2-4h unattended, resumable
+cp .env.example .env          # then set CODA_DBPASS to the mb-mirror coda role's password
 ```
 
-`import-mb.sh` loads only the 39 tables coda queries (~19 GB) rather than the
-~350 GB full musicbrainz-docker stack. It is idempotent: re-run it any time, and
-`--force-stage <stage>` redoes one stage and everything after it.
-
-The replica lives at `/kura/coda/pgdata`; dumps and resumable import state live
-at `/kura/coda/mb`. Mount kura before starting the container or importing.
-Compose requires both directories to exist. `coda.db` remains on NVMe.
-See [the storage decision](docs/adr/0006-musicbrainz-storage-on-kura.md).
-The last stage, `derive`, builds the per-artist newest-release table the Library's
-"Newest on MusicBrainz" sort reads ([ADR 0009](docs/adr/0009-artist-latest-release-table.md)).
-
-Refreshing is a re-import into a new versioned schema followed by one statement:
-
-```sql
-ALTER ROLE coda SET search_path = mb_20260912, public;
-```
-
-The app never names a schema, so that is the only switch — and rollback is the same
-statement with the previous schema name.
+coda reads MusicBrainz from `mb-mirror`, a musicbrainz-docker replica on the
+tailnet that replicates hourly ([ADR 0011](docs/adr/0011-musicbrainz-from-mb-mirror.md)).
+The role, the `coda` schema, and coda's search indexes there come from
+`crates/coda-mb/mirror-setup.sql`; its header says how to run it. coda-server
+rebuilds the derived tables in the `coda` schema daily, including the per-artist
+newest-release table the Library's "Newest on MusicBrainz" sort reads
+([ADR 0009](docs/adr/0009-artist-latest-release-table.md)).
 
 ### Hand-off
 

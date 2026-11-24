@@ -143,7 +143,7 @@ async fn is_owned(beets: &BeetsLibrary, mb: &MbReplica, rg: &ReleaseGroupRef) ->
 
 fn default_mb_url() -> String {
     let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-    format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+    format!("postgres://coda:{pass}@mb-mirror:5432/musicbrainz_db")
 }
 
 fn default_beets_db() -> PathBuf {
@@ -163,7 +163,9 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     let mb = MbReplica::connect(&cli.mb_url.clone().unwrap_or_else(default_mb_url))
         .await
-        .context("connecting to the MusicBrainz replica (is coda-mb up?)")?;
+        .context(
+            "connecting to the MusicBrainz replica (is mb-mirror reachable over Tailscale?)",
+        )?;
     let beets = BeetsLibrary::open(cli.beets_db.clone().unwrap_or_else(default_beets_db))
         .await
         .context("opening the beets library")?;

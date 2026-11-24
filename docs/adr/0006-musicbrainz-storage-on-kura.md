@@ -1,5 +1,7 @@
 # MusicBrainz mirror storage on kura
 
+Superseded by [ADR 0011](0011-musicbrainz-from-mb-mirror.md): coda no longer hosts a replica.
+
 On 2026-10-14, move the reproducible MusicBrainz replica to `/kura/coda/pgdata`
 and its dumps and resumable import state to `/kura/coda/mb` to recover about
 51 GiB of NVMe space. Kura is online with no known ZFS data errors and 3.6 TiB

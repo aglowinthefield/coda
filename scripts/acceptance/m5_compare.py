@@ -30,6 +30,7 @@ soularr re-enqueues since then.
         [--baseline ~/code/coda/m5/grab_attempts-2026-11-04.json]
 """
 
+import os
 import argparse
 import json
 import sqlite3
@@ -69,8 +70,8 @@ def mb_names(rgs):
               JOIN artist_credit ac ON ac.id = rg.artist_credit
               WHERE rg.gid IN ({ids});"""
     out = subprocess.run(
-        ["docker", "exec", "-i", "coda-mb", "psql", "-v", "ON_ERROR_STOP=1",
-         "-U", "coda", "-d", "coda_mb", "-tA", "-F", "\t"],
+        ["docker", "run", "--rm", "-i", "--network", "host", "postgres:17", "psql", os.environ["CODA_MB_URL"], "-v", "ON_ERROR_STOP=1",
+         "-tA", "-F", "\t"],
         input=sql, capture_output=True, text=True,
     )
     if out.returncode:

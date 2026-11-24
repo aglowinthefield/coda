@@ -28,7 +28,7 @@ fn url() -> String {
     dotenvy::dotenv().ok();
     std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
         let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-        format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+        format!("postgres://coda:{pass}@mb-mirror:5432/musicbrainz_db")
     })
 }
 
@@ -42,7 +42,7 @@ macro_rules! replica {
             }
             Err(e) => panic!(
                 "MusicBrainz replica unreachable: {e}\n\
-                 Is coda-mb running, and is CODA_DBPASS in .env? \
+                 Is mb-mirror reachable over Tailscale, and is CODA_DBPASS in .env? \
                  Set CODA_SKIP_LIVE=1 to skip."
             ),
         }
@@ -57,6 +57,9 @@ fn id(s: &str) -> Uuid {
     Uuid::parse_str(s).expect("valid mbid")
 }
 
+/// The counts were hand-verified against the mb_20261024 dump. The mirror
+/// replicates hourly and labels gain releases, so each is now a floor: a
+/// filter or join bug that drops rows still falls below it.
 #[tokio::test]
 async fn label_counts_match_hand_verified_sql() {
     let mb = replica!();
@@ -69,7 +72,11 @@ async fn label_counts_match_hand_verified_sql() {
         (POSH_ISOLATION, "Posh Isolation", 145),
     ] {
         let got = mb.label_release_groups(id(label), &f).await.expect("query");
-        assert_eq!(got.len(), expected, "{name} release-group count");
+        assert!(
+            got.len() >= expected,
+            "{name}: {} release groups, fewer than mb_20261024's {expected}",
+            got.len()
+        );
     }
 }
 
@@ -97,8 +104,12 @@ async fn filter_actually_filters() {
         .expect("query")
         .len();
 
-    assert_eq!(default_count, 53, "MFM under the default filter");
-    assert_eq!(own_count, 68, "MFM under its own filter");
+    // Floors from mb_20261024; the live mirror only adds to them.
+    assert!(
+        default_count >= 53,
+        "MFM under the default filter: {default_count}"
+    );
+    assert!(own_count >= 68, "MFM under its own filter: {own_count}");
     assert!(
         own_count > default_count,
         "allowing compilations must widen the list"
@@ -187,14 +198,11 @@ async fn snapshot_info_is_present_and_plausible() {
     let mb = replica!();
     let info = mb.snapshot_info().await.expect("snapshot_info");
 
+    assert_eq!(info.schema_name, "musicbrainz");
+    // The mirror replicates hourly; a week means replication has stopped.
     assert!(
-        info.schema_name.starts_with("mb_"),
-        "schema name must start with mb_: {}",
-        info.schema_name
-    );
-    assert!(
-        info.age_days >= 0,
-        "age_days must be non-negative, got {}",
+        (0..=7).contains(&info.age_days),
+        "mirror last replicated {} days ago",
         info.age_days
     );
     assert!(

@@ -24,9 +24,8 @@ Environment=CODA_DB=%h/code/coda/coda.db
 
 ExecStart=%h/code/coda/target/release/coda-server
 
-# Restart on any non-zero exit. The delay avoids a fast loop against a
-# MusicBrainz container that is still starting (a user unit cannot order
-# itself after docker.service).
+# Restart on any non-zero exit. The delay avoids a fast loop while
+# mb-mirror is unreachable, such as before Tailscale is up at boot.
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s

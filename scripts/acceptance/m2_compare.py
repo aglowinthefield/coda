@@ -9,12 +9,13 @@ Inputs are copies, never the live files:
 Lidarr's list is "monitored album of a monitored artist with no track files",
 the same definition data/seed-wanted.tsv was exported with.  Each side's
 extras are classified by the first explanation that fits, using the MB
-replica (docker exec coda-mb psql) for labels and types.
+replica (psql on CODA_MB_URL) for labels and types.
 
     python3 scripts/acceptance/m2_compare.py /tmp/acc/disc.db /tmp/acc/lidarr.db \
         ~/.config/beets/library.db [/tmp/acc/coda-orig.db data/seed-wanted.tsv]
 """
 
+import os
 import hashlib
 import json
 import sqlite3
@@ -27,8 +28,8 @@ SAMPLES = 10
 
 def mb(sql):
     out = subprocess.run(
-        ["docker", "exec", "-i", "coda-mb", "psql", "-v", "ON_ERROR_STOP=1",
-         "-U", "coda", "-d", "coda_mb", "-tA", "-F", "\t"],
+        ["docker", "run", "--rm", "-i", "--network", "host", "postgres:17", "psql", os.environ["CODA_MB_URL"], "-v", "ON_ERROR_STOP=1",
+         "-tA", "-F", "\t"],
         input=sql, capture_output=True, text=True,
     )
     if out.returncode:

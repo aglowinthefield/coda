@@ -434,12 +434,13 @@ mod tests {
         assert_eq!(body["label"]["name"], "Music From Memory");
         assert_eq!(body["watch"], Value::Null);
         assert_eq!(body["filter"]["exclude_various_artists"], true);
+        // Counts are floors from mb_20261024; the live mirror only adds.
         let default = in_filter(&body);
-        assert_eq!(default.len(), 53);
+        assert!(default.len() >= 53, "{}", default.len());
         assert_eq!(default, discovery(coda_mb::TypeFilter::default()).await);
-        assert_eq!(body["completeness"]["filtered"]["total"], 53);
+        assert_eq!(body["completeness"]["filtered"]["total"], default.len());
 
-        // MFM's own watch keeps compilations: 68 groups.
+        // MFM's own watch keeps compilations: 68 groups in mb_20261024.
         let filters = r#"{"primary":["Album","EP"],"excluded_secondary":["Live","DJ-mix"],"official_only":true,"exclude_various_artists":true}"#;
         let id = state
             .store
@@ -455,7 +456,7 @@ mod tests {
         assert_eq!(body["watch"]["id"], id);
         assert_eq!(body["watch"]["discovering"], false);
         let own = in_filter(&body);
-        assert_eq!(own.len(), 68);
+        assert!(own.len() >= 68, "{}", own.len());
         assert_eq!(own, discovery(type_filter_from_json(filters)).await,);
     }
 

@@ -35,9 +35,11 @@ SQLite WAL-mode database on the nvme. It holds only MBIDs and coda's own decisio
 metadata, no `owned` column. All metadata comes from the MusicBrainz replica at query time; all
 ownership from beets' `library.db`.
 
-The MusicBrainz replica lives at `/kura/coda/pgdata`, with dumps and import state at
-`/kura/coda/mb`. Mount kura before `docker compose up -d coda-mb` or running the
-importer. See [ADR 0006](adr/0006-musicbrainz-storage-on-kura.md).
+MusicBrainz comes from `musicbrainz_db` on `mb-mirror` over Tailscale, as the `coda` role
+(`CODA_MB_URL`). If MusicBrainz-backed pages fail, check `tailscale status` and
+`/api/replica`, which reports the mirror's last replication date. After a MusicBrainz schema
+upgrade on the mirror, re-run `crates/coda-mb/mirror-setup.sql`. See
+[ADR 0011](adr/0011-musicbrainz-from-mb-mirror.md).
 
 Do not put `coda.db` on the ZFS kura pool. That pool sits on the Thunderbolt enclosure throwing
 ~3k correctable PCIe errors/day with mirror-0 at 98.9% full.

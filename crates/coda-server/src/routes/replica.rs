@@ -24,8 +24,10 @@ struct ReplicaOut {
 
 /// Return the MusicBrainz replica's snapshot date and freshness.
 ///
-/// `stale` is true when the snapshot is older than 45 days (monthly import
-/// plus two weeks of buffer). The UI shows a warning when this is true.
+/// `snapshot_date` is the day the mirror last applied a replication packet.
+/// `stale` is true when that is more than 2 days ago: the mirror replicates
+/// hourly, so a day's gap is already an outage worth showing. The UI shows a
+/// warning when this is true.
 #[utoipa::path(
     get,
     path = "/api/replica",
@@ -38,7 +40,7 @@ struct ReplicaOut {
 )]
 async fn get_replica(State(state): State<Shared>) -> ApiResult<Json<ReplicaOut>> {
     let info = state.hydrator.snapshot_info().await?;
-    const STALE_THRESHOLD_DAYS: i64 = 45;
+    const STALE_THRESHOLD_DAYS: i64 = 2;
     Ok(Json(ReplicaOut {
         schema_name: info.schema_name.clone(),
         snapshot_date: info.snapshot_date.to_string(),
