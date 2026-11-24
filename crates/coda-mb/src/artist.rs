@@ -74,23 +74,22 @@ impl MbReplica {
     /// wins, which is what puts the grunge Nirvana above the four others.
     /// Elsewhere trigram similarity orders the rest.
     ///
-    /// Indexes: `ix_artist_lower_name` (btree on `lower(name)`,
+    /// Indexes: `coda_artist_lower_name` (btree on the folded name,
     /// `text_pattern_ops`) serves the exact and prefix branches, so neither
-    /// depends on how common the query's trigrams are; `ix_artist_trgm` (GIN
-    /// trigram on `artist.name`) serves the contains branch, `ix_artist_ts`
-    /// the word branch. `artist_alias` has only `ix_artist_alias` (on
-    /// `artist`), so the alias branch is an exact-match seq scan over 549k
-    /// rows (~15 ms, run once thanks to MATERIALIZED). Each fuzzy branch is
-    /// capped at 200 candidates before ranking so a one-letter query cannot
-    /// rank half the table.
+    /// depends on how common the query's trigrams are;
+    /// `coda_artist_lower_trgm` (GIN trigram on the folded name) the contains
+    /// branch; `coda_artist_alias_lower_name` the alias branch; MusicBrainz's
+    /// `artist_idx_txt` and `artist_idx_txt_sort` the word branch. coda adds
+    /// its three to the mirror with `mirror-setup.sql` (ADR 0011). Each fuzzy
+    /// branch is capped at 200 candidates before ranking so a one-letter
+    /// query cannot rank half the table.
     ///
-    /// EXPLAIN ANALYZE against the live replica (warm, limit 5): "the" 18 ms
-    /// (was 300 ms: the exact branch was an uncapped trigram ILIKE that
-    /// rechecked 135k rows), "Boards of Canada" 18 ms, "nirvana" 18 ms,
-    /// "王菲" 18 ms, "faye wong" 17 ms, "鈴木昭男" 18 ms, "aphex" 18 ms,
-    /// "a" 23 ms. The remaining worst case is a query made only of very
-    /// common trigrams, such as "the the" at 177 ms: the contains branch
-    /// rechecks the same 135k trigram hits to find its 55 matches.
+    /// EXPLAIN ANALYZE against the mirror (warm, limit 3, Nov 2026): "the"
+    /// 33 ms, "Boards of Canada" 53 ms, "王菲" 20 ms, "Faye Wong" 29 ms,
+    /// "鈴木昭男" 33 ms, "ólafur arnalds" 61 ms, "aphex" 21 ms, "a" 40 ms.
+    /// The worst case is still a query made only of very common trigrams:
+    /// "the the" at 394 ms (177 ms on the old local replica), where the
+    /// contains branch rechecks 136k trigram hits to find its 55 matches.
     pub async fn search_artists(&self, query: &str, limit: i64) -> Result<Vec<ArtistInfo>, Error> {
         let query = query.trim();
         if query.is_empty() {
@@ -155,12 +154,12 @@ impl MbReplica {
 
 impl MbReplica {
     /// Each artist's newest release group date, packed `YYYYMMDD` with 0 for
-    /// an unknown month or day, from the per-schema `coda_artist_latest_release`
-    /// table that `scripts/mb-derived.sql` builds at import (ADR 0009).
-    /// Artists with no dated release group are absent from the map.
+    /// an unknown month or day, from the `coda.coda_artist_latest_release`
+    /// table that `src/derived.sql` builds (ADR 0009). Artists with no dated
+    /// release group are absent from the map.
     ///
-    /// Fails when the table does not exist, i.e. the live schema predates the
-    /// `derive` stage: re-run `scripts/import-mb.sh` to build it.
+    /// Fails when the table does not exist, i.e. the `mb_derive` job has never
+    /// run against this mirror: [`MbReplica::refresh_derived`] builds it.
     ///
     /// EXPLAIN ANALYZE against the live replica: 4,939 ids by primary key,
     /// see `docs/adr/0009-artist-latest-release-table.md` for the timing.
@@ -217,35 +216,53 @@ fn escape_like(s: &str) -> String {
 
 // $1 raw query, $2 escaped prefix, $3 escaped contains, $4 limit.
 //
-// Rejected shapes, measured: matching aliases with lower(name) = lower($1)
-// costs a parallel seq scan per call (52 ms) and an unbounded contains branch
-// took 4.8 s for "the". The alias branch therefore compares the raw query and
-// its initcap form, which covers how aliases are actually capitalised, and
-// every fuzzy branch is LIMITed. The exact branch was `name ILIKE $1`
-// through the trigram index; a LIMIT cannot help there, since the few exact
-// hits sit among every trigram hit (135k for "the"), so it is an equality on
-// `ix_artist_lower_name` instead (0.03 ms), and the prefix branch a LIKE on
-// the same `text_pattern_ops` index.
+// The mirror's database is C-collated, where lower() and ILIKE fold ASCII
+// only: "ólafur arnalds" missed Ólafur Arnalds. Every comparison therefore
+// folds through `COLLATE "pg_c_utf8"`, written exactly as in the
+// `coda_artist_*` indexes of `mirror-setup.sql`; a different spelling of the
+// expression silently loses the index.
+//
+// Rejected shapes, measured on the old local replica: an unbounded contains
+// branch took 4.8 s for "the", and the exact branch as `name ILIKE $1`
+// through the trigram index rechecked every trigram hit (135k for "the")
+// however few were exact. So the exact branch is an equality and the prefix
+// branch a LIKE, both on `coda_artist_lower_name`, and every fuzzy branch is
+// LIMITed. The word branch uses MusicBrainz's own `mb_simple_tsvector`
+// indexes, which also fold accents.
+//
+// In C, pg_trgm takes trigrams from ASCII letters and digits only, so an
+// all-CJK query has none and the contains branch became a parallel seq scan
+// of `artist` (750 ms for 鈴木昭男). It is skipped for such queries. CJK
+// still matches whole names, prefixes (鈴木昭 finds 鈴木昭男) and
+// aliases; what is lost is a CJK fragment from the middle of a name.
 const SEARCH_SQL: &str = r#"
 WITH alias_hit AS MATERIALIZED (
     SELECT DISTINCT al.artist AS id FROM artist_alias al
-    WHERE al.name::text IN ($1, initcap($1))
+    WHERE lower(al.name COLLATE "pg_c_utf8") = lower($1 COLLATE "pg_c_utf8")
 ), cand AS (
-    (SELECT a.id FROM artist a WHERE lower(a.name) = lower($1))
+    (SELECT a.id FROM artist a
+     WHERE lower(a.name COLLATE "pg_c_utf8") = lower($1 COLLATE "pg_c_utf8"))
     UNION
     (SELECT id FROM alias_hit)
     UNION
-    (SELECT a.id FROM artist a WHERE lower(a.name) LIKE lower($2) LIMIT 200)
+    (SELECT a.id FROM artist a
+     WHERE lower(a.name COLLATE "pg_c_utf8") LIKE lower($2 COLLATE "pg_c_utf8") LIMIT 200)
     UNION
-    (SELECT a.id FROM artist a WHERE char_length($1) >= 3 AND a.name ILIKE $3 LIMIT 200)
+    (SELECT a.id FROM artist a
+     WHERE char_length($1) >= 3
+       AND cardinality(show_trgm($1)) > 0
+       AND lower(a.name COLLATE "pg_c_utf8") LIKE lower($3 COLLATE "pg_c_utf8") LIMIT 200)
     UNION
-    (SELECT a.id FROM artist a WHERE a.ts @@ plainto_tsquery('simple', $1) LIMIT 200)
+    (SELECT a.id FROM artist a
+     WHERE mb_simple_tsvector(a.name) @@ plainto_tsquery('mb_simple', $1)
+        OR mb_simple_tsvector(a.sort_name) @@ plainto_tsquery('mb_simple', $1)
+     LIMIT 200)
 ), ranked AS (
     SELECT a.id,
-        CASE WHEN lower(a.name) = lower($1) THEN 0
-             WHEN lower(a.sort_name) = lower($1)
+        CASE WHEN lower(a.name COLLATE "pg_c_utf8") = lower($1 COLLATE "pg_c_utf8") THEN 0
+             WHEN lower(a.sort_name COLLATE "pg_c_utf8") = lower($1 COLLATE "pg_c_utf8")
                OR a.id IN (SELECT id FROM alias_hit) THEN 1
-             WHEN lower(a.name) LIKE lower($2) THEN 2
+             WHEN lower(a.name COLLATE "pg_c_utf8") LIKE lower($2 COLLATE "pg_c_utf8") THEN 2
              ELSE 3 END AS tier,
         similarity(a.name, $1) AS sim
     FROM cand JOIN artist a ON a.id = cand.id

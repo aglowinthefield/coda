@@ -1,5 +1,4 @@
-# MusicBrainz dumps (~7.5GB) and anything derived from them. Reproducible via
-# scripts/import-mb.sh -- never commit, never back up.
+# MusicBrainz dumps from the retired local import (ADR 0011). Never commit.
 /data/mb/
 
 # Bakery and manual worktrees (<repo>/.worktrees/<task-id>)

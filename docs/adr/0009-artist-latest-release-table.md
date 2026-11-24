@@ -1,5 +1,7 @@
 # ADR 0009: Each artist's newest MusicBrainz release is a table built at import
 
+Since [ADR 0011](0011-musicbrainz-from-mb-mirror.md) the table lives in the `coda` schema on `mb-mirror` and coda-server rebuilds it daily (`mb_derive` job, `crates/coda-mb/src/derived.sql`) instead of at import.
+
 ## Context
 
 The Library sorts by the newest release you own, from beets. Sorting by the

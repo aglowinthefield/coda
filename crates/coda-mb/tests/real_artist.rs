@@ -15,7 +15,7 @@ fn url() -> String {
     dotenvy::dotenv().ok();
     std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
         let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-        format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+        format!("postgres://coda:{pass}@mb-mirror:5432/musicbrainz_db")
     })
 }
 
@@ -29,7 +29,7 @@ macro_rules! replica {
             }
             Err(e) => panic!(
                 "MusicBrainz replica unreachable: {e}\n\
-                 Is coda-mb running, and is CODA_DBPASS in .env? \
+                 Is mb-mirror reachable over Tailscale, and is CODA_DBPASS in .env? \
                  Set CODA_SKIP_LIVE=1 to skip."
             ),
         }
@@ -82,6 +82,36 @@ async fn cjk_name_and_latin_alias_both_find_faye_wong() {
     assert_eq!(
         latin[0].mbid, cjk[0].mbid,
         "the alias must reach the same artist as the native name"
+    );
+}
+
+/// The mirror's database is C-collated, where lower() and ILIKE fold ASCII
+/// only. Typed lowercase, and without the accent, these must still land.
+#[tokio::test]
+async fn search_folds_non_ascii_case_and_accents() {
+    let mb = replica!();
+    let hits = mb.search_artists("ólafur arnalds", 5).await.unwrap();
+    assert_eq!(hits[0].mbid, id("6655955b-1c1e-4bcb-84e4-81bcd9efab30"));
+    assert_eq!(hits[0].name, "Ólafur Arnalds");
+    let hits = mb.search_artists("sigur ros", 5).await.unwrap();
+    assert_eq!(hits[0].mbid, id("f6f2326f-6b25-4170-b89d-e235b25508e8"));
+    assert_eq!(hits[0].name, "Sigur Rós");
+}
+
+/// pg_trgm finds no trigrams in CJK under C, so CJK reaches a name through
+/// the exact and prefix branches. Both must hold.
+#[tokio::test]
+async fn cjk_full_name_and_prefix_find_the_artist() {
+    let mb = replica!();
+    const SUZUKI_AKIO: &str = "71e2ac3d-21b1-447c-8482-09a1ad666f4b";
+    let full = mb.search_artists("鈴木昭男", 5).await.unwrap();
+    assert_eq!(full[0].mbid, id(SUZUKI_AKIO));
+    // "鈴木" alone prefixes 637 names, past the branch's cap of 200.
+    let prefix = mb.search_artists("鈴木昭", 5).await.unwrap();
+    assert!(
+        prefix.iter().any(|a| a.mbid == id(SUZUKI_AKIO)),
+        "{:?}",
+        prefix.iter().map(|a| &a.name).collect::<Vec<_>>()
     );
 }
 

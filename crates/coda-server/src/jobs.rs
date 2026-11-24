@@ -38,6 +38,7 @@ impl JobHandler for CodaJobHandler {
         Box::pin(async move {
             match job.kind.as_str() {
                 "prune_attempts" => prune_attempts(&queue).await,
+                MB_DERIVE => mb_derive(&queue, &mb).await,
                 search_sweep::JOB_KIND => {
                     let grabber = searcher.as_ref().and_then(|s| s.grabber.as_ref());
                     search_sweep::handle(&queue, searcher.is_some(), grabber).await
@@ -74,6 +75,26 @@ async fn prune_attempts(queue: &JobQueue) -> Result<()> {
             .fetch_one(store.pool())
             .await?;
     queue.enqueue_at("prune_attempts", "{}", &next).await?;
+    Ok(())
+}
+
+const MB_DERIVE: &str = "mb_derive";
+
+/// Rebuild coda's derived MusicBrainz tables (ADR 0009) on the mirror, daily.
+///
+/// The mirror replicates hourly, so a daily rebuild keeps "newest in
+/// MusicBrainz" within a day of MusicBrainz itself. The next run is queued
+/// first so a failed rebuild still leaves one scheduled.
+async fn mb_derive(queue: &JobQueue, mb: &MbReplica) -> Result<()> {
+    let next = time::OffsetDateTime::now_utc() + time::Duration::hours(24);
+    queue
+        .enqueue_at(MB_DERIVE, "{}", &coda_core::clock::to_rfc3339_millis(next))
+        .await?;
+    let started = std::time::Instant::now();
+    mb.refresh_derived()
+        .await
+        .context("rebuilding derived MusicBrainz tables")?;
+    tracing::info!(elapsed = ?started.elapsed(), "rebuilt derived MusicBrainz tables");
     Ok(())
 }
 
@@ -114,6 +135,9 @@ pub(crate) async fn seed(
     // running (e.g. after a restart while the job was in flight).
     if !jobs.has_pending_or_running("prune_attempts").await? {
         jobs.enqueue("prune_attempts", "{}").await?;
+    }
+    if !jobs.has_pending_or_running(MB_DERIVE).await? {
+        jobs.enqueue(MB_DERIVE, "{}").await?;
     }
     owned_sweep::seed(jobs).await?;
     search_sweep::seed(jobs).await?;

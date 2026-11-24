@@ -207,12 +207,17 @@ impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for LabelInfo {
 // $1 raw query, $2 escaped prefix, $3 escaped contains, $4 limit. The
 // candidate cap keeps a one-letter query from counting releases for half
 // the table.
+// Folds case through `COLLATE "pg_c_utf8"`, as artist search does and for
+// the same reason: the mirror is C-collated, where ILIKE folds ASCII only.
+// `coda_label_lower_trgm` (mirror-setup.sql) indexes exactly this expression.
 const SEARCH_LABELS_SQL: &str = r#"
 WITH hits AS MATERIALIZED (
-    SELECT l.id, (lower(l.name) = lower($1)) AS exact, (l.name ILIKE $2) AS prefix
+    SELECT l.id,
+        (lower(l.name COLLATE "pg_c_utf8") = lower($1 COLLATE "pg_c_utf8")) AS exact,
+        (lower(l.name COLLATE "pg_c_utf8") LIKE lower($2 COLLATE "pg_c_utf8")) AS prefix
     FROM label l
-    WHERE l.name ILIKE $3
-    ORDER BY lower(l.name) = lower($1) DESC, l.name ILIKE $2 DESC, length(l.name)
+    WHERE lower(l.name COLLATE "pg_c_utf8") LIKE lower($3 COLLATE "pg_c_utf8")
+    ORDER BY 2 DESC, 3 DESC, length(l.name)
     LIMIT 200
 )
 SELECT l.gid AS mbid, l.name, l.comment AS disambiguation, t.name AS label_type,

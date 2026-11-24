@@ -400,8 +400,9 @@ mod tests {
         assert!(top["in_library"].as_i64().unwrap() >= 10, "{top}");
     }
 
-    /// Bach leads 5,779 groups in the replica: the page keeps the oldest
-    /// 2000 and says so, and completeness covers what is listed.
+    /// Bach led 5,779 groups in mb_20261024 and more on the live mirror: the
+    /// page keeps the oldest 2000 and says so, and completeness covers what
+    /// is listed.
     #[tokio::test]
     async fn a_giant_artist_page_is_capped_and_flagged() {
         const BACH: &str = "24f1766e-9635-4d58-a4d4-9413f9f98a4c";
@@ -412,7 +413,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["artist"]["name"], "Johann Sebastian Bach");
         assert_eq!(body["truncated"], true);
-        assert_eq!(body["total_release_groups"], 5779);
+        let total = body["total_release_groups"].as_i64().unwrap();
+        assert!(total >= 5779, "Bach leads {total} groups");
         let groups = body["release_groups"].as_array().unwrap();
         assert_eq!(groups.len(), 2000);
         assert_eq!(body["completeness"]["all"]["total"], 2000);

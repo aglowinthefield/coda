@@ -2,8 +2,8 @@
 //!
 //! This replaces the fork's `MusicBrainzLabel` / `MusicBrainzSeries` import
 //! lists. Those paged `musicbrainz.org/ws/2/release` at 1 req/s with a 500-item
-//! cap and filtered client-side; here it is one indexed SQL query with no cap
-//! and no network.
+//! cap and filtered client-side; here it is one indexed SQL query with no cap,
+//! against the replicated MusicBrainz database on `mb-mirror` (ADR 0011).
 //!
 //! The filter semantics deliberately mirror `MusicBrainzLabelParser` so the
 //! wanted list does not silently change meaning at cutover. The four that
@@ -152,8 +152,9 @@ impl MbReplica {
         Self { pool }
     }
 
-    /// The connection's `search_path` selects which import is live, so no query
-    /// here ever names a schema. Switching imports is one `ALTER ROLE`.
+    /// No query here names a schema. The `coda` role's `search_path` (`coda,
+    /// musicbrainz, public`) finds coda's derived tables and the replicated
+    /// MusicBrainz tables (ADR 0011).
     pub async fn connect(url: &str) -> Result<Self, Error> {
         let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
         Ok(Self { pool })
@@ -332,35 +333,34 @@ impl MbReplica {
         Ok(rows.into_iter().map(|(g,)| g.to_string()).collect())
     }
 
-    /// Read the active MusicBrainz dump snapshot date from the schema name.
+    /// When the mirror last applied a MusicBrainz replication packet.
     ///
-    /// The replica is loaded into a versioned schema (`mb_20260912`) and made
-    /// active via `search_path`. This queries `current_schemas(true)` to find
-    /// the live `mb_*` schema, parses the date from its name, and returns the
-    /// age in days. If no `mb_*` schema is on the search path, the replica is
-    /// either not loaded or switched to a non-versioned schema -- both errors.
+    /// The mirror replicates hourly, so this is the age of its data. Reads
+    /// `replication_control`, the single row MusicBrainz's replication updates,
+    /// and names the schema it lives in. A mirror that has never replicated
+    /// has a NULL date and is an error.
     pub async fn snapshot_info(&self) -> Result<SnapshotInfo, Error> {
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT schema FROM unnest(current_schemas(true)) AS schema \
-             WHERE schema LIKE 'mb_%' LIMIT 1",
+        // As text: the workspace's sqlx has no `time` feature, and the date is
+        // all the UI shows.
+        let row: Option<(String, Option<String>)> = sqlx::query_as(
+            "SELECT n.nspname::text, to_char(rc.last_replication_date AT TIME ZONE 'UTC', 'YYYYMMDD') \
+             FROM replication_control rc \
+             JOIN pg_class c ON c.oid = 'replication_control'::regclass \
+             JOIN pg_namespace n ON n.oid = c.relnamespace",
         )
         .fetch_optional(&self.pool)
         .await?;
 
-        let Some((schema_name,)) = row else {
+        let Some((schema_name, Some(date_part))) = row else {
             return Err(sqlx::Error::RowNotFound.into());
         };
 
-        // Parse `mb_YYYYMMDD` -> Date.
-        let date_part = schema_name
-            .strip_prefix("mb_")
-            .ok_or_else(|| sqlx::Error::RowNotFound)?;
         let snapshot_date = Date::parse(
-            date_part,
+            &date_part,
             time::macros::format_description!("[year][month][day]"),
         )
         .map_err(|e| sqlx::Error::ColumnDecode {
-            index: "schema_name".into(),
+            index: "last_replication_date".into(),
             source: Box::new(e),
         })?;
 
@@ -371,6 +371,27 @@ impl MbReplica {
             snapshot_date,
             age_days,
         })
+    }
+
+    /// Rebuild the tables coda derives from MusicBrainz (`src/derived.sql`,
+    /// ADR 0009) in the `coda` schema. About a minute on the mirror.
+    ///
+    /// Runs on a dedicated connection that is closed on failure rather than
+    /// returned to the pool: the script ends in an explicit transaction, and a
+    /// connection left inside an aborted one would fail every later query.
+    pub async fn refresh_derived(&self) -> Result<(), Error> {
+        let mut conn = self.pool.acquire().await?;
+        match sqlx::raw_sql(include_str!("derived.sql"))
+            .execute(&mut *conn)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                // Best effort: the error being reported is the script's.
+                let _ = conn.close().await;
+                Err(e.into())
+            }
+        }
     }
 }
 

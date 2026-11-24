@@ -18,7 +18,7 @@ fn url() -> String {
     dotenvy::dotenv().ok();
     std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
         let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-        format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+        format!("postgres://coda:{pass}@mb-mirror:5432/musicbrainz_db")
     })
 }
 
@@ -32,7 +32,7 @@ macro_rules! replica {
             }
             Err(e) => panic!(
                 "MusicBrainz replica unreachable: {e}\n\
-                 Is coda-mb running, and is CODA_DBPASS in .env? \
+                 Is mb-mirror reachable over Tailscale, and is CODA_DBPASS in .env? \
                  Set CODA_SKIP_LIVE=1 to skip."
             ),
         }
@@ -76,8 +76,13 @@ async fn page_filter_matches_discovery() {
             .filter(|g| filter.accepts_label(g))
             .map(|g| g.group.mbid)
             .collect();
+        // Floors from mb_20261024; the live mirror only adds to them.
         if expected > 0 {
-            assert_eq!(discovery.len(), expected, "{label} discovery count");
+            assert!(
+                discovery.len() >= expected,
+                "{label} discovery count {} below {expected}",
+                discovery.len()
+            );
         }
         assert_eq!(shown, discovery, "{label}: page filter vs LABEL_SQL");
     }
@@ -175,4 +180,14 @@ async fn batched_groups_match_the_page_query() {
         }
     }
     assert!(batched.is_empty());
+}
+
+/// The mirror is C-collated, where ILIKE folds ASCII only: typed in lower
+/// case, "échos singuliers" must still find Échos Singuliers.
+#[tokio::test]
+async fn search_folds_non_ascii_case() {
+    let mb = replica!();
+    let hits = mb.search_labels("échos singuliers", 5).await.unwrap();
+    assert_eq!(hits[0].mbid, id("caa4eb80-a077-4ba4-ad27-04e14cc03e19"));
+    assert_eq!(hits[0].name, "Échos Singuliers");
 }

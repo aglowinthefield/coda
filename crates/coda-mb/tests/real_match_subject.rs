@@ -13,7 +13,7 @@ fn url() -> String {
     dotenvy::dotenv().ok();
     std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
         let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-        format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+        format!("postgres://coda:{pass}@mb-mirror:5432/musicbrainz_db")
     })
 }
 

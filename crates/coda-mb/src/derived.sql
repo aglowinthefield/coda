@@ -1,18 +1,19 @@
--- Tables coda derives from a loaded MusicBrainz schema (ADR 0009). The caller
--- sets search_path to the target mb_<date> schema first; import-mb.sh runs this
--- as its `derive` stage, and it can be re-run by hand against a live schema:
+-- Tables coda derives from the MusicBrainz mirror (ADR 0009, ADR 0011). The
+-- `coda` role's search_path is `coda, musicbrainz, public`, so the tables below
+-- land in the `coda` schema, which coda owns, and read the replicated tables
+-- in `musicbrainz`. coda-server runs this daily as the `mb_derive` job
+-- (`MbReplica::refresh_derived`); to run it by hand:
 --
---   { echo "SET search_path = mb_20261024, public;"; cat scripts/mb-derived.sql; } |
---     docker exec -i coda-mb psql -v ON_ERROR_STOP=1 -U coda -d coda_mb
+--   psql "$CODA_MB_URL" -v ON_ERROR_STOP=1 -f crates/coda-mb/src/derived.sql
 --
 -- Each table is built under a _new name and swapped in by rename, so a rebuild
--- against the live schema holds its exclusive lock for the rename only, not
--- for the build.
+-- holds its exclusive lock for the rename only, not for the build.
 
 -- Each artist's newest release group, by the group's first release date, for
 -- the Library's "newest in MusicBrainz" sort. Over the 4,939 library artists
 -- the same query took 4.2 s warm and 15 s cold per request; built once for
--- every artist it takes ~26 s (mb_20261024).
+-- every artist it took ~26 s on the local replica (mb_20261024) and 65 s on
+-- the mirror (945,362 artists, November 2026).
 --
 -- "An artist's release groups" means position 0 in the credit, as on the
 -- artist page and in discovery. A group's date is the earliest of its

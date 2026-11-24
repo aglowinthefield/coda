@@ -1,6 +1,6 @@
 # ADR 0002 — A curated MusicBrainz subset, not a full mirror
 
-- **Status:** Accepted, implemented
+- **Status:** Superseded by [ADR 0011](0011-musicbrainz-from-mb-mirror.md)
 - **Date:** 2026-09-15
 - **Implements:** plan Stage 1
 

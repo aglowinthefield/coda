@@ -5,10 +5,11 @@ Strata (issue #17): 20 from watched small labels (one per label), 10 CJK,
 10 multi-disc, 5 mainstream-label, 5 from the rest.  Within a stratum the
 order is sha1(mb_releasegroupid), so the pick is stable across runs and
 uncorrelated with names.  Albums missing from the MB replica are skipped
-(checked through `docker exec coda-mb psql`), as are compilations.
+(checked through psql on `CODA_MB_URL`), as are compilations.
 
 Usage: select_golden.py BEETS_DB WATCH_LABELS_FILE > golden50.tsv
 """
+import os
 import hashlib, re, sqlite3, subprocess, sys
 
 beets, labels_file = sys.argv[1], sys.argv[2]
@@ -31,7 +32,7 @@ for r in sorted(rows, key=lambda r: hashlib.sha1(r[0].encode()).hexdigest()):
 def in_mb(rgs):
     ids = ",".join(f"'{g}'" for g in rgs)
     out = subprocess.run(
-        ["docker", "exec", "-i", "coda-mb", "psql", "-U", "coda", "-d", "coda_mb", "-tA"],
+        ["docker", "run", "--rm", "-i", "--network", "host", "postgres:17", "psql", os.environ["CODA_MB_URL"], "-tA"],
         input=f"SELECT gid FROM release_group WHERE gid::text IN ({ids});",
         capture_output=True, text=True, check=True).stdout
     return {l.strip() for l in out.splitlines() if l.strip()}

@@ -352,8 +352,10 @@ export interface paths {
         };
         /**
          * Return the MusicBrainz replica's snapshot date and freshness.
-         * @description `stale` is true when the snapshot is older than 45 days (monthly import
-         *     plus two weeks of buffer). The UI shows a warning when this is true.
+         * @description `snapshot_date` is the day the mirror last applied a replication packet.
+         *     `stale` is true when that is more than 2 days ago: the mirror replicates
+         *     hourly, so a day's gap is already an outage worth showing. The UI shows a
+         *     warning when this is true.
          */
         get: operations["get_replica"];
         put?: never;

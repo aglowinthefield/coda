@@ -245,7 +245,7 @@ pub(crate) async fn live_state() -> Option<crate::Shared> {
     dotenvy::dotenv().ok();
     let mb_url = std::env::var("CODA_MB_URL").unwrap_or_else(|_| {
         let pass = std::env::var("CODA_DBPASS").unwrap_or_default();
-        format!("postgres://coda:{pass}@localhost:5433/coda_mb")
+        format!("postgres://coda:{pass}@mb-mirror:5432/musicbrainz_db")
     });
     let beets_db = std::env::var("CODA_BEETS_DB").unwrap_or_else(|_| {
         format!(
