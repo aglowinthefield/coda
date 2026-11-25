@@ -4,6 +4,10 @@ A music acquisition manager: it decides what to want, finds it on Soulseek, grab
 and hands the finished folder to the configured importer (betanin, wrtag, or a command). Read `README.md` for the boundary and
 `docs/plan.md` for the milestone your task belongs to before writing code.
 
+## Philosophy
+
+Design decisions here follow [Tom's philosophy](https://github.com/aglowinthefield/skills/blob/main/philosophy/PHILOSOPHY.md), also at `~/code/PHILOSOPHY.md` on mochi. Read it before adding a module, a seam with another project, a loop, a schema change or a test strategy. A `## Departures` section in this file lists where this repo breaks it on purpose.
+
 ## The boundary
 
 coda's job ends when it hands a directory to the configured importer (betanin, wrtag,
