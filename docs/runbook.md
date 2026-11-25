@@ -161,6 +161,66 @@ To deploy now or watch one run:
 
 To stop automatic deploys: `systemctl --user disable --now coda-deploy.timer`.
 
+## Cutover from soularr, soulport and Lidarr (M5, issue #24)
+
+The order is fixed: stop soularr, then soulport, run coda alone for a week, then stop
+Lidarr. Each step removes one thing coda has to replace, and each can be undone with
+`docker compose start <name>` from `~/docker/mochis` until Lidarr goes.
+
+### Gates, all of them before step 1
+
+- `docs/acceptance/m5.md` has a PASS from `scripts/acceptance/m5_compare.py` over the
+  full two-week window.
+- coda hands off for real: `journalctl --user -u coda | grep 'monitor started'` shows
+  `importer="betanin"` (or wrtag), not `"none"`, and
+  `sqlite3 -readonly ~/var/coda/coda.db "select count(*) from handoff where outcome = 'accepted'"`
+  is above zero, with those albums visible in beets.
+- soulport ignores coda's folders (see the soulport note in `docs/acceptance/m5.md`).
+  Otherwise both send the same album to betanin while they overlap.
+
+### 1. Stop soularr
+
+    cd ~/docker/mochis && docker compose stop soularr
+
+Nothing new is enqueued for Lidarr's list from here on. soularr's transfers already queued
+in slskd keep downloading, which is why soulport stays up for now.
+
+### 2. Stop soulport, once soularr's transfers have drained
+
+soularr's transfers have no batch id. Wait until none are still in flight:
+
+    sqlite3 "file:/kura/slskd-app/data/transfers.db?mode=ro" \
+      "select count(*) from Transfers where BatchId is null and Direction = 'Download'
+       and Removed = 0 and State not like 'Completed%'"
+
+When that is 0 and `docker logs --tail 5 soulport` shows only `no new completed downloads`:
+
+    docker compose stop soulport
+
+A soularr transfer that finishes after this is never imported. Hand it to betanin yourself
+or delete it.
+
+### 3. coda alone for a week
+
+In that week, check daily that coda's grabs reach beets (`handoff.outcome`) and that the
+coda page shows no stuck `downloaded` grabs. A problem here sends you back to step 1's
+rollback: `docker compose start soularr soulport`.
+
+### 4. Stop Lidarr
+
+    sqlite3 -readonly ~/docker/mochis/lidarr/lidarr.db ".backup ~/var/coda/m5/lidarr-final.db"
+    docker compose stop lidarr
+
+Keep the backup: it is the only record of Lidarr's monitored list. requestrr is wired to
+Lidarr, so music requests through it stop here (issue #9, `docs/plan.md` open question 1).
+
+### Keeping them stopped
+
+All three are `restart: unless-stopped`, so a stopped container stays stopped across
+reboots, but the next `docker compose up -d` in `~/docker/mochis` starts it again. Once
+the cutover holds, comment the services out of `docker-compose.yml` (or give them
+`profiles: [legacy]`).
+
 ## Installing the service
 
     scripts/install-service.sh
