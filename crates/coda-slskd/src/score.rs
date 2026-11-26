@@ -278,7 +278,8 @@ pub fn score_candidate(c: &CandidateFolder, t: &MatchTarget, cfg: &ScoreConfig) 
         });
     }
 
-    let token_reasons = negative_token_reasons(&c.folder, t);
+    let mut token_reasons = negative_token_reasons(&c.folder, t);
+    token_reasons.extend(title_number_reason(&c.folder, t));
     let penalty: f64 = token_reasons.iter().map(|r| r.delta).sum();
     score += penalty;
     components.push(Component {
@@ -735,6 +736,116 @@ fn negative_token_reasons(folder: &str, t: &MatchTarget) -> Vec<Reason> {
     out
 }
 
+/// Words that put a sequence number after them: "Works Vol. 2".
+const NUMBER_PREFIXES: &[&str] = &[
+    "vol", "volume", "part", "pt", "no", "chapter", "book", "episode", "ep",
+];
+
+/// A wrong-version penalty for a folder that numbers the album differently:
+/// "Texturen III" for "Texturen II" (#124).  Jaro-Winkler scores that pair
+/// 0.95, and a sequel by the same artist can fit the durations, so the title
+/// component alone cannot catch it.  The number is read after the title's
+/// last word, in both names; a folder that never repeats that word, or
+/// repeats it without a number, makes no claim.
+fn title_number_reason(folder: &str, t: &MatchTarget) -> Option<Reason> {
+    let mut parts: Vec<&str> = folder.rsplit('\\').collect();
+    if parts.len() > 1 && crate::grouper::is_disc_folder(parts[0]) {
+        parts.remove(0);
+    }
+    // A `_1` suffix is a second copy of the folder on the peer's disk
+    // ("Weleer (2007)_1"), not a volume.
+    let name = parts[0].trim_end_matches(|c: char| c.is_ascii_digit());
+    let name = name.strip_suffix('_').unwrap_or(parts[0]);
+    let name = norm(&strip_brackets(name));
+    let title = norm(&strip_brackets(&t.title));
+    let name: Vec<&str> = name.split(' ').collect();
+    let title: Vec<&str> = title.split(' ').collect();
+
+    let anchor = title
+        .iter()
+        .rposition(|w| sequence_number(w, false).is_none() && !NUMBER_PREFIXES.contains(w))?;
+    // Every number the title puts after that word: "The Dead Man 2: Return
+    // of the Dead Man" has a 2 after "man", though not at the end.
+    let numbers_after = |words: &[&str]| -> Vec<u32> {
+        (0..words.len())
+            .filter(|&i| words[i] == title[anchor])
+            .filter_map(|i| number_after(words, i))
+            .collect()
+    };
+    let wanted = numbers_after(&title);
+    let found = numbers_after(&name);
+    if found.is_empty() || found.iter().any(|n| wanted.contains(n)) {
+        return None;
+    }
+    let wanted = wanted.first().map_or("none".to_string(), |n| n.to_string());
+    Some(Reason {
+        code: "title_number_mismatch".into(),
+        detail: format!(
+            "folder numbers \"{}\" {}; the release group title has {wanted}",
+            title[anchor], found[0]
+        ),
+        delta: -NEGATIVE_TOKEN_PENALTY,
+    })
+}
+
+/// The sequence number right after `words[i]`, past one prefix word.
+fn number_after(words: &[&str], i: usize) -> Option<u32> {
+    let mut j = i + 1;
+    let prefixed = words.get(j).is_some_and(|w| NUMBER_PREFIXES.contains(w));
+    if prefixed {
+        j += 1;
+    }
+    sequence_number(words.get(j)?, prefixed)
+}
+
+/// 1 to 99, or a Roman numeral.  Four-digit years and bitrates are not
+/// sequence numbers.  A lone `i`, `v` or `x` counts only after a prefix
+/// word: on its own it is more often a word or a letter ("I Still Love You").
+fn sequence_number(w: &str, prefixed: bool) -> Option<u32> {
+    if let Ok(n) = w.parse::<u32>() {
+        return (w.len() <= 2 && n > 0).then_some(n);
+    }
+    if w.len() < 2 && !prefixed {
+        return None;
+    }
+    let value = |c| match c {
+        'i' => Some(1),
+        'v' => Some(5),
+        'x' => Some(10),
+        'l' => Some(50),
+        _ => None,
+    };
+    let digits: Vec<u32> = w.chars().map(value).collect::<Option<_>>()?;
+    let n = digits.iter().enumerate().fold(0i64, |n, (k, &d)| {
+        if digits.get(k + 1).is_some_and(|&next| next > d) {
+            n - d as i64
+        } else {
+            n + d as i64
+        }
+    });
+    // Only the canonical spelling counts, so a word like "lil" is not 49.
+    (n > 0 && to_roman(n as u32) == w).then_some(n as u32)
+}
+
+fn to_roman(mut n: u32) -> String {
+    let mut s = String::new();
+    for (v, r) in [
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ] {
+        while n >= v {
+            s.push_str(r);
+            n -= v;
+        }
+    }
+    s
+}
+
 // ─────────────────────────── 6. Title plausibility ──────────────────────────
 
 /// Weak by weight; it carries the ranking when durations are unavailable.
@@ -972,6 +1083,68 @@ mod tests {
         assert_eq!(reason.delta, -NEGATIVE_TOKEN_PENALTY);
         assert!((studio.score - live.score - NEGATIVE_TOKEN_PENALTY).abs() < 1e-9);
         assert_eq!(live.verdict, Verdict::BelowFloor);
+    }
+
+    /// Grab 429 (#124): a Texturen III folder whose one track fit Texturen II
+    /// within 0.2 s auto-grabbed at 0.987.
+    #[test]
+    fn a_different_sequel_number_is_penalised() {
+        let lengths: Vec<_> = LENGTHS.iter().map(|&l| Some(l as i32)).collect();
+        let score = |title: &str, folder_name: &str| {
+            let mut t = target(vec![release("r", &some(&LENGTHS))]);
+            t.title = title.into();
+            let path = format!(r"@@cectz\Amb\{folder_name}");
+            score_candidate(
+                &folder(&path, &lengths, "flac"),
+                &t,
+                &ScoreConfig::default(),
+            )
+        };
+        let mismatch = |title: &str, folder_name: &str| {
+            codes(&score(title, folder_name)).contains(&"title_number_mismatch")
+        };
+
+        let card = score("Texturen II", "Atom™ - Texturen III [Series 900 2018] flac");
+        let reason = card
+            .reasons
+            .iter()
+            .find(|r| r.code == "title_number_mismatch");
+        assert_eq!(reason.map(|r| r.delta), Some(-NEGATIVE_TOKEN_PENALTY));
+        assert_eq!(card.verdict, Verdict::BelowFloor);
+
+        assert!(!mismatch("Selected Ambient Works Volume II", "SAW Vol. 3"));
+        assert!(mismatch(
+            "Selected Ambient Works Volume II",
+            "Selected Ambient Works Vol. 3"
+        ));
+        assert!(mismatch("Texturen", "Atom - Texturen 2"));
+        assert!(
+            !mismatch("Part 1", "Artist - Part 2"),
+            "no word to anchor on"
+        );
+
+        for (title, folder_name) in [
+            ("Texturen II", "Atom - Texturen II (2016)"),
+            (
+                "Selected Ambient Works Volume II",
+                "Aphex Twin - Selected Ambient Works Vol. 2",
+            ),
+            (
+                "Selected Ambient Works 85-92",
+                "Selected Ambient Works 85-92",
+            ),
+            ("Album", "Artist - Album 2003"),
+            ("Led Zeppelin II", "Led Zeppelin - Led Zeppelin II"),
+            ("I Still Love You", "#ff85f7 - I still love you"),
+            ("Album", "Artist - Album"),
+            ("Weleer", "Machinefabriek - Weleer (2007)_1"),
+            (
+                "Music for ‘The Dead Man 2: Return of the Dead Man’",
+                "Merzbow - Music for ‘The Dead Man 2 Return of the Dead Man’ (1994)",
+            ),
+        ] {
+            assert!(!mismatch(title, folder_name), "{title} vs {folder_name}");
+        }
     }
 
     #[test]
