@@ -92,8 +92,10 @@ count and every length against that release. betanin itself no longer takes coda
 The saved path map in `coda.db`, `/downloads:/slsk-downloads`, still applies: slskd reports
 `/downloads/coda/<id>-<batch>`, and the container mounts that directory at `/slsk-downloads`.
 
-A beets skip exits non-zero, so the grab shows under Activity → Needs attention with beets'
-output and a retry button. A duplicate skip (`duplicate_action: skip`, keyed on albumartist and
+The Imports page lists every hand-off and what became of it, read from the download folders and
+beets on each load. Refused imports can be sent again as another release, and leftover folders
+(already in beets, or with no audio left) can be deleted through slskd, one at a time or all at
+once. A beets skip exits non-zero, so the grab also shows under Activity → Needs attention. A duplicate skip (`duplicate_action: skip`, keyed on albumartist and
 album) exits 0: the hand-off reads as accepted, the folder stays under
 `/media/slsk/downloads/coda/`, and the album's `owned` flag in coda is the check.
 `~/docker/mochis/betanin-slsk/beets/beets.log` has the detail.

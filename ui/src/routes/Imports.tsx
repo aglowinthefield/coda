@@ -1,0 +1,426 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { Trash2Icon } from 'lucide-react'
+import { api, type ImportItem, type ImportResult, type ImportTab } from '@/api'
+import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
+import { PageHeader } from '@/components/page-header'
+import { Pager } from '@/components/pager'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { useDeleteFolder, useDeleteLeftovers, useImportAs, useImports } from '@/hooks/use-imports'
+import { formatBytes, relativeTime } from '@/lib/format'
+import { cn } from '@/lib/utils'
+
+const COLUMNS = 5
+const PER_PAGE = 50
+
+const TABS: { tab: ImportTab; label: string }[] = [
+  { tab: 'all', label: 'All' },
+  { tab: 'imported', label: 'Imported' },
+  { tab: 'owned', label: 'Already owned' },
+  { tab: 'refused', label: 'Refused' },
+  { tab: 'leftover', label: 'Leftover folders' },
+]
+
+const RESULT: Record<ImportResult, { label: string; className: string }> = {
+  imported: { label: 'Imported', className: 'text-state-owned border-state-owned/25 bg-state-owned/12' },
+  owned: { label: 'Already owned', className: 'text-state-paused border-state-paused/25 bg-state-paused/12' },
+  refused: { label: 'Refused', className: 'text-destructive border-destructive/30 bg-destructive/10' },
+  waiting: {
+    label: 'Waiting',
+    className: 'text-state-handed-off border-state-handed-off/25 bg-state-handed-off/12',
+  },
+}
+
+function ResultBadge({ result }: { result: ImportResult }) {
+  const r = RESULT[result]
+  return (
+    <Badge variant="outline" className={r.className}>
+      {r.label}
+    </Badge>
+  )
+}
+
+/** One sentence on what became of the folder. */
+function explain(item: ImportItem): string {
+  switch (item.result) {
+    case 'waiting':
+      return `Waiting for ${item.importer ?? 'the importer'}.`
+    case 'imported':
+      if (!item.leftover) return 'In the library.'
+      return item.folder_bytes === 0
+        ? 'In the library. Its download folder is empty.'
+        : 'In the library. Only non-audio files are left in the folder.'
+    case 'owned':
+      return 'beets already has this album, so it skipped this copy.'
+    case 'refused':
+      return item.outcome === 'failed'
+        ? 'beets refused it.'
+        : 'The importer took it, but beets has nothing for this album and the files are still here.'
+  }
+}
+
+const isEditable = (el: EventTarget | null) =>
+  el instanceof HTMLElement && (el.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName))
+
+export function Imports() {
+  const [tab, setTab] = useState<ImportTab>('refused')
+  const [page, setPage] = useState(1)
+  const [selectedId, setSelectedId] = useState<number | null>(null)
+  const [confirmAll, setConfirmAll] = useState(false)
+  const imports = useImports(tab, page)
+  const deleteAll = useDeleteLeftovers()
+  const data = imports.data
+  const rows = useMemo(() => data?.rows ?? [], [data])
+  const selected = rows.find((r) => r.handoff_id === selectedId) ?? rows[0]
+  const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PER_PAGE))
+
+  // J and K walk the table, like a mail list.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isEditable(e.target) || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.key !== 'j' && e.key !== 'k') return
+      const i = rows.findIndex((r) => r.handoff_id === selected?.handoff_id)
+      const next = rows[Math.min(rows.length - 1, Math.max(0, i + (e.key === 'j' ? 1 : -1)))]
+      if (next) setSelectedId(next.handoff_id)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [rows, selected])
+
+  const count = (t: ImportTab) => data?.counts[t]
+  return (
+    <section className="mx-auto max-w-6xl">
+      <PageHeader title="Imports" />
+      <Tabs
+        value={tab}
+        onValueChange={(v) => {
+          setTab(v as ImportTab)
+          setPage(1)
+          setSelectedId(null)
+        }}
+      >
+        <div className="overflow-x-auto">
+          <TabsList aria-label="Result">
+            {TABS.map(({ tab: t, label }) => (
+              <TabsTrigger key={t} value={t} className="px-2.5">
+                {label}
+                {count(t) != null && (
+                  <span className="text-muted-foreground tabular-nums">{count(t)!.toLocaleString()}</span>
+                )}
+              </TabsTrigger>
+            ))}
+          </TabsList>
+        </div>
+      </Tabs>
+
+      {data && data.counts.leftover > 0 && (
+        <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
+          <span>
+            <b className="tabular-nums">{data.counts.leftover.toLocaleString()}</b> folders on disk with nothing left to
+            import, <b className="tabular-nums">{formatBytes(data.leftover_bytes)}</b>
+          </span>
+          <Button
+            variant="outline"
+            size="sm"
+            className="ml-auto text-destructive"
+            disabled={deleteAll.isPending}
+            onClick={() => setConfirmAll(true)}
+          >
+            <Trash2Icon />
+            Delete all {data.counts.leftover.toLocaleString()}
+          </Button>
+        </div>
+      )}
+
+      <div className="mt-3 grid items-start gap-4 lg:grid-cols-[1fr_360px]">
+        <div>
+          <TableFrame>
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead className="w-28">Result</TableHead>
+                  <TableHead>Album</TableHead>
+                  <TableHead className="w-[30%]">Artist</TableHead>
+                  <TableHead className="w-24 text-right">On disk</TableHead>
+                  <TableHead className="w-28">When</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {imports.isPending && <SkeletonRows columns={COLUMNS} />}
+                {imports.isError && (
+                  <MessageRow columns={COLUMNS}>
+                    <span role="alert" className="text-destructive">
+                      {imports.error.message}
+                    </span>
+                  </MessageRow>
+                )}
+                {data?.rows.length === 0 && <MessageRow columns={COLUMNS}>Nothing here.</MessageRow>}
+                {rows.map((item) => (
+                  <TableRow
+                    key={item.handoff_id}
+                    aria-selected={item.handoff_id === selected?.handoff_id}
+                    onClick={() => setSelectedId(item.handoff_id)}
+                    className={cn(
+                      'cursor-default',
+                      item.handoff_id === selected?.handoff_id && 'bg-primary/10 hover:bg-primary/10',
+                    )}
+                  >
+                    <TableCell>
+                      <ResultBadge result={item.result} />
+                    </TableCell>
+                    <TableCell className="max-w-0 truncate font-medium" title={item.title ?? item.folder}>
+                      {item.title ?? item.folder}
+                    </TableCell>
+                    <TableCell className="max-w-0 truncate text-muted-foreground" title={item.artist ?? undefined}>
+                      {item.artist}
+                    </TableCell>
+                    <TableCell className="text-right text-muted-foreground tabular-nums">
+                      {item.folder_bytes != null ? formatBytes(item.folder_bytes) : 'Gone'}
+                    </TableCell>
+                    <TableCell
+                      className="text-muted-foreground tabular-nums"
+                      title={new Date(item.at).toLocaleString()}
+                    >
+                      {relativeTime(item.at)}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </TableFrame>
+          <div className="mt-3 flex items-center justify-between gap-2 text-sm text-muted-foreground tabular-nums">
+            <span>
+              {data && `${data.total.toLocaleString()} ${data.total === 1 ? 'hand-off' : 'hand-offs'}`}
+              <span className="ml-3 hidden text-xs sm:inline">
+                <kbd className="rounded border px-1 font-mono">J</kbd>{' '}
+                <kbd className="rounded border px-1 font-mono">K</kbd> next and previous
+              </span>
+            </span>
+            <Pager
+              page={page}
+              pages={pages}
+              onPage={(p) => {
+                setPage(p)
+                setSelectedId(null)
+              }}
+              className=""
+            />
+          </div>
+        </div>
+        {selected ? <DetailPane key={selected.handoff_id} item={selected} /> : null}
+      </div>
+
+      <Dialog open={confirmAll} onOpenChange={setConfirmAll}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete {data?.counts.leftover.toLocaleString()} leftover folders?</DialogTitle>
+            <DialogDescription>
+              Each holds an album beets already has, or only the artwork and logs an import left behind. This frees{' '}
+              {data && formatBytes(data.leftover_bytes)} and can't be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={deleteAll.isPending}
+              onClick={() => deleteAll.mutate(undefined, { onSettled: () => setConfirmAll(false) })}
+            >
+              {deleteAll.isPending ? 'Deleting…' : 'Delete folders'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </section>
+  )
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function DetailPane({ item }: { item: ImportItem }) {
+  const album = useQuery({ queryKey: ['album', item.rg_mbid], queryFn: () => api.album(item.rg_mbid) })
+  const importAs = useImportAs()
+  const deleteFolder = useDeleteFolder()
+  const [release, setRelease] = useState(item.release_mbid ?? '')
+  const [typed, setTyped] = useState('')
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const custom = release === 'custom'
+  const chosen = custom ? typed.trim() : release
+  const canImport = item.result === 'refused' && UUID.test(chosen)
+  const inLibrary = album.data?.library ?? []
+
+  return (
+    <aside
+      className="flex flex-col gap-3 rounded-lg border bg-card p-4 lg:sticky lg:top-4"
+      aria-label="Selected import"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' && canImport && !(e.target instanceof HTMLButtonElement)) {
+          importAs.mutate({ handoffId: item.handoff_id, releaseMbid: chosen })
+        }
+      }}
+    >
+      <div>
+        <h2 className="font-heading text-base font-semibold">
+          <Link
+            to="/album/$rgMbid"
+            params={{ rgMbid: item.rg_mbid }}
+            className="hover:text-primary hover:underline underline-offset-4"
+          >
+            {item.title ?? item.folder}
+          </Link>
+        </h2>
+        <p className="text-xs text-muted-foreground">
+          {item.artist && `${item.artist} · `}grab {item.grab_id} from {item.peer}
+          {item.folder_bytes != null && ` · ${item.audio_files} audio files, ${formatBytes(item.folder_bytes)}`}
+        </p>
+      </div>
+
+      <p className="text-sm">{explain(item)}</p>
+
+      {item.result === 'imported' && inLibrary.length > 0 && (
+        <ul className="flex flex-col gap-1 text-sm">
+          {inLibrary.map((a) => (
+            <li key={a.beets_id}>
+              beets album {a.beets_id}, {a.track_count} tracks
+              {a.path && (
+                <div className="truncate font-mono text-xs text-muted-foreground" title={a.path}>
+                  {a.path}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {/* betanin answers every hand-off with "HTTP 200: null"; only a refusal or
+          beets' own output (the command importer) says anything. */}
+      {item.detail && (item.outcome === 'failed' || item.importer === 'command') && (
+        <div>
+          <div className="mb-1 text-xs text-muted-foreground">{item.importer ?? 'The importer'} said</div>
+          <pre className="max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs whitespace-pre-wrap">
+            {item.detail}
+          </pre>
+        </div>
+      )}
+
+      {item.result === 'refused' && (
+        <fieldset>
+          <legend className="mb-1 text-xs text-muted-foreground">Import as</legend>
+          {album.isPending && <Skeleton className="h-24 w-full" />}
+          <div className="flex max-h-72 flex-col gap-1 overflow-auto">
+            {album.data?.releases.map((r) => (
+              <label
+                key={r.mbid}
+                className={cn(
+                  'grid grid-cols-[16px_1fr] items-center gap-2 rounded-md border px-2 py-1.5 text-sm',
+                  release === r.mbid && 'border-primary',
+                )}
+              >
+                <input type="radio" name="release" checked={release === r.mbid} onChange={() => setRelease(r.mbid)} />
+                <span>
+                  {[r.format, r.date, r.country, r.track_count != null && `${r.track_count} tracks`]
+                    .filter(Boolean)
+                    .join(', ')}
+                  {r.mbid === item.release_mbid && (
+                    <span className="block text-xs text-muted-foreground">
+                      {item.release_chosen ? 'chosen here' : "coda's match"}
+                    </span>
+                  )}
+                </span>
+              </label>
+            ))}
+            <label
+              className={cn(
+                'grid grid-cols-[16px_1fr] items-center gap-2 rounded-md border px-2 py-1.5 text-sm',
+                custom && 'border-primary',
+              )}
+            >
+              <input type="radio" name="release" checked={custom} onChange={() => setRelease('custom')} />
+              {custom ? (
+                <Input
+                  autoFocus
+                  value={typed}
+                  onChange={(e) => setTyped(e.target.value)}
+                  placeholder="MusicBrainz release ID"
+                  className="h-7 font-mono text-xs"
+                  aria-label="MusicBrainz release ID"
+                />
+              ) : (
+                <span>Another release ID</span>
+              )}
+            </label>
+          </div>
+        </fieldset>
+      )}
+
+      <div className="flex flex-wrap gap-2">
+        {item.result === 'refused' && (
+          <Button
+            size="sm"
+            disabled={!canImport || importAs.isPending}
+            onClick={() => importAs.mutate({ handoffId: item.handoff_id, releaseMbid: chosen })}
+            title="Import (Enter)"
+          >
+            Import
+            <kbd className="rounded border border-current/30 px-1 font-mono text-[10px]">↵</kbd>
+          </Button>
+        )}
+        {item.folder_bytes != null && item.result !== 'waiting' && (
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-destructive"
+            disabled={deleteFolder.isPending}
+            onClick={() => setConfirmDelete(true)}
+          >
+            <Trash2Icon />
+            Delete folder
+          </Button>
+        )}
+      </div>
+
+      <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Delete this folder?</DialogTitle>
+            <DialogDescription>
+              {item.audio_files > 0
+                ? `Its ${item.audio_files} audio files go too.`
+                : 'Only non-audio files are left in it.'}{' '}
+              {item.folder_bytes != null && `${formatBytes(item.folder_bytes)}. `}This can't be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={deleteFolder.isPending}
+              onClick={() => deleteFolder.mutate(item.handoff_id, { onSettled: () => setConfirmDelete(false) })}
+            >
+              {deleteFolder.isPending ? 'Deleting…' : 'Delete folder'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </aside>
+  )
+}

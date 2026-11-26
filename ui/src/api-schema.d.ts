@@ -209,6 +209,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/handoffs/{id}/folder/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete one hand-off's folder, whatever is in it. */
+        post: operations["delete_folder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/handoffs/{id}/retry": {
         parameters: {
             query?: never;
@@ -218,7 +235,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Send a hand-off the importer refused through it again. */
+        /**
+         * Send an answered hand-off through the importer again: a retry of a
+         *     refusal, or an import as another release from the Imports page.
+         */
         post: operations["retry_handoff"];
         delete?: never;
         options?: never;
@@ -244,6 +264,44 @@ export interface paths {
         get: operations["health"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Every hand-off and what became of it, by tab, newest first.
+         * @description One coda.db query, a walk of the download folders (about 0.1 s warm for
+         *     1,200), one batched beets check, and one MusicBrainz query for the page.
+         */
+        get: operations["list_imports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/imports/leftovers/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Delete every leftover folder: imported or already owned, still on disk. */
+        post: operations["delete_leftovers"];
         delete?: never;
         options?: never;
         head?: never;
@@ -857,6 +915,11 @@ export interface components {
             /** @description The artist's canonical name. */
             name: string;
         };
+        DeletedOut: {
+            deleted: number;
+            /** @description Folders slskd could not delete, with why. */
+            failed: string[];
+        };
         DepHealth: {
             error?: string | null;
             /** Format: int64 */
@@ -982,6 +1045,52 @@ export interface components {
             reason: string;
             to_state: string;
         };
+        ImportCounts: {
+            all: number;
+            imported: number;
+            leftover: number;
+            owned: number;
+            refused: number;
+        };
+        ImportOut: {
+            /** @description From MusicBrainz; null when the replica no longer has the group. */
+            artist?: string | null;
+            /** @description When the importer answered, or when the hand-off started. */
+            at: string;
+            /** Format: int32 */
+            audio_files: number;
+            /** @description The importer's answer: the tail of beets' output for `command`. */
+            detail?: string | null;
+            /** @description The folder's name under `coda/`. */
+            folder: string;
+            /**
+             * Format: int64
+             * @description Bytes on disk now; null when the folder is gone.
+             */
+            folder_bytes?: number | null;
+            /** Format: int64 */
+            grab_id: number;
+            /** Format: int64 */
+            handoff_id: number;
+            importer?: string | null;
+            /** @description The folder is still on disk with nothing left to import. */
+            leftover: boolean;
+            /** @description accepted | failed: what the importer answered; null while waiting. */
+            outcome?: string | null;
+            peer: string;
+            /** @description True when a person chose `release_mbid` here. */
+            release_chosen: boolean;
+            /** @description The release the next import uses. */
+            release_mbid?: string | null;
+            result: components["schemas"]["ImportResult"];
+            rg_mbid: string;
+            title?: string | null;
+        };
+        /**
+         * @description What became of a hand-off, read from the disk and beets now.
+         * @enum {string}
+         */
+        ImportResult: "waiting" | "imported" | "owned" | "refused";
         ImporterCheckOut: {
             message: string;
             status: components["schemas"]["CheckStatus"];
@@ -1015,6 +1124,17 @@ export interface components {
             operation: components["schemas"]["FieldOut"];
             path_map: components["schemas"]["FieldOut"];
             url: components["schemas"]["FieldOut"];
+        };
+        ImportsOut: {
+            counts: components["schemas"]["ImportCounts"];
+            /**
+             * Format: int64
+             * @description Bytes held by the leftover folders.
+             */
+            leftover_bytes: number;
+            rows: components["schemas"]["ImportOut"][];
+            /** @description Rows in the chosen tab, before paging. */
+            total: number;
         };
         /** @description Completeness over every listed group and over those passing the filter. */
         LabelCompleteness: {
@@ -1231,6 +1351,10 @@ export interface components {
             schema_name: string;
             snapshot_date: string;
             stale: boolean;
+        };
+        /** @description Which release to import as; absent keeps coda's match (or an earlier choice). */
+        RetryIn: {
+            release_mbid?: string | null;
         };
         SearchQueuedOut: {
             /** Format: int64 */
@@ -1876,7 +2000,7 @@ export interface operations {
             };
         };
     };
-    retry_handoff: {
+    delete_folder: {
         parameters: {
             query?: never;
             header?: never;
@@ -1887,6 +2011,62 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description What was deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such hand-off */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The importer has not answered yet, or acquisition is paused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description slskd or beets is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    retry_handoff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Handoff id */
+                id: number;
+            };
+            cookie?: never;
+        };
+        /** @description Optional release to import as */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RetryIn"] | null;
+            };
+        };
         responses: {
             /** @description Queued for the next monitor pass */
             204: {
@@ -1902,8 +2082,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description No refused hand-off with that id */
+            /** @description No answered hand-off with that id */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description release_mbid is not a UUID */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1928,6 +2115,88 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HealthOut"];
                 };
+            };
+        };
+    };
+    list_imports: {
+        parameters: {
+            query?: {
+                /** @description Which rows: all (default), imported, owned, refused or leftover. */
+                tab?: ("all" | "imported" | "owned" | "refused" | "leftover") | null;
+                /** @description 1-based page (default 1). */
+                page?: number | null;
+                /** @description Rows per page (default 50, at most 200). */
+                per_page?: number | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Hand-offs by result */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportsOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description beets could not be read */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    delete_leftovers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description What was deleted */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedOut"];
+                };
+            };
+            /** @description Not signed in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Acquisition is paused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description slskd or beets is unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -412,13 +412,17 @@ impl Store {
         Ok(row.as_ref().map(handoff_from_row))
     }
 
-    /// Put a failed hand-off back on the reconciler's list (user retry).
-    pub async fn reset_handoff(&self, id: i64) -> Result<bool, Error> {
+    /// Put an answered hand-off back on the reconciler's list: a retry of
+    /// one the importer refused, or an import as `release_mbid` from the
+    /// Imports page.  A `None` release keeps any earlier choice.
+    pub async fn reset_handoff(&self, id: i64, release_mbid: Option<&str>) -> Result<bool, Error> {
         let res = sqlx::query(
-            "UPDATE handoff SET outcome = NULL, finished_at = NULL
-             WHERE id = ?1 AND outcome = 'failed'",
+            "UPDATE handoff SET outcome = NULL, finished_at = NULL,
+                    release_mbid = coalesce(?2, release_mbid)
+             WHERE id = ?1 AND outcome IS NOT NULL",
         )
         .bind(id)
+        .bind(release_mbid)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
@@ -629,8 +633,34 @@ mod tests {
             .await
             .unwrap();
         assert!(store.unanswered_handoffs().await.unwrap().is_empty());
-        assert!(store.reset_handoff(h.unwrap()).await.unwrap());
+        assert!(store.reset_handoff(h.unwrap(), None).await.unwrap());
         assert_eq!(store.unanswered_handoffs().await.unwrap().len(), 1);
+        assert!(
+            !store.reset_handoff(h.unwrap(), None).await.unwrap(),
+            "an unanswered hand-off is already queued"
+        );
+
+        // Import as another release: the choice sticks through a plain retry.
+        store
+            .record_handoff_outcome(h.unwrap(), "accepted", "ok", None)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .reset_handoff(h.unwrap(), Some("rel-2"))
+                .await
+                .unwrap()
+        );
+        store
+            .record_handoff_outcome(h.unwrap(), "failed", "exit 1", None)
+            .await
+            .unwrap();
+        assert!(store.reset_handoff(h.unwrap(), None).await.unwrap());
+        let row = &store.import_rows().await.unwrap()[0];
+        assert_eq!(row.release_mbid.as_deref(), Some("rel-2"));
+        assert!(row.release_chosen);
+        assert_eq!(row.destination, "coda/1-a");
+        assert_eq!(row.outcome, None);
     }
 
     #[tokio::test]

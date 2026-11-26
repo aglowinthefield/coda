@@ -532,13 +532,13 @@
         ]
       }
     },
-    "/api/handoffs/{id}/retry": {
+    "/api/handoffs/{id}/folder/delete": {
       "post": {
         "tags": [
-          "grabs"
+          "imports"
         ],
-        "summary": "Send a hand-off the importer refused through it again.",
-        "operationId": "retry_handoff",
+        "summary": "Delete one hand-off's folder, whatever is in it.",
+        "operationId": "delete_folder",
         "parameters": [
           {
             "name": "id",
@@ -552,6 +552,73 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "What was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "404": {
+            "description": "No such hand-off"
+          },
+          "409": {
+            "description": "The importer has not answered yet, or acquisition is paused"
+          },
+          "503": {
+            "description": "slskd or beets is unavailable"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/handoffs/{id}/retry": {
+      "post": {
+        "tags": [
+          "grabs"
+        ],
+        "summary": "Send an answered hand-off through the importer again: a retry of a\nrefusal, or an import as another release from the Imports page.",
+        "operationId": "retry_handoff",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Handoff id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "Optional release to import as",
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/RetryIn"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
           "204": {
             "description": "Queued for the next monitor pass"
           },
@@ -559,7 +626,10 @@
             "description": "Not signed in"
           },
           "409": {
-            "description": "No refused hand-off with that id"
+            "description": "No answered hand-off with that id"
+          },
+          "422": {
+            "description": "release_mbid is not a UUID"
           }
         },
         "security": [
@@ -589,6 +659,125 @@
             }
           }
         }
+      }
+    },
+    "/api/imports": {
+      "get": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Every hand-off and what became of it, by tab, newest first.",
+        "description": "One coda.db query, a walk of the download folders (about 0.1 s warm for\n1,200), one batched beets check, and one MusicBrainz query for the page.",
+        "operationId": "list_imports",
+        "parameters": [
+          {
+            "name": "tab",
+            "in": "query",
+            "description": "Which rows: all (default), imported, owned, refused or leftover.",
+            "required": false,
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "all",
+                    "imported",
+                    "owned",
+                    "refused",
+                    "leftover"
+                  ]
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "1-based page (default 1).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "description": "Rows per page (default 50, at most 200).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hand-offs by result",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportsOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "503": {
+            "description": "beets could not be read"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
+      }
+    },
+    "/api/imports/leftovers/delete": {
+      "post": {
+        "tags": [
+          "imports"
+        ],
+        "summary": "Delete every leftover folder: imported or already owned, still on disk.",
+        "operationId": "delete_leftovers",
+        "responses": {
+          "200": {
+            "description": "What was deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedOut"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in"
+          },
+          "409": {
+            "description": "Acquisition is paused"
+          },
+          "503": {
+            "description": "slskd or beets is unavailable"
+          }
+        },
+        "security": [
+          {
+            "cookieAuth": []
+          }
+        ]
       }
     },
     "/api/labels": {
@@ -2289,6 +2478,26 @@
           }
         }
       },
+      "DeletedOut": {
+        "type": "object",
+        "required": [
+          "deleted",
+          "failed"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Folders slskd could not delete, with why."
+          }
+        }
+      },
       "DepHealth": {
         "type": "object",
         "required": [
@@ -2658,6 +2867,152 @@
           }
         }
       },
+      "ImportCounts": {
+        "type": "object",
+        "required": [
+          "all",
+          "imported",
+          "owned",
+          "refused",
+          "leftover"
+        ],
+        "properties": {
+          "all": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "imported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "leftover": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "owned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportOut": {
+        "type": "object",
+        "required": [
+          "handoff_id",
+          "grab_id",
+          "rg_mbid",
+          "result",
+          "leftover",
+          "at",
+          "peer",
+          "folder",
+          "audio_files",
+          "release_chosen"
+        ],
+        "properties": {
+          "artist": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "From MusicBrainz; null when the replica no longer has the group."
+          },
+          "at": {
+            "type": "string",
+            "description": "When the importer answered, or when the hand-off started."
+          },
+          "audio_files": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "detail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The importer's answer: the tail of beets' output for `command`."
+          },
+          "folder": {
+            "type": "string",
+            "description": "The folder's name under `coda/`."
+          },
+          "folder_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes on disk now; null when the folder is gone.",
+            "minimum": 0
+          },
+          "grab_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "handoff_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "importer": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "leftover": {
+            "type": "boolean",
+            "description": "The folder is still on disk with nothing left to import."
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "accepted | failed: what the importer answered; null while waiting."
+          },
+          "peer": {
+            "type": "string"
+          },
+          "release_chosen": {
+            "type": "boolean",
+            "description": "True when a person chose `release_mbid` here."
+          },
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The release the next import uses."
+          },
+          "result": {
+            "$ref": "#/components/schemas/ImportResult"
+          },
+          "rg_mbid": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "ImportResult": {
+        "type": "string",
+        "description": "What became of a hand-off, read from the disk and beets now.",
+        "enum": [
+          "waiting",
+          "imported",
+          "owned",
+          "refused"
+        ]
+      },
       "ImporterCheckOut": {
         "type": "object",
         "required": [
@@ -2766,6 +3121,37 @@
           },
           "url": {
             "$ref": "#/components/schemas/FieldOut"
+          }
+        }
+      },
+      "ImportsOut": {
+        "type": "object",
+        "required": [
+          "counts",
+          "leftover_bytes",
+          "total",
+          "rows"
+        ],
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/ImportCounts"
+          },
+          "leftover_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes held by the leftover folders.",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportOut"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "description": "Rows in the chosen tab, before paging.",
+            "minimum": 0
           }
         }
       },
@@ -3365,6 +3751,18 @@
           },
           "stale": {
             "type": "boolean"
+          }
+        }
+      },
+      "RetryIn": {
+        "type": "object",
+        "description": "Which release to import as; absent keeps coda's match (or an earlier choice).",
+        "properties": {
+          "release_mbid": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },

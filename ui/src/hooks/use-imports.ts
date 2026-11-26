@@ -1,0 +1,65 @@
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
+import { api, type DeletedFolders, type ImportTab } from '@/api'
+
+/** GET /api/imports for one tab and page. Refreshes every 30 s so an import that lands shows up. */
+export function useImports(tab: ImportTab, page: number) {
+  return useQuery({
+    queryKey: ['imports', tab, page],
+    queryFn: () => api.imports(tab, page),
+    placeholderData: keepPreviousData,
+    refetchInterval: 30_000,
+    throwOnError: false,
+  })
+}
+
+const message = (e: Error) => e.message.replace(/^\d{3}: /, '')
+
+function useInvalidate() {
+  const qc = useQueryClient()
+  return () => {
+    void qc.invalidateQueries({ queryKey: ['imports'] })
+    void qc.invalidateQueries({ queryKey: ['activity'] })
+    void qc.invalidateQueries({ queryKey: ['album'] })
+  }
+}
+
+/** Queue a hand-off again, as `releaseMbid` when given. */
+export function useImportAs() {
+  const invalidate = useInvalidate()
+  return useMutation({
+    mutationFn: ({ handoffId, releaseMbid }: { handoffId: number; releaseMbid?: string }) =>
+      api.retryHandoff(handoffId, releaseMbid),
+    onSuccess: () => toast.success('Queued for import'),
+    onError: (e: Error) => toast.error(`Not queued: ${message(e)}`),
+    onSettled: invalidate,
+  })
+}
+
+function reportDeleted(out: DeletedFolders) {
+  if (out.failed.length === 0) return
+  toast.error(`${out.failed.length} not deleted: ${out.failed[0]}`)
+}
+
+export function useDeleteFolder() {
+  const invalidate = useInvalidate()
+  return useMutation({
+    mutationFn: (handoffId: number) => api.deleteImportFolder(handoffId),
+    onSuccess: reportDeleted,
+    onError: (e: Error) => toast.error(`Not deleted: ${message(e)}`),
+    onSettled: invalidate,
+  })
+}
+
+export function useDeleteLeftovers() {
+  const invalidate = useInvalidate()
+  return useMutation({
+    mutationFn: api.deleteLeftoverFolders,
+    onSuccess: (out) => {
+      if (out.deleted > 0) toast.success(`Deleted ${out.deleted.toLocaleString()} folders`)
+      reportDeleted(out)
+    },
+    onError: (e: Error) => toast.error(`Not deleted: ${message(e)}`),
+    onSettled: invalidate,
+  })
+}

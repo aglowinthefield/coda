@@ -90,26 +90,48 @@ async fn grab_candidate(
     Ok(Json(out))
 }
 
-/// Send a hand-off the importer refused through it again.
+/// Which release to import as; absent keeps coda's match (or an earlier choice).
+#[derive(Deserialize, utoipa::ToSchema)]
+struct RetryIn {
+    release_mbid: Option<String>,
+}
+
+/// Send an answered hand-off through the importer again: a retry of a
+/// refusal, or an import as another release from the Imports page.
 #[utoipa::path(
     post,
     path = "/api/handoffs/{id}/retry",
     params(("id" = i64, Path, description = "Handoff id")),
+    request_body(content = Option<RetryIn>, description = "Optional release to import as"),
     responses(
         (status = 204, description = "Queued for the next monitor pass"),
         (status = 401, description = "Not signed in"),
-        (status = 409, description = "No refused hand-off with that id")
+        (status = 409, description = "No answered hand-off with that id"),
+        (status = 422, description = "release_mbid is not a UUID")
     ),
     security(("cookieAuth" = [])),
     tag = "grabs"
 )]
-async fn retry_handoff(State(state): State<Shared>, Path(id): Path<i64>) -> ApiResult<StatusCode> {
-    if state.store.reset_handoff(id).await? {
+async fn retry_handoff(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+    body: Option<Json<RetryIn>>,
+) -> ApiResult<StatusCode> {
+    let release = body.and_then(|Json(b)| b.release_mbid);
+    if let Some(r) = &release
+        && uuid::Uuid::parse_str(r).is_err()
+    {
+        return Err(ApiError(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("{r:?} is not a release id"),
+        ));
+    }
+    if state.store.reset_handoff(id, release.as_deref()).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError(
             StatusCode::CONFLICT,
-            "no refused hand-off with that id".into(),
+            "no answered hand-off with that id".into(),
         ))
     }
 }

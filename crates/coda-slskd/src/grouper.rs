@@ -198,7 +198,7 @@ pub fn merge_listing(c: &CandidateFolder, listings: &[DirectoryListing]) -> Vec<
 /// Checks the explicit `extension` field first (as reported by slskd), then
 /// falls back to the filename suffix.  Filtering is by positive list: anything
 /// not on the list is considered non-audio rather than unknown.
-fn is_audio(filename: &str, extension: Option<&str>) -> bool {
+pub fn is_audio(filename: &str, extension: Option<&str>) -> bool {
     const AUDIO_EXTENSIONS: &[&str] = &[
         "flac", "mp3", "ogg", "opus", "m4a", "aac", "wav", "alac", "ape", "wv", "aiff", "dsf",
         "dff",

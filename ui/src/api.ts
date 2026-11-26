@@ -56,6 +56,11 @@ export type GrabResult = components['schemas']['GrabResultOut']
 export type Activity = components['schemas']['ActivityOut']
 export type ActivityItem = components['schemas']['ActivityItemOut']
 export type ImporterSettings = components['schemas']['ImporterSettingsOut']
+export type Imports = components['schemas']['ImportsOut']
+export type ImportItem = components['schemas']['ImportOut']
+export type ImportResult = components['schemas']['ImportResult']
+export type ImportTab = 'all' | 'imported' | 'owned' | 'refused' | 'leftover'
+export type DeletedFolders = components['schemas']['DeletedOut']
 export type ImporterSettingsIn = components['schemas']['ImporterSettingsIn']
 export type ImporterCheck = components['schemas']['ImporterCheckOut']
 export type AcquisitionState = components['schemas']['AcquisitionOut']
@@ -202,8 +207,21 @@ export const api = {
   /** Grab one candidate by hand; 409 carries why not (paused, busy, superseded). */
   grab: (candidateId: number) => req<GrabResult>(`/api/candidates/${candidateId}/grab`, { method: 'POST' }),
 
-  /** Send a hand-off the importer refused through it again. */
-  retryHandoff: (id: number) => req<void>(`/api/handoffs/${id}/retry`, { method: 'POST' }),
+  /** Send an answered hand-off through the importer again, optionally as another release. */
+  retryHandoff: (id: number, releaseMbid?: string) =>
+    req<void>(`/api/handoffs/${id}/retry`, {
+      method: 'POST',
+      ...(releaseMbid && {
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ release_mbid: releaseMbid }),
+      }),
+    }),
+
+  imports: (tab: ImportTab, page: number) =>
+    req<Imports>(`/api/imports?${new URLSearchParams({ tab, page: String(page), per_page: '50' })}`),
+  deleteImportFolder: (handoffId: number) =>
+    req<DeletedFolders>(`/api/handoffs/${handoffId}/folder/delete`, { method: 'POST' }),
+  deleteLeftoverFolders: () => req<DeletedFolders>('/api/imports/leftovers/delete', { method: 'POST' }),
   dismissGrab: (id: number) => req<void>(`/api/grabs/${id}/dismiss`, { method: 'POST' }),
 
   replica: () => req<ReplicaInfo>('/api/replica'),
