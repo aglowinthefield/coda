@@ -13,6 +13,12 @@ use std::path::Path;
 /// Default path of the slskd download volume (kura ZFS pool).
 pub const DOWNLOAD_VOLUME: &str = "/media/slsk";
 
+/// slskd's downloads directory on this host; slskd itself calls it
+/// `/downloads`.  The Imports page reads folder sizes here directly: slskd's
+/// recursive listing leaves out the files of subfolders, and listing 1,168
+/// folders one call at a time takes about a minute.
+pub const DOWNLOAD_DIR: &str = "/media/slsk/downloads";
+
 /// Setting key: minimum free bytes to keep on the download volume.
 /// Value is a decimal u64 string; absent means `DISK_FLOOR_DEFAULT`.
 pub const DISK_FLOOR_KEY: &str = "grab.disk_floor_bytes";

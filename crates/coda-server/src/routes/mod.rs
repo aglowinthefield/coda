@@ -13,6 +13,7 @@ pub(crate) mod auth;
 mod events;
 pub(crate) mod grabs;
 mod health;
+mod imports;
 mod labels;
 mod library;
 mod replica;
@@ -49,6 +50,7 @@ fn protected() -> OpenApiRouter<Shared> {
         .merge(watches::router())
         .merge(artists::router())
         .merge(activity::router())
+        .merge(imports::router())
         .merge(labels::router())
         .merge(library::router())
         .merge(wanted::router())

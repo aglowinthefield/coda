@@ -1,0 +1,545 @@
+//! The Imports page: what became of each hand-off, and the folders left in
+//! slskd's downloads directory.
+//!
+//! Nothing here is stored.  Each request reads the folders on disk and asks
+//! beets, so a folder deleted by hand or an album imported outside coda
+//! shows as it is now.
+
+use std::collections::HashSet;
+use std::path::Path as FsPath;
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use coda_core::ImportRow;
+use coda_core::disk_space::DOWNLOAD_DIR;
+use coda_slskd::DirectoryDelete;
+use coda_slskd::grouper::is_audio;
+use serde::{Deserialize, Serialize};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use crate::Shared;
+use crate::error::{ApiError, ApiResult};
+use crate::monitor::is_grab_segment;
+
+pub(crate) fn router() -> OpenApiRouter<Shared> {
+    OpenApiRouter::new()
+        .routes(routes!(list_imports))
+        .routes(routes!(delete_leftovers))
+        .routes(routes!(delete_folder))
+}
+
+/// What became of a hand-off, read from the disk and beets now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ImportResult {
+    /// The importer has not answered yet.
+    Waiting,
+    /// The importer took it and no audio is left in the folder.  A duplicate
+    /// whose leftover folder was deleted also reads as this: either way the
+    /// album is in beets and nothing is left to do.
+    Imported,
+    /// The importer took it, the audio is still there, and beets already
+    /// holds the release group: a duplicate skip.
+    Owned,
+    /// The importer refused, or took it and beets holds nothing for the
+    /// release group while the audio is still in the folder.
+    Refused,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ImportOut {
+    handoff_id: i64,
+    grab_id: i64,
+    rg_mbid: String,
+    /// From MusicBrainz; null when the replica no longer has the group.
+    artist: Option<String>,
+    title: Option<String>,
+    result: ImportResult,
+    /// The folder is still on disk with nothing left to import.
+    leftover: bool,
+    importer: Option<String>,
+    /// accepted | failed: what the importer answered; null while waiting.
+    outcome: Option<String>,
+    /// The importer's answer: the tail of beets' output for `command`.
+    detail: Option<String>,
+    /// When the importer answered, or when the hand-off started.
+    at: String,
+    peer: String,
+    /// The folder's name under `coda/`.
+    folder: String,
+    /// Bytes on disk now; null when the folder is gone.
+    folder_bytes: Option<u64>,
+    audio_files: u32,
+    /// The release the next import uses.
+    release_mbid: Option<String>,
+    /// True when a person chose `release_mbid` here.
+    release_chosen: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ImportCounts {
+    all: usize,
+    imported: usize,
+    owned: usize,
+    refused: usize,
+    leftover: usize,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ImportsOut {
+    counts: ImportCounts,
+    /// Bytes held by the leftover folders.
+    leftover_bytes: u64,
+    /// Rows in the chosen tab, before paging.
+    total: usize,
+    rows: Vec<ImportOut>,
+}
+
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ImportTab {
+    All,
+    Imported,
+    Owned,
+    Refused,
+    Leftover,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+struct ImportsQuery {
+    /// Which rows: all (default), imported, owned, refused or leftover.
+    #[param(inline)]
+    tab: Option<ImportTab>,
+    /// 1-based page (default 1).
+    page: Option<usize>,
+    /// Rows per page (default 50, at most 200).
+    per_page: Option<usize>,
+}
+
+/// A folder's size and audio count, or None when it is gone.
+#[derive(Clone, Copy)]
+struct Folder {
+    bytes: u64,
+    audio: u32,
+}
+
+fn scan(dir: &FsPath) -> Option<Folder> {
+    let mut f = Folder { bytes: 0, audio: 0 };
+    let mut stack = vec![dir.to_path_buf()];
+    std::fs::metadata(dir).ok()?;
+    while let Some(d) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let Ok(meta) = e.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(e.path());
+            } else {
+                f.bytes += meta.len();
+                f.audio += u32::from(is_audio(&e.file_name().to_string_lossy(), None));
+            }
+        }
+    }
+    Some(f)
+}
+
+fn result_of(outcome: Option<&str>, audio_left: bool, owned: bool) -> ImportResult {
+    match outcome {
+        None => ImportResult::Waiting,
+        Some("failed") => ImportResult::Refused,
+        _ if !audio_left => ImportResult::Imported,
+        _ if owned => ImportResult::Owned,
+        _ => ImportResult::Refused,
+    }
+}
+
+struct Classified {
+    row: ImportRow,
+    folder: Option<Folder>,
+    result: ImportResult,
+    leftover: bool,
+}
+
+/// Every hand-off with its result: one coda.db query, one walk of the
+/// folders, and one batched beets check for the accepted folders that still
+/// hold audio.
+async fn classify(state: &Shared, downloads: &FsPath) -> ApiResult<Vec<Classified>> {
+    let rows = state.store.import_rows().await?;
+    let dirs: Vec<_> = rows
+        .iter()
+        .map(|r| downloads.join(&r.destination))
+        .collect();
+    let folders = tokio::task::spawn_blocking(move || dirs.iter().map(|d| scan(d)).collect())
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let folders: Vec<Option<Folder>> = folders;
+
+    let unsure: Vec<Uuid> = rows
+        .iter()
+        .zip(&folders)
+        .filter(|(r, f)| r.outcome.as_deref() == Some("accepted") && f.is_some_and(|f| f.audio > 0))
+        .filter_map(|(r, _)| Uuid::parse_str(&r.rg_mbid).ok())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    // The list-view check (release group only, one query). at_decision's
+    // per-release fallback asks MusicBrainz once per group it misses, which
+    // took 25 to 55 s for the ~540 groups beets did not hold.
+    let owned = state.hydrator.ownership().listing(&unsure).await;
+    if !owned.library_available {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "beets could not be read".into(),
+        ));
+    }
+    let owned = owned.owned;
+
+    Ok(rows
+        .into_iter()
+        .zip(folders)
+        .map(|(row, folder)| {
+            let is_owned = Uuid::parse_str(&row.rg_mbid).is_ok_and(|u| owned.contains(&u));
+            let result = result_of(
+                row.outcome.as_deref(),
+                folder.is_some_and(|f| f.audio > 0),
+                is_owned,
+            );
+            let leftover =
+                folder.is_some() && matches!(result, ImportResult::Imported | ImportResult::Owned);
+            Classified {
+                row,
+                folder,
+                result,
+                leftover,
+            }
+        })
+        .collect())
+}
+
+/// Every hand-off and what became of it, by tab, newest first.
+///
+/// One coda.db query, a walk of the download folders (about 0.1 s warm for
+/// 1,200), one batched beets check, and one MusicBrainz query for the page.
+#[utoipa::path(
+    get,
+    path = "/api/imports",
+    params(ImportsQuery),
+    responses(
+        (status = 200, description = "Hand-offs by result", body = ImportsOut),
+        (status = 401, description = "Not signed in"),
+        (status = 503, description = "beets could not be read")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "imports"
+)]
+async fn list_imports(
+    State(state): State<Shared>,
+    Query(q): Query<ImportsQuery>,
+) -> ApiResult<Json<ImportsOut>> {
+    let all = classify(&state, FsPath::new(DOWNLOAD_DIR)).await?;
+    let count = |r: ImportResult| all.iter().filter(|c| c.result == r).count();
+    let counts = ImportCounts {
+        all: all.len(),
+        imported: count(ImportResult::Imported),
+        owned: count(ImportResult::Owned),
+        refused: count(ImportResult::Refused),
+        leftover: all.iter().filter(|c| c.leftover).count(),
+    };
+    let leftover_bytes = all
+        .iter()
+        .filter(|c| c.leftover)
+        .filter_map(|c| c.folder.map(|f| f.bytes))
+        .sum();
+
+    let tab = q.tab.unwrap_or(ImportTab::All);
+    let in_tab: Vec<Classified> = all
+        .into_iter()
+        .filter(|c| match tab {
+            ImportTab::All => true,
+            ImportTab::Imported => c.result == ImportResult::Imported,
+            ImportTab::Owned => c.result == ImportResult::Owned,
+            ImportTab::Refused => c.result == ImportResult::Refused,
+            ImportTab::Leftover => c.leftover,
+        })
+        .collect();
+    let total = in_tab.len();
+    let per_page = q.per_page.unwrap_or(50).clamp(1, 200);
+    let page: Vec<Classified> = in_tab
+        .into_iter()
+        .skip((q.page.unwrap_or(1).max(1) - 1) * per_page)
+        .take(per_page)
+        .collect();
+
+    let ids: Vec<Uuid> = page
+        .iter()
+        .filter_map(|c| Uuid::parse_str(&c.row.rg_mbid).ok())
+        .collect();
+    let meta = state.hydrator.hydrate_page(&ids).await;
+    let rows = page
+        .into_iter()
+        .map(|c| {
+            let m = Uuid::parse_str(&c.row.rg_mbid)
+                .ok()
+                .and_then(|u| meta.get(&u))
+                .and_then(|h| h.meta.as_ref());
+            let r = c.row;
+            ImportOut {
+                handoff_id: r.handoff_id,
+                grab_id: r.grab_id,
+                artist: m.map(|m| m.artist.clone()),
+                title: m.map(|m| m.title.clone()),
+                result: c.result,
+                leftover: c.leftover,
+                importer: r.importer,
+                outcome: r.outcome,
+                detail: r.detail,
+                at: r.at,
+                peer: r.peer,
+                folder: r
+                    .destination
+                    .strip_prefix("coda/")
+                    .unwrap_or(&r.destination)
+                    .to_string(),
+                folder_bytes: c.folder.map(|f| f.bytes),
+                audio_files: c.folder.map_or(0, |f| f.audio),
+                release_mbid: r.release_mbid,
+                release_chosen: r.release_chosen,
+                rg_mbid: r.rg_mbid,
+            }
+        })
+        .collect();
+    Ok(Json(ImportsOut {
+        counts,
+        leftover_bytes,
+        total,
+        rows,
+    }))
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct DeletedOut {
+    deleted: usize,
+    /// Folders slskd could not delete, with why.
+    failed: Vec<String>,
+}
+
+/// Delete `destinations` through slskd, which owns the downloads directory.
+/// Only coda's own `coda/<wanted>-<batch8>` folders are ever sent.
+async fn delete_through_slskd(state: &Shared, destinations: &[String]) -> ApiResult<DeletedOut> {
+    let Some(grabber) = &state.grabber else {
+        return Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "slskd is not configured (CODA_SLSKD_API_KEY is unset)".into(),
+        ));
+    };
+    let writer = grabber
+        .gate
+        .try_acquire()
+        .await
+        .map_err(|e| ApiError(StatusCode::CONFLICT, e.to_string()))?;
+    let mut out = DeletedOut {
+        deleted: 0,
+        failed: Vec::new(),
+    };
+    for d in destinations {
+        let ours = d
+            .strip_prefix("coda/")
+            .is_some_and(|seg| !seg.contains('/') && is_grab_segment(seg));
+        if !ours {
+            out.failed.push(format!("{d}: not a coda folder"));
+            continue;
+        }
+        match writer.delete_download_directory(d).await {
+            Ok(DirectoryDelete::Deleted | DirectoryDelete::Missing) => out.deleted += 1,
+            Ok(DirectoryDelete::Forbidden) => out.failed.push(format!(
+                "{d}: slskd refused (is remote_file_management on?)"
+            )),
+            Err(e) => out.failed.push(format!("{d}: {e:#}")),
+        }
+    }
+    tracing::info!(
+        deleted = out.deleted,
+        failed = out.failed.len(),
+        "deleted import folders"
+    );
+    Ok(out)
+}
+
+/// Delete every leftover folder: imported or already owned, still on disk.
+#[utoipa::path(
+    post,
+    path = "/api/imports/leftovers/delete",
+    responses(
+        (status = 200, description = "What was deleted", body = DeletedOut),
+        (status = 401, description = "Not signed in"),
+        (status = 409, description = "Acquisition is paused"),
+        (status = 503, description = "slskd or beets is unavailable")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "imports"
+)]
+async fn delete_leftovers(State(state): State<Shared>) -> ApiResult<Json<DeletedOut>> {
+    // Recomputed here, not taken from the page: a folder that gained audio
+    // or a hand-off that was requeued since stops being a leftover.
+    let dirs: Vec<String> = classify(&state, FsPath::new(DOWNLOAD_DIR))
+        .await?
+        .into_iter()
+        .filter(|c| c.leftover)
+        .map(|c| c.row.destination)
+        .collect();
+    Ok(Json(delete_through_slskd(&state, &dirs).await?))
+}
+
+/// Delete one hand-off's folder, whatever is in it.
+#[utoipa::path(
+    post,
+    path = "/api/handoffs/{id}/folder/delete",
+    params(("id" = i64, Path, description = "Handoff id")),
+    responses(
+        (status = 200, description = "What was deleted", body = DeletedOut),
+        (status = 401, description = "Not signed in"),
+        (status = 404, description = "No such hand-off"),
+        (status = 409, description = "The importer has not answered yet, or acquisition is paused"),
+        (status = 503, description = "slskd or beets is unavailable")
+    ),
+    security(("cookieAuth" = [])),
+    tag = "imports"
+)]
+async fn delete_folder(
+    State(state): State<Shared>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<DeletedOut>> {
+    let row = state
+        .store
+        .import_rows()
+        .await?
+        .into_iter()
+        .find(|r| r.handoff_id == id)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such hand-off".into()))?;
+    // An unanswered hand-off may be importing from this folder right now.
+    if row.outcome.is_none() {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "the importer has not answered yet".into(),
+        ));
+    }
+    Ok(Json(
+        delete_through_slskd(&state, &[row.destination]).await?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coda_core::{AttemptResult, NewCandidate, WantedSource};
+
+    #[test]
+    fn result_reads_the_answer_then_the_disk_then_beets() {
+        use ImportResult::*;
+        assert_eq!(result_of(None, true, false), Waiting);
+        assert_eq!(result_of(Some("failed"), false, true), Refused);
+        assert_eq!(result_of(Some("accepted"), false, false), Imported);
+        assert_eq!(result_of(Some("accepted"), true, true), Owned);
+        assert_eq!(
+            result_of(Some("accepted"), true, false),
+            Refused,
+            "taken, audio still there, beets has nothing: beets skipped it"
+        );
+    }
+
+    /// Four hand-offs against real folders: refused with its audio, imported
+    /// with only artwork left, imported and cleaned up, and unanswered.
+    #[tokio::test]
+    async fn classify_reads_each_folder() {
+        let state = crate::test_state().await;
+        let s = &state.store;
+        let downloads = std::env::temp_dir().join(format!("coda-imports-{}", Uuid::new_v4()));
+        let mut handoffs = Vec::new();
+        for (i, (outcome, files)) in [
+            (Some("failed"), &["01.flac", "02.flac", "cover.jpg"][..]),
+            (Some("accepted"), &["cover.jpg"][..]),
+            (Some("accepted"), &[][..]),
+            (None, &["01.flac"][..]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let rg = format!("0d1b9a5e-0000-4000-8000-00000000000{i}");
+            s.add_wanted(&rg, WantedSource::Manual, None).await.unwrap();
+            let w = s.wanted_by_rg_mbid(&rg).await.unwrap().unwrap().id;
+            let attempt = s.add_attempt(w, &s.now_iso()).await.unwrap();
+            let cand = NewCandidate {
+                username: "peer".into(),
+                remote_folder: "@@peer\\Album".into(),
+                files: "[]".into(),
+                score: 0.99,
+                score_breakdown: "{}".into(),
+                reasons: "[]".into(),
+                matched_release_mbid: Some(format!("11111111-0000-4000-8000-00000000000{i}")),
+                verdict: "auto_grab".into(),
+            };
+            let result = AttemptResult {
+                outcome: "candidates".into(),
+                reason: None,
+                queries: vec![],
+                slskd_search_ids: vec![],
+                response_count: 0,
+                file_count: 0,
+            };
+            s.finish_attempt(attempt, &s.now_iso(), &result, &[cand])
+                .await
+                .unwrap();
+            let (rows, _) = s.untried_candidates(w).await.unwrap();
+            let dest = format!("coda/{w}-0000000{i} Album");
+            let g = s
+                .insert_grab(w, rows[0].id, &format!("b{i}"), &dest)
+                .await
+                .unwrap();
+            if !files.is_empty() {
+                let dir = downloads.join(&dest).join("CD1");
+                std::fs::create_dir_all(&dir).unwrap();
+                for f in files {
+                    std::fs::write(dir.join(f), b"12345").unwrap();
+                }
+            }
+            let h = s
+                .claim_handoff(g, &format!("/downloads/{dest}"), "command")
+                .await
+                .unwrap()
+                .unwrap();
+            if let Some(o) = outcome {
+                s.record_handoff_outcome(h, o, "beets said so", None)
+                    .await
+                    .unwrap();
+            }
+            handoffs.push(h);
+        }
+
+        let got = classify(&state, &downloads).await.unwrap();
+        let by = |h: i64| got.iter().find(|c| c.row.handoff_id == h).unwrap();
+        let refused = by(handoffs[0]);
+        assert!(refused.result == ImportResult::Refused && !refused.leftover);
+        let f = refused.folder.unwrap();
+        assert_eq!((f.bytes, f.audio), (15, 2), "subfolders count");
+
+        let artwork = by(handoffs[1]);
+        assert!(artwork.result == ImportResult::Imported && artwork.leftover);
+        assert_eq!(artwork.folder.unwrap().audio, 0);
+
+        let gone = by(handoffs[2]);
+        assert!(gone.result == ImportResult::Imported && !gone.leftover);
+        assert!(gone.folder.is_none());
+
+        let waiting = by(handoffs[3]);
+        assert!(waiting.result == ImportResult::Waiting && !waiting.leftover);
+        assert_eq!(
+            waiting.row.release_mbid.as_deref(),
+            Some("11111111-0000-4000-8000-000000000003")
+        );
+        std::fs::remove_dir_all(&downloads).unwrap();
+    }
+}

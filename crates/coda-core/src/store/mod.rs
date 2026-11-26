@@ -10,6 +10,7 @@ use crate::clock::{Clock, SystemClock, to_iso};
 mod acquire;
 mod attempt;
 mod grab;
+mod handoff;
 mod settings;
 mod wanted;
 mod watch;
@@ -17,6 +18,7 @@ mod watch;
 pub use acquire::{ACTIVE_GRAB_STATES, CandidateContext};
 pub use attempt::{AttemptResult, AttemptRow, CandidateRow, NO_DURATION_EVIDENCE, NewCandidate};
 pub use grab::{ActivityGrab, Grab, Handoff};
+pub use handoff::ImportRow;
 pub use settings::{
     ACQUISITION_PAUSED_KEY, AUTO_GRAB_FLOOR_DEFAULT, AUTO_GRAB_FLOOR_KEY, MAX_ACTIVE_GRABS_KEY,
     MAX_AUTO_GRABS_PER_DAY_KEY, NO_LIMIT,

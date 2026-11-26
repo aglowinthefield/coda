@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anyhow::Context;
-use coda_core::{Grab, WantedState};
+use coda_core::{Grab, Handoff, WantedState};
 use coda_slskd::{DirectoryDelete, EventRecord, Transfer, UserTransfers};
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -546,10 +546,7 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             let Some(grab) = self.store().get_grab(h.grab_id).await? else {
                 continue;
             };
-            let req = match self
-                .request(&grab, &h.local_dir, active.path_map.as_ref())
-                .await
-            {
+            let req = match self.request(&grab, &h, active.path_map.as_ref()).await {
                 Ok(r) => r,
                 Err(reason) => {
                     self.store()
@@ -604,9 +601,10 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
     async fn request(
         &self,
         grab: &Grab,
-        local_dir: &str,
+        h: &Handoff,
         path_map: Option<&PathMap>,
     ) -> Result<ImportRequest, String> {
+        let local_dir = h.local_dir.as_str();
         let path = map_path(path_map, local_dir)?;
         let store = self.store();
         let wanted = store
@@ -614,11 +612,15 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             .await
             .map_err(|e| e.to_string())?
             .ok_or("wanted item deleted")?;
-        let release = store
-            .get_candidate(grab.candidate_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .and_then(|c| c.row.candidate.matched_release_mbid);
+        // A release chosen on the Imports page beats the duration match.
+        let release = match &h.release_mbid {
+            Some(chosen) => Some(chosen.clone()),
+            None => store
+                .get_candidate(grab.candidate_id)
+                .await
+                .map_err(|e| e.to_string())?
+                .and_then(|c| c.row.candidate.matched_release_mbid),
+        };
         // Names are a courtesy for scripts; MB being down must not block.
         let subject = match wanted.rg_mbid.parse::<Uuid>() {
             Ok(rg) => self.grabber.catalog.match_subject(rg).await.ok().flatten(),
@@ -1039,7 +1041,7 @@ mod tests {
         let h = fx.g.store.handoff_for_grab(grab.id).await.unwrap().unwrap();
         assert_eq!(h.outcome.as_deref(), Some("failed"));
         assert_eq!(state(&fx.g, fx.wanted).await, "grabbing");
-        assert!(fx.g.store.reset_handoff(h.id).await.unwrap());
+        assert!(fx.g.store.reset_handoff(h.id, None).await.unwrap());
         m.tick().await.unwrap();
         assert_eq!(imp.calls.lock().unwrap().len(), 2);
         assert_eq!(state(&fx.g, fx.wanted).await, "handed_off");

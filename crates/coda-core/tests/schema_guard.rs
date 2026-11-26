@@ -264,6 +264,11 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
         "importer's id for the job, for linking out",
     ),
     ("handoff", "finished_at", "coda-owned timestamp"),
+    (
+        "handoff",
+        "release_mbid",
+        "coda-owned decision: the release a person chose to import as",
+    ),
     // ── cursor ──────────────────────────────────────────────────────────────
     // Durable cursors, e.g. slskd event-log offset.
     ("cursor", "name", "cursor name pk"),

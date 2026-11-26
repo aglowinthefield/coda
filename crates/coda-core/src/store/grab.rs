@@ -303,6 +303,9 @@ pub struct Handoff {
     pub detail: Option<String>,
     pub external_id: Option<String>,
     pub finished_at: Option<String>,
+    /// The release a person chose to import as; None means the candidate's
+    /// matched release.
+    pub release_mbid: Option<String>,
 }
 
 pub(crate) fn handoff_from_row(r: &sqlx::sqlite::SqliteRow) -> Handoff {
@@ -318,6 +321,7 @@ pub(crate) fn handoff_from_row(r: &sqlx::sqlite::SqliteRow) -> Handoff {
         detail: r.get("detail"),
         external_id: r.get("external_id"),
         finished_at: r.get("finished_at"),
+        release_mbid: r.get("release_mbid"),
     }
 }
 

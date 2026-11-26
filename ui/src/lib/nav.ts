@@ -2,6 +2,7 @@ import {
   ArrowDownToLineIcon,
   DiscIcon,
   EyeIcon,
+  FolderInputIcon,
   ListMusicIcon,
   SettingsIcon,
   TagIcon,
@@ -9,7 +10,7 @@ import {
 } from 'lucide-react'
 
 export interface NavEntry {
-  to: '/library' | '/labels' | '/wanted' | '/activity' | '/watches' | '/settings'
+  to: '/library' | '/labels' | '/wanted' | '/activity' | '/imports' | '/watches' | '/settings'
   label: string
   icon: LucideIcon
 }
@@ -20,6 +21,7 @@ export const NAV: NavEntry[] = [
   { to: '/labels', label: 'Labels', icon: TagIcon },
   { to: '/wanted', label: 'Wanted', icon: ListMusicIcon },
   { to: '/activity', label: 'Activity', icon: ArrowDownToLineIcon },
+  { to: '/imports', label: 'Imports', icon: FolderInputIcon },
   { to: '/watches', label: 'Watches', icon: EyeIcon },
   { to: '/settings', label: 'Settings', icon: SettingsIcon },
 ]
