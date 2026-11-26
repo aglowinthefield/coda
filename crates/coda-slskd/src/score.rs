@@ -795,7 +795,13 @@ fn number_after(words: &[&str], i: usize) -> Option<u32> {
     if prefixed {
         j += 1;
     }
-    sequence_number(words.get(j)?, prefixed)
+    let n = sequence_number(words.get(j)?, prefixed)?;
+    // A number followed by more digits or a unit is a date or a format:
+    // "Public Records 12-10-2022", "24-bit".
+    let next = words.get(j + 1).copied().unwrap_or("");
+    let part_of_something = next.starts_with(|c: char| c.is_ascii_digit())
+        || ["bit", "khz", "hz", "kbps"].contains(&next);
+    (!part_of_something).then_some(n)
 }
 
 /// 1 to 99, or a Roman numeral.  Four-digit years and bitrates are not
@@ -1134,6 +1140,14 @@ mod tests {
                 "Selected Ambient Works 85-92",
             ),
             ("Album", "Artist - Album 2003"),
+            (
+                "Live at Public Records",
+                "Live at Public Records 12-10-2022",
+            ),
+            (
+                "Live at Public Records",
+                "Live at Public Records 24-bit-48000-Hz flac",
+            ),
             ("Led Zeppelin II", "Led Zeppelin - Led Zeppelin II"),
             ("I Still Love You", "#ff85f7 - I still love you"),
             ("Album", "Artist - Album"),
