@@ -78,26 +78,28 @@ was already enqueued, so no album can be re-requested after restart.
 
 ## Importer hand-off
 
-On this host coda hands finished albums to `betanin-slsk`, the betanin soulport uses. It
-imports into the main beets library with `move: yes`. The settings live in `coda.db` (saved
-from Settings → Importer, ADR 0008), not in `.env`:
+coda imports each finished grab itself with `scripts/beets-import.sh`, the `command` importer
+(ADR 0007). The script runs `beet import` inside the `betanin-slsk` container, so it uses that
+container's beets config and writes the main library with `move: yes`. It passes the release
+coda matched (`--search-id`) and accepts it at any distance: coda has already checked the track
+count and every length against that release. betanin itself no longer takes coda's grabs.
 
-- kind `betanin`, URL `http://127.0.0.1:9394` (the container's published port)
-- API key: betanin-slsk's key, the same value as `BETANIN_API_KEY` in the soulport container
-- path map `/downloads:/slsk-downloads`. slskd reports `/downloads/coda/<id>-<batch>`, and
-  betanin mounts the same directory at `/slsk-downloads`.
+`.env` sets it (ADR 0008 keeps `command` out of the settings page):
 
-soulport skips transfers that carry a batch id, so coda's grabs are imported only by coda.
+    CODA_IMPORTER=command
+    CODA_IMPORTER_COMMAND=/home/redbean/code/coda/scripts/beets-import.sh
 
-betanin's POST only queues a job and returns `null`. A handoff row that says `accepted` with
-`HTTP 200: null` means betanin took the folder, not that beets imported it. To check that it
-landed, read the job's console in betanin (`GET /api/torrents/<id>/console/stdout`), the tail
-of `~/docker/mochis/betanin-slsk/beets/beets.log`, or the album's `owned` flag in coda. beets
-skips quietly in two cases. With `duplicate_action: skip` keyed on albumartist and album, a
-second MusicBrainz release group with the same name as an owned album is logged as
-`duplicate-skip`. A match weaker than `strong_rec_thresh` falls to `quiet_fallback: skip`. In
-both cases the folder stays under `/media/slsk/downloads/coda/` and betanin shows the job as
-COMPLETED.
+The saved path map in `coda.db`, `/downloads:/slsk-downloads`, still applies: slskd reports
+`/downloads/coda/<id>-<batch>`, and the container mounts that directory at `/slsk-downloads`.
+
+A beets skip exits non-zero, so the grab shows under Activity → Needs attention with beets'
+output and a retry button. A duplicate skip (`duplicate_action: skip`, keyed on albumartist and
+album) exits 0: the hand-off reads as accepted, the folder stays under
+`/media/slsk/downloads/coda/`, and the album's `owned` flag in coda is the check.
+`~/docker/mochis/betanin-slsk/beets/beets.log` has the detail.
+
+Each import runs inside the monitor's pass, so a slow one (replaygain, cover art) delays the
+next pass by up to `CODA_IMPORTER_TIMEOUT_SECS`, 600 s by default.
 
 ## Healthchecks integration
 
