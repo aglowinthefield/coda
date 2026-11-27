@@ -28,7 +28,7 @@ accepted (write ADR 0011 then).
 
 ## What betanin does today that this must keep
 
-Read from `~/docker/mochis/betanin-slsk/beets/config.yaml` and `docker-compose.yml`.
+Read from `~/code/mochi/data/mochis/betanin-slsk/beets/config.yaml` and `docker-compose.yml`.
 
 | Behaviour | Where it lives now | In coda |
 |---|---|---|
