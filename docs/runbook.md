@@ -98,7 +98,7 @@ beets on each load. Refused imports can be sent again as another release, and le
 once. A beets skip exits non-zero, so the grab also shows under Activity → Needs attention. A duplicate skip (`duplicate_action: skip`, keyed on albumartist and
 album) exits 0: the hand-off reads as accepted, the folder stays under
 `/media/slsk/downloads/coda/`, and the album's `owned` flag in coda is the check.
-`~/docker/mochis/betanin-slsk/beets/beets.log` has the detail.
+`~/code/mochi/data/mochis/betanin-slsk/beets/beets.log` has the detail.
 
 Each import runs inside the monitor's pass, so a slow one (replaygain, cover art) delays the
 next pass by up to `CODA_IMPORTER_TIMEOUT_SECS`, 600 s by default.
@@ -168,20 +168,15 @@ To stop automatic deploys: `systemctl --user disable --now coda-deploy.timer`.
 ## Legacy stack (soularr, soulport, Lidarr)
 
 coda replaced all three on 2026-11-25 (issue #24, M5 result in
-`docs/acceptance/m5.md`). They are stopped and sit behind the `legacy` profile in
-`~/docker/mochis/docker-compose.override.yml`, so `docker compose up -d` leaves them
-down. requestrr stays up for TV and movies; its music requests went with Lidarr
-(issue #9).
+`docs/acceptance/m5.md`), and they were removed from mochi's compose file on
+2026-11-26. requestrr stays up for TV and movies; its music requests went with
+Lidarr (issue #9).
 
-Lidarr's monitored list is kept in
-`/home/redbean/mochis/lidarr/lidarr-final-2026-11-25.db`.
-
-To bring them back:
-
-    cd ~/docker/mochis && docker compose --profile legacy up -d soularr soulport lidarr
-
-soulport skips transfers with a batch id, so it can run beside coda without
-importing coda's grabs twice.
+Their data is archived in `~/code/mochi/data/_archive/2026-11-26-mochis/`.
+Lidarr's monitored list is `lidarr-config/lidarr-final-2026-11-25.db` there.
+To bring them back, restore their services from mochi's git history (commit
+`749f262` has the last compose file with them) and point the volumes at the
+archive.
 
 ## Installing the service
 
