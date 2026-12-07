@@ -1,6 +1,6 @@
 #!/bin/sh
-# coda's `command` importer (ADR 0007): import one grab with the beets that
-# betanin-slsk runs, into the same library and with the same config.
+# coda's `command` importer (ADR 0007): import one grab with the beets in the
+# coda-beets container (mochi's mochis/docker-compose.yml), into the main library.
 #
 # With CODA_RELEASE_MBID set, beets is told the release and accepts it at any
 # distance. coda has already matched the track count and every track length
@@ -11,10 +11,10 @@
 # Exit 0 means beets ran without skipping, not that the album is new: a
 # duplicate_action skip also exits 0. coda's owned flag is the check.
 set -u
-dir=${1:?usage: beets-import.sh <dir as betanin-slsk sees it>}
+dir=${1:?usage: beets-import.sh <dir as coda-beets sees it>}
 release=${CODA_RELEASE_MBID:-}
 
-out=$(docker exec -u betanin betanin-slsk sh -c '
+out=$(docker exec coda-beets sh -c '
   if [ -n "$1" ]; then
     printf "match:\n  strong_rec_thresh: 1.0\n" > /tmp/coda-pinned.yaml
     exec beet -c /tmp/coda-pinned.yaml import -q --search-id "$1" "$2"

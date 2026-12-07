@@ -79,7 +79,7 @@ was already enqueued, so no album can be re-requested after restart.
 ## Importer hand-off
 
 coda imports each finished grab itself with `scripts/beets-import.sh`, the `command` importer
-(ADR 0007). The script runs `beet import` inside the `betanin-slsk` container, so it uses that
+(ADR 0007). The script runs `beet import` inside the `coda-beets` container, so it uses that
 container's beets config and writes the main library with `move: yes`. It passes the release
 coda matched (`--search-id`) and accepts it at any distance: coda has already checked the track
 count and every length against that release. betanin itself no longer takes coda's grabs.
@@ -98,7 +98,7 @@ beets on each load. Refused imports can be sent again as another release, and le
 once. A beets skip exits non-zero, so the grab also shows under Activity → Needs attention. A duplicate skip (`duplicate_action: skip`, keyed on albumartist and
 album) exits 0: the hand-off reads as accepted, the folder stays under
 `/media/slsk/downloads/coda/`, and the album's `owned` flag in coda is the check.
-`~/code/mochi/data/mochis/betanin-slsk/beets/beets.log` has the detail.
+`~/code/mochi/data/mochis/coda-beets/beets.log` has the detail.
 
 Each import runs inside the monitor's pass, so a slow one (replaygain, cover art) delays the
 next pass by up to `CODA_IMPORTER_TIMEOUT_SECS`, 600 s by default.
