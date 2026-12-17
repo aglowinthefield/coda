@@ -56,6 +56,34 @@ impl MbHydrator {
         &self.ownership
     }
 
+    /// The beets albums whose artist and title match each group's names in
+    /// MusicBrainz: what beets' name-based duplicate check collides with.
+    /// One MB query and two beets queries; groups with no match are absent.
+    pub(crate) async fn albums_named_like(
+        &self,
+        rgs: &[Uuid],
+    ) -> anyhow::Result<HashMap<Uuid, Vec<coda_beets::BeetsAlbum>>> {
+        if rgs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let groups = self.mb.release_groups_by_mbids(rgs).await?;
+        let pairs: Vec<(String, String)> = groups
+            .iter()
+            .map(|g| (g.artist.clone(), g.title.clone()))
+            .collect();
+        let found = self.beets.albums_named(&pairs).await?;
+        Ok(groups
+            .into_iter()
+            .filter_map(|g| {
+                let key = (
+                    coda_beets::norm_key(&g.artist),
+                    coda_beets::norm_key(&g.title),
+                );
+                found.get(&key).map(|a| (g.mbid, a.clone()))
+            })
+            .collect())
+    }
+
     /// The raw handles, for tests that drive the job handlers directly.
     #[cfg(test)]
     pub(crate) fn sources(&self) -> (&MbReplica, &BeetsLibrary) {
@@ -165,6 +193,11 @@ impl MbHydrator {
         self.mb.album(rg).await
     }
 
+    /// MB release ids of a release group (one MB query).
+    pub async fn release_mbids(&self, rg: Uuid) -> Result<Vec<String>, coda_mb::Error> {
+        self.mb.release_mbids(rg).await
+    }
+
     /// Tracklist of one release (one MB query).
     pub async fn release_tracks(
         &self,
@@ -209,5 +242,30 @@ mod tests {
         };
         assert!(!h.owned);
         assert!(h.meta.is_none());
+    }
+
+    /// Against the live replica and library: a group beets holds is found by
+    /// its MB names and comes back as the album beets tagged it as; a group
+    /// beets lacks under any name is absent.
+    #[tokio::test]
+    async fn albums_named_like_finds_the_library_copy_by_name() {
+        let Some(state) = live_state().await else {
+            return;
+        };
+        // Ted Lucas - Ted Lucas, held; and one of coda-beets' wanted-not-owned.
+        let held: Uuid = "17a32a41-081a-4765-a09f-0b6ac16b86f9".parse().unwrap();
+        let lacking: Uuid = "8ca13564-8bb6-460f-b2e8-4a0ad19e6c91".parse().unwrap();
+        let got = state
+            .hydrator
+            .albums_named_like(&[held, lacking])
+            .await
+            .unwrap();
+        assert!(
+            got[&held]
+                .iter()
+                .any(|a| a.mb_releasegroupid.as_deref() == Some(&held.to_string())),
+            "{got:?}"
+        );
+        assert!(!got.contains_key(&lacking), "{got:?}");
     }
 }

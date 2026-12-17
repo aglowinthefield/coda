@@ -371,15 +371,22 @@ impl Store {
         Ok(())
     }
 
-    /// Record which importer an unanswered hand-off is about to go to.  The
+    /// Record that an unanswered hand-off is about to go to `importer`.  The
     /// importer can change between attempts (the settings page swaps it
     /// live), and the row should name the one that answered.
-    pub async fn set_handoff_importer(&self, id: i64, importer: &str) -> Result<(), Error> {
-        sqlx::query("UPDATE handoff SET importer = ?2 WHERE id = ?1 AND outcome IS NULL")
-            .bind(id)
-            .bind(importer)
-            .execute(&self.pool)
-            .await?;
+    ///
+    /// Also consumes a person's `duplicate_action`: the caller already holds
+    /// it, and a crash or an importer retry after this point must not replay
+    /// a `remove` nobody confirmed again (ADR 0012).
+    pub async fn dispatch_handoff(&self, id: i64, importer: &str) -> Result<(), Error> {
+        sqlx::query(
+            "UPDATE handoff SET importer = ?2, duplicate_action = NULL
+             WHERE id = ?1 AND outcome IS NULL",
+        )
+        .bind(id)
+        .bind(importer)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -414,15 +421,23 @@ impl Store {
 
     /// Put an answered hand-off back on the reconciler's list: a retry of
     /// one the importer refused, or an import as `release_mbid` from the
-    /// Imports page.  A `None` release keeps any earlier choice.
-    pub async fn reset_handoff(&self, id: i64, release_mbid: Option<&str>) -> Result<bool, Error> {
+    /// Imports page.  A `None` release keeps any earlier choice;
+    /// `duplicate_action` (keep | remove) applies to this import only.
+    pub async fn reset_handoff(
+        &self,
+        id: i64,
+        release_mbid: Option<&str>,
+        duplicate_action: Option<&str>,
+    ) -> Result<bool, Error> {
         let res = sqlx::query(
             "UPDATE handoff SET outcome = NULL, finished_at = NULL,
-                    release_mbid = coalesce(?2, release_mbid)
+                    release_mbid = coalesce(?2, release_mbid),
+                    duplicate_action = ?3
              WHERE id = ?1 AND outcome IS NOT NULL",
         )
         .bind(id)
         .bind(release_mbid)
+        .bind(duplicate_action)
         .execute(&self.pool)
         .await?;
         Ok(res.rows_affected() == 1)
@@ -633,10 +648,23 @@ mod tests {
             .await
             .unwrap();
         assert!(store.unanswered_handoffs().await.unwrap().is_empty());
-        assert!(store.reset_handoff(h.unwrap(), None).await.unwrap());
-        assert_eq!(store.unanswered_handoffs().await.unwrap().len(), 1);
         assert!(
-            !store.reset_handoff(h.unwrap(), None).await.unwrap(),
+            store
+                .reset_handoff(h.unwrap(), None, Some("remove"))
+                .await
+                .unwrap()
+        );
+        let pending = store.unanswered_handoffs().await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].duplicate_action.as_deref(), Some("remove"));
+        store.dispatch_handoff(h.unwrap(), "command").await.unwrap();
+        assert_eq!(
+            store.unanswered_handoffs().await.unwrap()[0].duplicate_action,
+            None,
+            "dispatch consumes it: an importer retry must not remove again"
+        );
+        assert!(
+            !store.reset_handoff(h.unwrap(), None, None).await.unwrap(),
             "an unanswered hand-off is already queued"
         );
 
@@ -647,7 +675,7 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .reset_handoff(h.unwrap(), Some("rel-2"))
+                .reset_handoff(h.unwrap(), Some("rel-2"), None)
                 .await
                 .unwrap()
         );
@@ -655,7 +683,13 @@ mod tests {
             .record_handoff_outcome(h.unwrap(), "failed", "exit 1", None)
             .await
             .unwrap();
-        assert!(store.reset_handoff(h.unwrap(), None).await.unwrap());
+        assert!(store.reset_handoff(h.unwrap(), None, None).await.unwrap());
+        assert!(
+            store.unanswered_handoffs().await.unwrap()[0]
+                .duplicate_action
+                .is_none(),
+            "replacing applies to one import, not every retry after it"
+        );
         let row = &store.import_rows().await.unwrap()[0];
         assert_eq!(row.release_mbid.as_deref(), Some("rel-2"));
         assert!(row.release_chosen);

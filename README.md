@@ -99,7 +99,8 @@ CODA_IMPORTER_OPERATION=copy        # copy | move | reflink
 CODA_IMPORTER_PATH_MAP=/downloads:/downloads
 
 # command (folder as $1; CODA_PATH, CODA_SLSKD_PATH, CODA_WANTED_ID, CODA_RG_MBID,
-# CODA_RELEASE_MBID, CODA_ARTIST, CODA_ALBUM, CODA_BATCH_ID in the environment;
+# CODA_RELEASE_MBID, CODA_ARTIST, CODA_ALBUM, CODA_BATCH_ID in the environment,
+# and CODA_DUPLICATE_ACTION=keep|remove when a person answered a duplicate;
 # exit 0 = accepted, else stderr is the reason)
 CODA_IMPORTER=command
 CODA_IMPORTER_COMMAND=/usr/local/bin/import-album

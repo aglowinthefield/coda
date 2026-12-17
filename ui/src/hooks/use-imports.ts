@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { api, type BulkTab, type DeletedFolders, type ImportTab } from '@/api'
+import { api, type BulkTab, type DeletedFolders, type DuplicateAction, type ImportTab } from '@/api'
 
 /** GET /api/imports for one tab and page. Refreshes every 30 s so an import that lands shows up. */
 export function useImports(tab: ImportTab, page: number) {
@@ -24,12 +24,19 @@ function useInvalidate() {
   }
 }
 
-/** Queue a hand-off again, as `releaseMbid` when given. */
+/** Queue a hand-off again, as `releaseMbid` when given, answering a duplicate when asked. */
 export function useImportAs() {
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: ({ handoffId, releaseMbid }: { handoffId: number; releaseMbid?: string }) =>
-      api.retryHandoff(handoffId, releaseMbid),
+    mutationFn: ({
+      handoffId,
+      releaseMbid,
+      duplicateAction,
+    }: {
+      handoffId: number
+      releaseMbid?: string
+      duplicateAction?: DuplicateAction
+    }) => api.retryHandoff(handoffId, releaseMbid, duplicateAction),
     onSuccess: () => toast.success('Queued for import'),
     onError: (e: Error) => toast.error(`Not queued: ${message(e)}`),
     onSettled: invalidate,

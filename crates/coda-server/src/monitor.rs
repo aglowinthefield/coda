@@ -556,9 +556,7 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
                     continue;
                 }
             };
-            self.store()
-                .set_handoff_importer(h.id, importer.name())
-                .await?;
+            self.store().dispatch_handoff(h.id, importer.name()).await?;
             match importer.import(&req).await {
                 ImportOutcome::Accepted {
                     detail,
@@ -635,6 +633,7 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
             artist: subject.as_ref().map(|s| s.artist_credit.clone()),
             album: subject.map(|s| s.title),
             batch_id: grab.batch_id.clone(),
+            duplicate_action: h.duplicate_action.clone(),
         })
     }
 }
@@ -1041,7 +1040,7 @@ mod tests {
         let h = fx.g.store.handoff_for_grab(grab.id).await.unwrap().unwrap();
         assert_eq!(h.outcome.as_deref(), Some("failed"));
         assert_eq!(state(&fx.g, fx.wanted).await, "grabbing");
-        assert!(fx.g.store.reset_handoff(h.id, None).await.unwrap());
+        assert!(fx.g.store.reset_handoff(h.id, None, None).await.unwrap());
         m.tick().await.unwrap();
         assert_eq!(imp.calls.lock().unwrap().len(), 2);
         assert_eq!(state(&fx.g, fx.wanted).await, "handed_off");

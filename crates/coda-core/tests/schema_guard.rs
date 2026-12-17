@@ -269,6 +269,11 @@ const ALLOWED_COLUMNS: &[(&str, &str, &str)] = &[
         "release_mbid",
         "coda-owned decision: the release a person chose to import as",
     ),
+    (
+        "handoff",
+        "duplicate_action",
+        "coda-owned decision: keep or replace a same-named library album (ADR 0012)",
+    ),
     // ── cursor ──────────────────────────────────────────────────────────────
     // Durable cursors, e.g. slskd event-log offset.
     ("cursor", "name", "cursor name pk"),

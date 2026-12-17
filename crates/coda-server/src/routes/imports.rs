@@ -11,6 +11,7 @@ use std::path::Path as FsPath;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use coda_beets::BeetsAlbum;
 use coda_core::ImportRow;
 use coda_core::disk_space::DOWNLOAD_DIR;
 use coda_slskd::DirectoryDelete;
@@ -23,6 +24,7 @@ use uuid::Uuid;
 use crate::Shared;
 use crate::error::{ApiError, ApiResult};
 use crate::monitor::is_grab_segment;
+use crate::routes::albums::LibraryAlbumOut;
 
 pub(crate) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
@@ -47,6 +49,10 @@ enum ImportResult {
     /// Not imported, and fewer audio files reached the folder than the grab
     /// listed: a partial download no release will match.
     Incomplete,
+    /// The importer took it, but beets holds an album with the same artist
+    /// and title under other ids (often untagged), so its duplicate check
+    /// skipped the import.  `library_albums` names the copy.
+    Duplicate,
     /// The importer refused, or took it and beets holds nothing for the
     /// release group while the audio is still in the folder.
     Refused,
@@ -83,6 +89,8 @@ struct ImportOut {
     /// when the folder is gone.  What actually arrived, which can be fewer
     /// than the grabbed candidate listed.
     audio_names: Vec<String>,
+    /// For a duplicate: the same-named albums beets holds.
+    library_albums: Vec<LibraryAlbumOut>,
     /// The release the next import uses.
     release_mbid: Option<String>,
     /// True when a person chose `release_mbid` here.
@@ -96,6 +104,7 @@ struct ImportCounts {
     owned: usize,
     refused: usize,
     incomplete: usize,
+    duplicate: usize,
     leftover: usize,
 }
 
@@ -117,13 +126,14 @@ enum ImportTab {
     Owned,
     Refused,
     Incomplete,
+    Duplicate,
     Leftover,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
 struct ImportsQuery {
-    /// Which rows: all (default), imported, owned, refused, incomplete or
-    /// leftover.
+    /// Which rows: all (default), imported, owned, refused, incomplete,
+    /// duplicate or leftover.
     #[param(inline)]
     tab: Option<ImportTab>,
     /// 1-based page (default 1).
@@ -226,6 +236,8 @@ struct Classified {
     listed_audio: Option<u32>,
     result: ImportResult,
     leftover: bool,
+    /// Same-named beets albums, for a Duplicate.
+    library: Vec<BeetsAlbum>,
 }
 
 /// Every hand-off with its result: one coda.db query, one walk of the
@@ -262,7 +274,7 @@ async fn classify(state: &Shared, downloads: &FsPath) -> ApiResult<Vec<Classifie
     }
     let owned = owned.owned;
 
-    Ok(rows
+    let mut out: Vec<Classified> = rows
         .into_iter()
         .zip(folders)
         .map(|(row, folder)| {
@@ -283,9 +295,60 @@ async fn classify(state: &Shared, downloads: &FsPath) -> ApiResult<Vec<Classifie
                 listed_audio,
                 result,
                 leftover,
+                library: Vec::new(),
             }
         })
-        .collect())
+        .collect();
+    mark_duplicates(state, &mut out).await;
+    Ok(out)
+}
+
+/// Turn Refused into Duplicate where the importer took the folder and beets
+/// holds an album of the same names: beets' duplicate check compares names,
+/// and its skip exits 0.  One MusicBrainz query for the names and two beets
+/// queries.  Either source failing leaves the rows Refused, which is what
+/// they were before this check existed.
+async fn mark_duplicates(state: &Shared, rows: &mut [Classified]) {
+    let taken_not_held = |c: &Classified| {
+        c.result == ImportResult::Refused && c.row.outcome.as_deref() == Some("accepted")
+    };
+    let groups: Vec<Uuid> = rows
+        .iter()
+        .filter(|c| taken_not_held(c))
+        .filter_map(|c| Uuid::parse_str(&c.row.rg_mbid).ok())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if groups.is_empty() {
+        return;
+    }
+    let found = match state.hydrator.albums_named_like(&groups).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(error = %e, "duplicates not checked");
+            return;
+        }
+    };
+    for c in rows.iter_mut().filter(|c| taken_not_held(c)) {
+        if let Some(albums) = Uuid::parse_str(&c.row.rg_mbid)
+            .ok()
+            .and_then(|u| found.get(&u))
+        {
+            // The group-only ownership check misses an album tagged with
+            // this very release but no group id; that is owned, and
+            // replacing it would only re-import the same release.
+            if albums
+                .iter()
+                .any(|a| a.mb_albumid.is_some() && a.mb_albumid == c.row.release_mbid)
+            {
+                c.result = ImportResult::Owned;
+                c.leftover = c.folder.is_some();
+            } else {
+                c.library = albums.clone();
+                c.result = ImportResult::Duplicate;
+            }
+        }
+    }
 }
 
 /// Every hand-off and what became of it, by tab, newest first.
@@ -316,6 +379,7 @@ async fn list_imports(
         owned: count(ImportResult::Owned),
         refused: count(ImportResult::Refused),
         incomplete: count(ImportResult::Incomplete),
+        duplicate: count(ImportResult::Duplicate),
         leftover: all.iter().filter(|c| c.leftover).count(),
     };
     let leftover_bytes = all
@@ -333,6 +397,7 @@ async fn list_imports(
             ImportTab::Owned => c.result == ImportResult::Owned,
             ImportTab::Refused => c.result == ImportResult::Refused,
             ImportTab::Incomplete => c.result == ImportResult::Incomplete,
+            ImportTab::Duplicate => c.result == ImportResult::Duplicate,
             ImportTab::Leftover => c.leftover,
         })
         .collect();
@@ -387,6 +452,7 @@ async fn list_imports(
                 audio_files: c.folder.map_or(0, |f| f.audio),
                 audio_names,
                 listed_audio_files: c.listed_audio,
+                library_albums: c.library.into_iter().map(Into::into).collect(),
                 release_mbid: r.release_mbid,
                 release_chosen: r.release_chosen,
                 rg_mbid: r.rg_mbid,

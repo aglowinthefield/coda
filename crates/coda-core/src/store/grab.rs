@@ -306,6 +306,10 @@ pub struct Handoff {
     /// The release a person chose to import as; None means the candidate's
     /// matched release.
     pub release_mbid: Option<String>,
+    /// keep | remove: what the next import does about a same-named album
+    /// already in the library, as a person chose; None is the importer's own
+    /// setting.
+    pub duplicate_action: Option<String>,
 }
 
 pub(crate) fn handoff_from_row(r: &sqlx::sqlite::SqliteRow) -> Handoff {
@@ -322,6 +326,7 @@ pub(crate) fn handoff_from_row(r: &sqlx::sqlite::SqliteRow) -> Handoff {
         external_id: r.get("external_id"),
         finished_at: r.get("finished_at"),
         release_mbid: r.get("release_mbid"),
+        duplicate_action: r.get("duplicate_action"),
     }
 }
 

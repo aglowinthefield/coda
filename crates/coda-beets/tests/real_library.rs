@@ -258,3 +258,20 @@ async fn raw_pool() -> sqlx::SqlitePool {
         .await
         .expect("open library")
 }
+
+/// The name lookup behind the Imports page's Duplicate result finds a tagged
+/// album by its names, and returns the album beets tagged it as.
+#[tokio::test]
+async fn finds_an_album_by_its_names() {
+    let lib = require_library!();
+    let got = lib
+        .albums_named(&[("Ted Lucas".into(), "Ted Lucas".into())])
+        .await
+        .expect("query");
+    let albums = &got[&("ted lucas".into(), "ted lucas".into())];
+    assert!(
+        albums.iter().any(|a| a.mb_releasegroupid.as_deref()
+            == Some("17a32a41-081a-4765-a09f-0b6ac16b86f9")),
+        "{albums:?}"
+    );
+}
