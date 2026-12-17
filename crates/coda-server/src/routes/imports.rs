@@ -73,6 +73,10 @@ struct ImportOut {
     /// Bytes on disk now; null when the folder is gone.
     folder_bytes: Option<u64>,
     audio_files: u32,
+    /// The audio files in the folder now, relative to it and sorted; empty
+    /// when the folder is gone.  What actually arrived, which can be fewer
+    /// than the grabbed candidate listed.
+    audio_names: Vec<String>,
     /// The release the next import uses.
     release_mbid: Option<String>,
     /// True when a person chose `release_mbid` here.
@@ -126,10 +130,13 @@ struct Folder {
     audio: u32,
 }
 
-fn scan(dir: &FsPath) -> Option<Folder> {
-    let mut f = Folder { bytes: 0, audio: 0 };
+/// Call `visit` with each file under `dir`, subfolders included.  False when
+/// `dir` is gone.
+fn walk(dir: &FsPath, mut visit: impl FnMut(&FsPath, u64)) -> bool {
+    if std::fs::metadata(dir).is_err() {
+        return false;
+    }
     let mut stack = vec![dir.to_path_buf()];
-    std::fs::metadata(dir).ok()?;
     while let Some(d) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&d) else {
             continue;
@@ -139,12 +146,40 @@ fn scan(dir: &FsPath) -> Option<Folder> {
             if meta.is_dir() {
                 stack.push(e.path());
             } else {
-                f.bytes += meta.len();
-                f.audio += u32::from(is_audio(&e.file_name().to_string_lossy(), None));
+                visit(&e.path(), meta.len());
             }
         }
     }
-    Some(f)
+    true
+}
+
+fn is_audio_path(p: &FsPath) -> bool {
+    p.file_name()
+        .is_some_and(|n| is_audio(&n.to_string_lossy(), None))
+}
+
+fn scan(dir: &FsPath) -> Option<Folder> {
+    let mut f = Folder { bytes: 0, audio: 0 };
+    walk(dir, |p, len| {
+        f.bytes += len;
+        f.audio += u32::from(is_audio_path(p));
+    })
+    .then_some(f)
+}
+
+/// The audio files under `dir`, relative to it, sorted.  Only the page's rows
+/// need names, so `scan` keeps counting and this runs for at most 200 folders.
+fn audio_names(dir: &FsPath) -> Vec<String> {
+    let mut names = Vec::new();
+    walk(dir, |p, _| {
+        if is_audio_path(p)
+            && let Ok(rel) = p.strip_prefix(dir)
+        {
+            names.push(rel.to_string_lossy().into_owned());
+        }
+    });
+    names.sort();
+    names
 }
 
 fn result_of(outcome: Option<&str>, audio_left: bool, owned: bool) -> ImportResult {
@@ -279,9 +314,18 @@ async fn list_imports(
         .filter_map(|c| Uuid::parse_str(&c.row.rg_mbid).ok())
         .collect();
     let meta = state.hydrator.hydrate_page(&ids).await;
+    let dirs: Vec<_> = page
+        .iter()
+        .map(|c| FsPath::new(DOWNLOAD_DIR).join(&c.row.destination))
+        .collect();
+    let names: Vec<Vec<String>> =
+        tokio::task::spawn_blocking(move || dirs.iter().map(|d| audio_names(d)).collect())
+            .await
+            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rows = page
         .into_iter()
-        .map(|c| {
+        .zip(names)
+        .map(|(c, audio_names)| {
             let m = Uuid::parse_str(&c.row.rg_mbid)
                 .ok()
                 .and_then(|u| meta.get(&u))
@@ -306,6 +350,7 @@ async fn list_imports(
                     .to_string(),
                 folder_bytes: c.folder.map(|f| f.bytes),
                 audio_files: c.folder.map_or(0, |f| f.audio),
+                audio_names,
                 release_mbid: r.release_mbid,
                 release_chosen: r.release_chosen,
                 rg_mbid: r.rg_mbid,
@@ -449,6 +494,18 @@ mod tests {
             Refused,
             "taken, audio still there, beets has nothing: beets skipped it"
         );
+    }
+
+    #[test]
+    fn audio_names_lists_what_arrived_under_subfolders() {
+        let dir = std::env::temp_dir().join(format!("coda-names-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("CD2")).unwrap();
+        for f in ["03.flac", "CD2/01.flac", "cover.jpg"] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        assert_eq!(audio_names(&dir), ["03.flac", "CD2/01.flac"]);
+        assert!(audio_names(&dir.join("gone")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Four hand-offs against real folders: refused with its audio, imported
