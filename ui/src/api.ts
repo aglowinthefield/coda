@@ -59,7 +59,8 @@ export type ImporterSettings = components['schemas']['ImporterSettingsOut']
 export type Imports = components['schemas']['ImportsOut']
 export type ImportItem = components['schemas']['ImportOut']
 export type ImportResult = components['schemas']['ImportResult']
-export type ImportTab = 'all' | 'imported' | 'owned' | 'refused' | 'incomplete' | 'leftover'
+export type ImportTab = 'all' | 'imported' | 'owned' | 'refused' | 'incomplete' | 'duplicate' | 'leftover'
+export type DuplicateAction = components['schemas']['DuplicateAction']
 /** The tabs whose folders can be deleted all at once. */
 export type BulkTab = 'leftover' | 'incomplete'
 export type DeletedFolders = components['schemas']['DeletedOut']
@@ -209,14 +210,15 @@ export const api = {
   /** Grab one candidate by hand; 409 carries why not (paused, busy, superseded). */
   grab: (candidateId: number) => req<GrabResult>(`/api/candidates/${candidateId}/grab`, { method: 'POST' }),
 
-  /** Send an answered hand-off through the importer again, optionally as another release. */
-  retryHandoff: (id: number, releaseMbid?: string) =>
+  /**
+   * Send an answered hand-off through the importer again, optionally as
+   * another release, and with what to do about a same-named library album.
+   */
+  retryHandoff: (id: number, releaseMbid?: string, duplicateAction?: DuplicateAction) =>
     req<void>(`/api/handoffs/${id}/retry`, {
       method: 'POST',
-      ...(releaseMbid && {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ release_mbid: releaseMbid }),
-      }),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ release_mbid: releaseMbid ?? null, duplicate_action: duplicateAction ?? null }),
     }),
 
   imports: (tab: ImportTab, page: number) =>

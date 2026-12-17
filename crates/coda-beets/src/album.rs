@@ -1,9 +1,11 @@
 //! Which beets albums hold a release group, with enough detail for the album
 //! page to say what is on disk. Read-only, asked at request time.
 
+use std::collections::{HashMap, HashSet};
+
 use sqlx::Row;
 
-use crate::{BeetsLibrary, Error, retry_busy};
+use crate::{BeetsLibrary, Error, norm_key, retry_busy};
 
 /// One beets album matching a release group.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,66 @@ impl BeetsLibrary {
         } else {
             format!(" OR a.mb_albumid IN ({placeholders})")
         };
+        let sql = format!("WHERE a.mb_releasegroupid = ?1{release_clause}");
+        let mut binds = vec![rg_mbid.to_string()];
+        binds.extend(release_mbids.iter().cloned());
+        self.albums_where(&sql, &binds).await
+    }
+
+    /// The beets albums whose album artist and title match one of `names`
+    /// (artist, title) after [`norm_key`], by the folded name pair.
+    ///
+    /// beets' duplicate check (`duplicate_keys: albumartist album`) compares
+    /// names, not ids, so an untagged copy blocks the import of a tagged one
+    /// and coda's id-based ownership check never sees it. This answers "what
+    /// did beets collide with?".
+    ///
+    /// One query: SQL narrows to the titles, ignoring ASCII case, and the
+    /// fold is applied here, since norm_key has no SQL equivalent. beets
+    /// itself compares exactly, so a title that differs by more than ASCII
+    /// case is not a collision either. 9 ms warm for 261 titles against
+    /// 22,542 albums (a scan: beets has no index on `album`); folding every
+    /// album's names here instead took 47 ms.
+    pub async fn albums_named(
+        &self,
+        names: &[(String, String)],
+    ) -> Result<HashMap<(String, String), Vec<BeetsAlbum>>, Error> {
+        let wanted: HashSet<(String, String)> = names
+            .iter()
+            .map(|(a, t)| (norm_key(a), norm_key(t)))
+            .collect();
+        let titles: Vec<String> = names
+            .iter()
+            .map(|(_, t)| t.clone())
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if titles.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let placeholders = (1..=titles.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let found = self
+            .albums_where(
+                &format!("WHERE a.album COLLATE NOCASE IN ({placeholders})"),
+                &titles,
+            )
+            .await?;
+        let mut out: HashMap<(String, String), Vec<BeetsAlbum>> = HashMap::new();
+        for album in found {
+            let key = (norm_key(&album.albumartist), norm_key(&album.album));
+            if wanted.contains(&key) {
+                out.entry(key).or_default().push(album);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Albums matching `filter` (a WHERE clause over `albums a` using `?N`
+    /// placeholders only), with their items summarised.
+    async fn albums_where(&self, filter: &str, binds: &[String]) -> Result<Vec<BeetsAlbum>, Error> {
         let sql = format!(
             "SELECT a.id, a.mb_albumid, a.mb_releasegroupid,
                     coalesce(a.albumartist, '') AS albumartist, coalesce(a.album, '') AS album,
@@ -65,23 +127,22 @@ impl BeetsLibrary {
                     min(i.bitrate), max(i.bitrate), max(i.samplerate), max(i.bitdepth)
              FROM albums a
              LEFT JOIN items i ON i.album_id = a.id
-             WHERE a.mb_releasegroupid = ?1{release_clause}
+             {filter}
              GROUP BY a.id
              ORDER BY a.id"
         );
 
         let rows = retry_busy(|| async {
             // Audited for injection as sqlx 0.9 requires: the generated
-            // portion is only the `?N` placeholder list, sized from the slice
-            // length. Every MBID is bound below.
-            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.clone())).bind(rg_mbid);
-            for id in release_mbids {
-                q = q.bind(id);
+            // portion is only `?N` placeholders, sized from slice lengths.
+            // Every value is bound below.
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(sql.clone()));
+            for b in binds {
+                q = q.bind(b);
             }
             q.fetch_all(&self.pool).await
         })
         .await?;
-
         Ok(rows
             .into_iter()
             .map(|r| {
@@ -213,5 +274,23 @@ mod tests {
         // No release ids: group match only.
         let got = lib.albums_for_release_group("rg", &[]).await.unwrap();
         assert_eq!(got.iter().map(|a| a.id).collect::<Vec<_>>(), [1]);
+
+        // By name: folded the way norm_key folds, keyed by the folded pair.
+        // Album 2's title differs, so only album 1 collides; album 4 has no
+        // names and matches nothing.
+        let got = lib
+            .albums_named(&[
+                ("boc".into(), "mhtrtc".into()),
+                ("Nobody".into(), "Nothing".into()),
+            ])
+            .await
+            .unwrap();
+        let ids: Vec<_> = got[&("boc".into(), "mhtrtc".into())]
+            .iter()
+            .map(|a| (a.id, a.path.clone()))
+            .collect();
+        assert_eq!(ids, [(1, Some("BoC/MHTRTC".into()))]);
+        assert_eq!(got.len(), 1);
+        assert!(lib.albums_named(&[]).await.unwrap().is_empty());
     }
 }

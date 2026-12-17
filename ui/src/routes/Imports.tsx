@@ -26,6 +26,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { LibraryCopies } from '@/components/album/library-copies'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
@@ -43,6 +44,7 @@ const TABS: { tab: ImportTab; label: string }[] = [
   { tab: 'owned', label: 'Already owned' },
   { tab: 'refused', label: 'Refused' },
   { tab: 'incomplete', label: 'Incomplete' },
+  { tab: 'duplicate', label: 'Duplicate' },
   { tab: 'leftover', label: 'Leftover folders' },
 ]
 
@@ -50,6 +52,10 @@ const RESULT: Record<ImportResult, { label: string; className: string }> = {
   imported: { label: 'Imported', className: 'text-state-owned border-state-owned/25 bg-state-owned/12' },
   owned: { label: 'Already owned', className: 'text-state-paused border-state-paused/25 bg-state-paused/12' },
   refused: { label: 'Refused', className: 'text-destructive border-destructive/30 bg-destructive/10' },
+  duplicate: {
+    label: 'Duplicate',
+    className: 'text-state-candidates border-state-candidates/25 bg-state-candidates/12',
+  },
   incomplete: {
     label: 'Incomplete',
     className: 'text-state-searching border-state-searching/25 bg-state-searching/12',
@@ -84,6 +90,8 @@ function explain(item: ImportItem, matched?: AlbumRelease): string {
         : 'In the library. Only non-audio files are left in the folder.'
     case 'owned':
       return 'beets already has this album, so it skipped this copy.'
+    case 'duplicate':
+      return 'beets matched it, then skipped it: the library already has an album with the same artist and title. Replace that copy, keep both, or delete this folder.'
     case 'incomplete':
       return `Only ${item.audio_files} of the ${item.listed_audio_files} audio files the grab listed arrived. Delete the folder and grab it again.`
     case 'refused': {
@@ -411,8 +419,10 @@ function DetailPane({ item }: { item: ImportItem }) {
   const deleteFolder = useDeleteFolder()
   const [confirmDelete, setConfirmDelete] = useState(false)
   // A partial download can still be imported, as a person's call.
-  const needsYou = item.result === 'refused' || item.result === 'incomplete'
+  const duplicate = item.result === 'duplicate'
+  const needsYou = item.result === 'refused' || item.result === 'incomplete' || duplicate
   const canImport = needsYou && UUID.test(chosen)
+  const [confirmReplace, setConfirmReplace] = useState(false)
   const inLibrary = album.data?.library ?? []
 
   // Enter imports from anywhere on the page, not only from inside the pane:
@@ -421,14 +431,15 @@ function DetailPane({ item }: { item: ImportItem }) {
   const { mutate: importAsMutate, isPending: importing } = importAs
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter' || !canImport || importing || e.metaKey || e.ctrlKey || e.altKey) return
+      // A plain import of a duplicate is skipped again; it takes a choice.
+      if (e.key !== 'Enter' || !canImport || duplicate || importing || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.target instanceof Element && e.target.closest('button, a, textarea, [role="dialog"]')) return
       e.preventDefault()
       importAsMutate({ handoffId: item.handoff_id, releaseMbid: chosen })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [canImport, importing, importAsMutate, item.handoff_id, chosen])
+  }, [canImport, duplicate, importing, importAsMutate, item.handoff_id, chosen])
 
   return (
     <aside
@@ -477,6 +488,13 @@ function DetailPane({ item }: { item: ImportItem }) {
             </li>
           ))}
         </ul>
+      )}
+
+      {duplicate && (
+        <div>
+          <div className="mb-1 text-xs text-muted-foreground">Already in the library</div>
+          <LibraryCopies copies={item.library_albums} />
+        </div>
       )}
 
       {/* betanin answers every hand-off with "HTTP 200: null"; only a refusal or
@@ -545,7 +563,29 @@ function DetailPane({ item }: { item: ImportItem }) {
       )}
 
       <div className="flex flex-wrap gap-2">
-        {needsYou && (
+        {duplicate && (
+          <>
+            <Button
+              size="sm"
+              variant="destructive"
+              disabled={!canImport || importAs.isPending}
+              onClick={() => setConfirmReplace(true)}
+            >
+              Replace library copy
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!canImport || importAs.isPending}
+              onClick={() =>
+                importAs.mutate({ handoffId: item.handoff_id, releaseMbid: chosen, duplicateAction: 'keep' })
+              }
+            >
+              Keep both
+            </Button>
+          </>
+        )}
+        {needsYou && !duplicate && (
           <Button
             size="sm"
             disabled={!canImport || importAs.isPending}
@@ -569,6 +609,38 @@ function DetailPane({ item }: { item: ImportItem }) {
           </Button>
         )}
       </div>
+
+      <Dialog open={confirmReplace} onOpenChange={setConfirmReplace}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Replace the library copy?</DialogTitle>
+            <DialogDescription>
+              beets deletes{' '}
+              {item.library_albums
+                .map((a) => `${a.albumartist} – ${a.album} (${a.track_count} tracks${a.path ? `, ${a.path}` : ''})`)
+                .join(' and ')}{' '}
+              and imports this download in its place. This can't be undone.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              disabled={importAs.isPending}
+              onClick={() =>
+                importAs.mutate(
+                  { handoffId: item.handoff_id, releaseMbid: chosen, duplicateAction: 'remove' },
+                  { onSettled: () => setConfirmReplace(false) },
+                )
+              }
+            >
+              Replace
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={confirmDelete} onOpenChange={setConfirmDelete}>
         <DialogContent>

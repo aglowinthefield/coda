@@ -81,13 +81,14 @@ function useActivityCount() {
 }
 
 /**
- * Hand-offs waiting on you (refused or incomplete), for the Imports entry.
+ * Hand-offs waiting on you (refused, incomplete or duplicate), for the
+ * Imports entry.
  * Reads the Imports page's default tab, so that page and the sidebar share
  * one cached request.
  */
 function useWaitingCount() {
   const counts = useImports('refused', 1).data?.counts
-  return counts ? counts.refused + counts.incomplete : 0
+  return counts ? counts.refused + counts.incomplete + counts.duplicate : 0
 }
 
 export function AppSidebar() {

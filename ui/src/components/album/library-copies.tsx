@@ -20,7 +20,26 @@ export function LibraryCopies({ copies }: { copies: LibraryCopy[] }) {
             <span className="font-medium">{c.album}</span>
             <span className="text-muted-foreground tabular-nums">{c.track_count} tracks</span>
           </div>
-          <div className="mt-0.5 text-muted-foreground">{quality(c)}</div>
+          <div className="mt-0.5 text-muted-foreground">
+            {quality(c)}
+            {/* Matched by name on the Imports page, a copy can be untagged or
+                tagged as a sibling release; by group here, it never is. */}
+            {c.release_mbid ? (
+              <>
+                {' · '}
+                <a
+                  href={`https://musicbrainz.org/release/${c.release_mbid}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hover:text-primary hover:underline underline-offset-4"
+                >
+                  tagged release
+                </a>
+              </>
+            ) : (
+              ' · untagged'
+            )}
+          </div>
           {c.path && (
             <div className="mt-1.5 font-mono [overflow-wrap:anywhere] text-xs text-muted-foreground/80">{c.path}</div>
           )}

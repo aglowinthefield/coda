@@ -129,7 +129,7 @@ struct TrackOut {
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
-struct LibraryAlbumOut {
+pub(super) struct LibraryAlbumOut {
     /// beets' album id.
     beets_id: i64,
     /// The MB release beets tagged it as.
@@ -146,6 +146,24 @@ struct LibraryAlbumOut {
     max_bitrate: Option<i64>,
     max_samplerate: Option<i64>,
     max_bitdepth: Option<i64>,
+}
+
+impl From<coda_beets::BeetsAlbum> for LibraryAlbumOut {
+    fn from(b: coda_beets::BeetsAlbum) -> Self {
+        Self {
+            beets_id: b.id,
+            release_mbid: b.mb_albumid.filter(|s| !s.is_empty()),
+            albumartist: b.albumartist,
+            album: b.album,
+            path: b.path,
+            track_count: b.track_count,
+            formats: b.formats,
+            min_bitrate: b.min_bitrate,
+            max_bitrate: b.max_bitrate,
+            max_samplerate: b.max_samplerate,
+            max_bitdepth: b.max_bitdepth,
+        }
+    }
 }
 
 /// One release group with its releases, a tracklist, beets ownership and
@@ -302,22 +320,7 @@ async fn album_detail(
         },
         owned: !library.is_empty(),
         library_available,
-        library: library
-            .into_iter()
-            .map(|b| LibraryAlbumOut {
-                beets_id: b.id,
-                release_mbid: b.mb_albumid.filter(|s| !s.is_empty()),
-                albumartist: b.albumartist,
-                album: b.album,
-                path: b.path,
-                track_count: b.track_count,
-                formats: b.formats,
-                min_bitrate: b.min_bitrate,
-                max_bitrate: b.max_bitrate,
-                max_samplerate: b.max_samplerate,
-                max_bitdepth: b.max_bitdepth,
-            })
-            .collect(),
+        library: library.into_iter().map(Into::into).collect(),
         wanted: wanted.map(Into::into),
         history,
         attempts,

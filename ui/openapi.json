@@ -673,7 +673,7 @@
           {
             "name": "tab",
             "in": "query",
-            "description": "Which rows: all (default), imported, owned, refused, incomplete or\nleftover.",
+            "description": "Which rows: all (default), imported, owned, refused, incomplete,\nduplicate or leftover.",
             "required": false,
             "schema": {
               "oneOf": [
@@ -685,6 +685,7 @@
                     "owned",
                     "refused",
                     "incomplete",
+                    "duplicate",
                     "leftover"
                   ]
                 },
@@ -2548,6 +2549,13 @@
           "not_configured"
         ]
       },
+      "DuplicateAction": {
+        "type": "string",
+        "enum": [
+          "keep",
+          "remove"
+        ]
+      },
       "EffectiveFilter": {
         "type": "object",
         "description": "The type filter the counts and `in_filter` were computed with: the\nwatch's own, or discovery's default when nothing is watched.",
@@ -2891,10 +2899,15 @@
           "owned",
           "refused",
           "incomplete",
+          "duplicate",
           "leftover"
         ],
         "properties": {
           "all": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duplicate": {
             "type": "integer",
             "minimum": 0
           },
@@ -2933,6 +2946,7 @@
           "folder",
           "audio_files",
           "audio_names",
+          "library_albums",
           "release_chosen"
         ],
         "properties": {
@@ -2997,6 +3011,13 @@
             "type": "boolean",
             "description": "The folder is still on disk with nothing left to import."
           },
+          "library_albums": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LibraryAlbumOut"
+            },
+            "description": "For a duplicate: the same-named albums beets holds."
+          },
           "listed_audio_files": {
             "type": [
               "integer",
@@ -3049,6 +3070,7 @@
           "imported",
           "owned",
           "incomplete",
+          "duplicate",
           "refused"
         ]
       },
@@ -3797,6 +3819,17 @@
         "type": "object",
         "description": "Which release to import as; absent keeps coda's match (or an earlier choice).",
         "properties": {
+          "duplicate_action": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/DuplicateAction",
+                "description": "What to do about a same-named album the library already holds,\ninstead of skipping this import as a duplicate (ADR 0012)."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "release_mbid": {
             "type": [
               "string",

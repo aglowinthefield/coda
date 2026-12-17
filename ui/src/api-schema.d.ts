@@ -932,6 +932,8 @@ export interface components {
          * @enum {string}
          */
         DepStatus: "ok" | "down" | "not_configured";
+        /** @enum {string} */
+        DuplicateAction: "keep" | "remove";
         /**
          * @description The type filter the counts and `in_filter` were computed with: the
          *     watch's own, or discovery's default when nothing is watched.
@@ -1047,6 +1049,7 @@ export interface components {
         };
         ImportCounts: {
             all: number;
+            duplicate: number;
             imported: number;
             incomplete: number;
             leftover: number;
@@ -1082,6 +1085,8 @@ export interface components {
             importer?: string | null;
             /** @description The folder is still on disk with nothing left to import. */
             leftover: boolean;
+            /** @description For a duplicate: the same-named albums beets holds. */
+            library_albums: components["schemas"]["LibraryAlbumOut"][];
             /**
              * Format: int32
              * @description Audio files the grabbed candidate listed; null when its listing could
@@ -1103,7 +1108,7 @@ export interface components {
          * @description What became of a hand-off, read from the disk and beets now.
          * @enum {string}
          */
-        ImportResult: "waiting" | "imported" | "owned" | "incomplete" | "refused";
+        ImportResult: "waiting" | "imported" | "owned" | "incomplete" | "duplicate" | "refused";
         ImporterCheckOut: {
             message: string;
             status: components["schemas"]["CheckStatus"];
@@ -1367,6 +1372,7 @@ export interface components {
         };
         /** @description Which release to import as; absent keeps coda's match (or an earlier choice). */
         RetryIn: {
+            duplicate_action?: components["schemas"]["DuplicateAction"] | null;
             release_mbid?: string | null;
         };
         SearchQueuedOut: {
@@ -2135,10 +2141,10 @@ export interface operations {
         parameters: {
             query?: {
                 /**
-                 * @description Which rows: all (default), imported, owned, refused, incomplete or
-                 *     leftover.
+                 * @description Which rows: all (default), imported, owned, refused, incomplete,
+                 *     duplicate or leftover.
                  */
-                tab?: ("all" | "imported" | "owned" | "refused" | "incomplete" | "leftover") | null;
+                tab?: ("all" | "imported" | "owned" | "refused" | "incomplete" | "duplicate" | "leftover") | null;
                 /** @description 1-based page (default 1). */
                 page?: number | null;
                 /** @description Rows per page (default 50, at most 200). */

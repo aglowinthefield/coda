@@ -36,6 +36,10 @@ pub(crate) struct ImportRequest {
     pub artist: Option<String>,
     pub album: Option<String>,
     pub batch_id: String,
+    /// keep | remove: a person's answer to a same-named album the library
+    /// already holds, in place of skipping this one (ADR 0012).  Only the
+    /// command and webhook importers pass it on.
+    pub duplicate_action: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -446,6 +450,10 @@ impl Importer for Command {
                 .env("CODA_ARTIST", req.artist.as_deref().unwrap_or(""))
                 .env("CODA_ALBUM", req.album.as_deref().unwrap_or(""))
                 .env("CODA_BATCH_ID", &req.batch_id)
+                .env(
+                    "CODA_DUPLICATE_ACTION",
+                    req.duplicate_action.as_deref().unwrap_or(""),
+                )
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -513,6 +521,7 @@ pub(crate) mod tests {
             artist: Some("Pepo Galán".into()),
             album: Some("Álbum".into()),
             batch_id: "b-1".into(),
+            duplicate_action: Some("remove".into()),
         }
     }
 
@@ -787,14 +796,14 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn command_gets_path_argument_and_context_env() {
         let (dir, path) = script(
-            r#"printf '%s|%s|%s|%s' "$1" "$CODA_WANTED_ID" "$CODA_RELEASE_MBID" "$CODA_ARTIST" > "$(dirname "$0")/out""#,
+            r#"printf '%s|%s|%s|%s|%s' "$1" "$CODA_WANTED_ID" "$CODA_RELEASE_MBID" "$CODA_ARTIST" "$CODA_DUPLICATE_ACTION" > "$(dirname "$0")/out""#,
         );
         let imp = command(path, Duration::from_secs(10));
         let out = imp.import(&request("/d/x/Pepo Galán")).await;
         assert!(matches!(out, ImportOutcome::Accepted { .. }), "{out:?}");
         assert_eq!(
             std::fs::read_to_string(dir.0.join("out")).unwrap(),
-            "/d/x/Pepo Galán|7|11111111-0000-4000-8000-000000000001|Pepo Galán"
+            "/d/x/Pepo Galán|7|11111111-0000-4000-8000-000000000001|Pepo Galán|remove"
         );
     }
 

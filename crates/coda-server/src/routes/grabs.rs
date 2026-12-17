@@ -94,6 +94,27 @@ async fn grab_candidate(
 #[derive(Deserialize, utoipa::ToSchema)]
 struct RetryIn {
     release_mbid: Option<String>,
+    /// What to do about a same-named album the library already holds,
+    /// instead of skipping this import as a duplicate (ADR 0012).
+    duplicate_action: Option<DuplicateAction>,
+}
+
+#[derive(Deserialize, Clone, Copy, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum DuplicateAction {
+    /// Import beside it.
+    Keep,
+    /// Replace it: beets deletes the old album's files.
+    Remove,
+}
+
+impl DuplicateAction {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Remove => "remove",
+        }
+    }
 }
 
 /// Send an answered hand-off through the importer again: a retry of a
@@ -117,7 +138,12 @@ async fn retry_handoff(
     Path(id): Path<i64>,
     body: Option<Json<RetryIn>>,
 ) -> ApiResult<StatusCode> {
-    let release = body.and_then(|Json(b)| b.release_mbid);
+    let (release, duplicate) = body.map_or((None, None), |Json(b)| {
+        (
+            b.release_mbid,
+            b.duplicate_action.map(DuplicateAction::as_str),
+        )
+    });
     if let Some(r) = &release
         && uuid::Uuid::parse_str(r).is_err()
     {
@@ -126,7 +152,11 @@ async fn retry_handoff(
             format!("{r:?} is not a release id"),
         ));
     }
-    if state.store.reset_handoff(id, release.as_deref()).await? {
+    if state
+        .store
+        .reset_handoff(id, release.as_deref(), duplicate)
+        .await?
+    {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError(
