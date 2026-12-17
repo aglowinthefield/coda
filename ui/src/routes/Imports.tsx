@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
-import { api, type ImportItem, type ImportResult, type ImportTab } from '@/api'
+import { api, type AlbumRelease, type ImportItem, type ImportResult, type ImportTab } from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
 import { Pager } from '@/components/pager'
@@ -55,8 +55,11 @@ function ResultBadge({ result }: { result: ImportResult }) {
   )
 }
 
-/** One sentence on what became of the folder. */
-function explain(item: ImportItem): string {
+/**
+ * What became of the folder, and for a refusal the likeliest reason.
+ * `matched` is the release coda's scorer picked, when the album has loaded.
+ */
+function explain(item: ImportItem, matched?: AlbumRelease): string {
   switch (item.result) {
     case 'waiting':
       return `Waiting for ${item.importer ?? 'the importer'}.`
@@ -67,10 +70,20 @@ function explain(item: ImportItem): string {
         : 'In the library. Only non-audio files are left in the folder.'
     case 'owned':
       return 'beets already has this album, so it skipped this copy.'
-    case 'refused':
-      return item.outcome === 'failed'
-        ? 'beets refused it.'
-        : 'The importer took it, but beets has nothing for this album and the files are still here.'
+    case 'refused': {
+      if (item.outcome === 'failed') return 'beets refused it.'
+      const want = matched?.track_count
+      // A partial download can't match any release; forcing one won't help.
+      if (want != null && item.audio_files < want) {
+        return `Only ${item.audio_files} of the ${want} tracks on coda's match are here, so beets could not match it. Delete the folder and grab it again.`
+      }
+      // betanin answers 200 even when beets skips the album, so a refusal it
+      // "accepted" is almost always beets finding no confident match.
+      if (item.importer === 'betanin') {
+        return 'beets skipped it, most likely because it found no confident match, and betanin reported success anyway. Import it as a release below to force that match.'
+      }
+      return `${item.importer ?? 'The importer'} took it, but nothing reached the library and the files are still here.`
+    }
   }
 }
 
@@ -292,7 +305,12 @@ function DetailPane({ item }: { item: ImportItem }) {
         </p>
       </div>
 
-      <p className="text-sm">{explain(item)}</p>
+      <p className="text-sm">
+        {explain(
+          item,
+          album.data?.releases.find((r) => r.mbid === item.release_mbid),
+        )}
+      </p>
 
       {item.result === 'imported' && inLibrary.length > 0 && (
         <ul className="flex flex-col gap-1 text-sm">
