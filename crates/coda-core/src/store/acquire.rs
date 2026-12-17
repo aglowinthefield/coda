@@ -371,15 +371,22 @@ impl Store {
         Ok(())
     }
 
-    /// Record which importer an unanswered hand-off is about to go to.  The
+    /// Record that an unanswered hand-off is about to go to `importer`.  The
     /// importer can change between attempts (the settings page swaps it
     /// live), and the row should name the one that answered.
-    pub async fn set_handoff_importer(&self, id: i64, importer: &str) -> Result<(), Error> {
-        sqlx::query("UPDATE handoff SET importer = ?2 WHERE id = ?1 AND outcome IS NULL")
-            .bind(id)
-            .bind(importer)
-            .execute(&self.pool)
-            .await?;
+    ///
+    /// Also consumes a person's `duplicate_action`: the caller already holds
+    /// it, and a crash or an importer retry after this point must not replay
+    /// a `remove` nobody confirmed again (ADR 0012).
+    pub async fn dispatch_handoff(&self, id: i64, importer: &str) -> Result<(), Error> {
+        sqlx::query(
+            "UPDATE handoff SET importer = ?2, duplicate_action = NULL
+             WHERE id = ?1 AND outcome IS NULL",
+        )
+        .bind(id)
+        .bind(importer)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -650,6 +657,12 @@ mod tests {
         let pending = store.unanswered_handoffs().await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].duplicate_action.as_deref(), Some("remove"));
+        store.dispatch_handoff(h.unwrap(), "command").await.unwrap();
+        assert_eq!(
+            store.unanswered_handoffs().await.unwrap()[0].duplicate_action,
+            None,
+            "dispatch consumes it: an importer retry must not remove again"
+        );
         assert!(
             !store.reset_handoff(h.unwrap(), None, None).await.unwrap(),
             "an unanswered hand-off is already queued"

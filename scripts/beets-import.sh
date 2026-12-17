@@ -26,10 +26,15 @@ esac
 
 out=$(docker exec coda-beets sh -c '
   # Per-run overrides; mktemp so two imports never share one.
-  cfg=$(mktemp)
+  # A failed write must stop the import, not run it without the override.
+  cfg=$(mktemp) || exit 1
   trap "rm -f $cfg" EXIT
-  [ -n "$1" ] && printf "match:\n  strong_rec_thresh: 1.0\n" >> "$cfg"
-  [ -n "$3" ] && printf "import:\n  duplicate_action: %s\n" "$3" >> "$cfg"
+  if [ -n "$1" ]; then
+    printf "match:\n  strong_rec_thresh: 1.0\n" >> "$cfg" || exit 1
+  fi
+  if [ -n "$3" ]; then
+    printf "import:\n  duplicate_action: %s\n" "$3" >> "$cfg" || exit 1
+  fi
   if [ -n "$1" ]; then
     beet -c "$cfg" import -q --search-id "$1" "$2"
   else

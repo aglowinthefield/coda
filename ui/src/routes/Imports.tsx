@@ -568,7 +568,10 @@ function DetailPane({ item }: { item: ImportItem }) {
             <Button
               size="sm"
               variant="destructive"
-              disabled={!canImport || importAs.isPending}
+              // The copy shown was found by this album's names; another
+              // group's release could make beets remove a different one.
+              disabled={!canImport || custom || importAs.isPending}
+              title={custom ? "Replace needs one of this album's own releases" : undefined}
               onClick={() => setConfirmReplace(true)}
             >
               Replace library copy

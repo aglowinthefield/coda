@@ -334,8 +334,19 @@ async fn mark_duplicates(state: &Shared, rows: &mut [Classified]) {
             .ok()
             .and_then(|u| found.get(&u))
         {
-            c.library = albums.clone();
-            c.result = ImportResult::Duplicate;
+            // The group-only ownership check misses an album tagged with
+            // this very release but no group id; that is owned, and
+            // replacing it would only re-import the same release.
+            if albums
+                .iter()
+                .any(|a| a.mb_albumid.is_some() && a.mb_albumid == c.row.release_mbid)
+            {
+                c.result = ImportResult::Owned;
+                c.leftover = c.folder.is_some();
+            } else {
+                c.library = albums.clone();
+                c.result = ImportResult::Duplicate;
+            }
         }
     }
 }

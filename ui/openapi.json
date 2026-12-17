@@ -629,7 +629,10 @@
             "description": "No answered hand-off with that id"
           },
           "422": {
-            "description": "release_mbid is not a UUID"
+            "description": "release_mbid is not a UUID, or replacing as another group's release"
+          },
+          "503": {
+            "description": "MusicBrainz is unavailable to check a replace"
           }
         },
         "security": [

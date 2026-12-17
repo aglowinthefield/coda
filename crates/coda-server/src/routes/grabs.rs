@@ -128,7 +128,8 @@ impl DuplicateAction {
         (status = 204, description = "Queued for the next monitor pass"),
         (status = 401, description = "Not signed in"),
         (status = 409, description = "No answered hand-off with that id"),
-        (status = 422, description = "release_mbid is not a UUID")
+        (status = 422, description = "release_mbid is not a UUID, or replacing as another group's release"),
+        (status = 503, description = "MusicBrainz is unavailable to check a replace")
     ),
     security(("cookieAuth" = [])),
     tag = "grabs"
@@ -151,6 +152,35 @@ async fn retry_handoff(
             StatusCode::UNPROCESSABLE_ENTITY,
             format!("{r:?} is not a release id"),
         ));
+    }
+    // beets finds the duplicate by the names of the release it imports as.
+    // The page confirmed a copy found by this group's names, so a release
+    // from another group could make beets remove an album nobody was shown.
+    if duplicate == Some("remove")
+        && let Some(r) = &release
+    {
+        let rg = state
+            .store
+            .import_rows()
+            .await?
+            .into_iter()
+            .find(|row| row.handoff_id == id)
+            .and_then(|row| uuid::Uuid::parse_str(&row.rg_mbid).ok());
+        let ours = match rg {
+            Some(rg) => state
+                .hydrator
+                .release_mbids(rg)
+                .await
+                .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?
+                .contains(r),
+            None => false,
+        };
+        if !ours {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "replacing needs one of this album's own releases".into(),
+            ));
+        }
     }
     if state
         .store
@@ -461,5 +491,79 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// Replace is refused as another group's release, since beets would look
+    /// for a duplicate by names nobody confirmed, and stored as the group's
+    /// own. Live: the release check asks the replica.
+    #[tokio::test]
+    async fn replace_needs_one_of_the_groups_own_releases() {
+        use coda_core::{AttemptResult, NewCandidate, WantedSource};
+        let Some(state) = crate::hydrator::live_state().await else {
+            return;
+        };
+        let s = &state.store;
+        // The Rosebuds - Night of the Furies, and its 2007 US CD.
+        let rg = "06ba53e5-8b83-39e2-93c6-dab87e545e50";
+        let own = "25a7cd44-8e6e-498f-a4e2-fa158b678317";
+        s.add_wanted(rg, WantedSource::Manual, None).await.unwrap();
+        let w = s.wanted_by_rg_mbid(rg).await.unwrap().unwrap().id;
+        let attempt = s.add_attempt(w, &s.now_iso()).await.unwrap();
+        let cand = NewCandidate {
+            username: "peer".into(),
+            remote_folder: "@@peer\\Album".into(),
+            files: "[]".into(),
+            score: 0.99,
+            score_breakdown: "{}".into(),
+            reasons: "[]".into(),
+            matched_release_mbid: Some(own.into()),
+            verdict: "auto_grab".into(),
+        };
+        let result = AttemptResult {
+            outcome: "candidates".into(),
+            reason: None,
+            queries: vec![],
+            slskd_search_ids: vec![],
+            response_count: 0,
+            file_count: 0,
+        };
+        s.finish_attempt(attempt, &s.now_iso(), &result, &[cand])
+            .await
+            .unwrap();
+        let (rows, _) = s.untried_candidates(w).await.unwrap();
+        let dest = format!("coda/{w}-00000000 Album");
+        let g = s.insert_grab(w, rows[0].id, "b", &dest).await.unwrap();
+        let h = s
+            .claim_handoff(g, &format!("/downloads/{dest}"), "command")
+            .await
+            .unwrap()
+            .unwrap();
+        s.record_handoff_outcome(h, "accepted", "duplicate-skip", None)
+            .await
+            .unwrap();
+
+        let app = crate::routes::build_app(state.clone(), false);
+        let retry = |release: &str| {
+            Request::post(format!("/api/handoffs/{h}/retry"))
+                .header("content-type", "application/json")
+                .body(Body::from(format!(
+                    r#"{{"release_mbid":"{release}","duplicate_action":"remove"}}"#
+                )))
+                .unwrap()
+        };
+        // Ted Lucas's release: a real id, another group's.
+        let foreign = app
+            .clone()
+            .oneshot(retry("f70e09fc-99b7-4fee-b712-af16723f7458"))
+            .await
+            .unwrap();
+        assert_eq!(foreign.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(s.unanswered_handoffs().await.unwrap().is_empty());
+
+        let res = app.oneshot(retry(own)).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT);
+        let pending = s.unanswered_handoffs().await.unwrap();
+        assert_eq!(pending[0].duplicate_action.as_deref(), Some("remove"));
+        assert_eq!(pending[0].release_mbid.as_deref(), Some(own));
     }
 }

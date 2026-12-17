@@ -2108,8 +2108,15 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description release_mbid is not a UUID */
+            /** @description release_mbid is not a UUID, or replacing as another group's release */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description MusicBrainz is unavailable to check a replace */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

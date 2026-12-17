@@ -193,6 +193,11 @@ impl MbHydrator {
         self.mb.album(rg).await
     }
 
+    /// MB release ids of a release group (one MB query).
+    pub async fn release_mbids(&self, rg: Uuid) -> Result<Vec<String>, coda_mb::Error> {
+        self.mb.release_mbids(rg).await
+    }
+
     /// Tracklist of one release (one MB query).
     pub async fn release_tracks(
         &self,
