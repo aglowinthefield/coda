@@ -145,35 +145,40 @@ async fn retry_handoff(
             b.duplicate_action.map(DuplicateAction::as_str),
         )
     });
-    if let Some(r) = &release
-        && uuid::Uuid::parse_str(r).is_err()
-    {
-        return Err(ApiError(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("{r:?} is not a release id"),
-        ));
-    }
+    // Stored canonical (lowercase), as MusicBrainz and beets write ids.
+    let release = match release.as_deref().map(uuid::Uuid::parse_str) {
+        None => None,
+        Some(Ok(u)) => Some(u.to_string()),
+        Some(Err(_)) => {
+            return Err(ApiError(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!("{:?} is not a release id", release.unwrap_or_default()),
+            ));
+        }
+    };
     // beets finds the duplicate by the names of the release it imports as.
     // The page confirmed a copy found by this group's names, so a release
     // from another group could make beets remove an album nobody was shown.
-    if duplicate == Some("remove")
-        && let Some(r) = &release
-    {
-        let rg = state
+    // That includes one stored by an earlier retry when this one names none.
+    if duplicate == Some("remove") {
+        let row = state
             .store
             .import_rows()
             .await?
             .into_iter()
-            .find(|row| row.handoff_id == id)
-            .and_then(|row| uuid::Uuid::parse_str(&row.rg_mbid).ok());
-        let ours = match rg {
-            Some(rg) => state
+            .find(|row| row.handoff_id == id);
+        let rg = row
+            .as_ref()
+            .and_then(|r| uuid::Uuid::parse_str(&r.rg_mbid).ok());
+        let effective = release.clone().or_else(|| row.and_then(|r| r.release_mbid));
+        let ours = match (rg, effective) {
+            (Some(rg), Some(r)) => state
                 .hydrator
                 .release_mbids(rg)
                 .await
                 .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?
-                .contains(r),
-            None => false,
+                .contains(&r),
+            _ => false,
         };
         if !ours {
             return Err(ApiError(
@@ -560,7 +565,28 @@ mod tests {
         assert_eq!(foreign.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(s.unanswered_handoffs().await.unwrap().is_empty());
 
-        let res = app.oneshot(retry(own)).await.unwrap();
+        // A foreign release stored by a plain retry is not a way around it.
+        s.reset_handoff(h, Some("f70e09fc-99b7-4fee-b712-af16723f7458"), None)
+            .await
+            .unwrap();
+        s.record_handoff_outcome(h, "accepted", "duplicate-skip", None)
+            .await
+            .unwrap();
+        let omitted = app
+            .clone()
+            .oneshot(
+                Request::post(format!("/api/handoffs/{h}/retry"))
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"duplicate_action":"remove"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(omitted.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(s.unanswered_handoffs().await.unwrap().is_empty());
+
+        // Uppercase is the same id, stored as MusicBrainz writes it.
+        let res = app.oneshot(retry(&own.to_uppercase())).await.unwrap();
         assert_eq!(res.status(), StatusCode::NO_CONTENT);
         let pending = s.unanswered_handoffs().await.unwrap();
         assert_eq!(pending[0].duplicate_action.as_deref(), Some("remove"));
