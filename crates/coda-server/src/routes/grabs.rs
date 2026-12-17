@@ -159,25 +159,28 @@ async fn retry_handoff(
     // beets finds the duplicate by the names of the release it imports as.
     // The page confirmed a copy found by this group's names, so a release
     // from another group could make beets remove an album nobody was shown.
-    // That includes one stored by an earlier retry when this one names none.
-    if duplicate == Some("remove") {
-        let row = state
+    // That includes one stored by an earlier retry when this one names none,
+    // so the checked release is the one written, not whatever is stored by
+    // the time the update runs.
+    let release = if duplicate == Some("remove") {
+        let Some(row) = state
             .store
             .import_rows()
             .await?
             .into_iter()
-            .find(|row| row.handoff_id == id);
-        let rg = row
-            .as_ref()
-            .and_then(|r| uuid::Uuid::parse_str(&r.rg_mbid).ok());
-        let effective = release.clone().or_else(|| row.and_then(|r| r.release_mbid));
-        let ours = match (rg, effective) {
+            .find(|row| row.handoff_id == id)
+        else {
+            return Err(no_answered_handoff());
+        };
+        let canonical = |s: &str| uuid::Uuid::parse_str(s).ok().map(|u| u.to_string());
+        let effective = release.or_else(|| row.release_mbid.as_deref().and_then(canonical));
+        let ours = match (uuid::Uuid::parse_str(&row.rg_mbid).ok(), &effective) {
             (Some(rg), Some(r)) => state
                 .hydrator
                 .release_mbids(rg)
                 .await
                 .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))?
-                .contains(&r),
+                .contains(r),
             _ => false,
         };
         if !ours {
@@ -186,7 +189,10 @@ async fn retry_handoff(
                 "replacing needs one of this album's own releases".into(),
             ));
         }
-    }
+        effective
+    } else {
+        release
+    };
     if state
         .store
         .reset_handoff(id, release.as_deref(), duplicate)
@@ -194,11 +200,15 @@ async fn retry_handoff(
     {
         Ok(StatusCode::NO_CONTENT)
     } else {
-        Err(ApiError(
-            StatusCode::CONFLICT,
-            "no answered hand-off with that id".into(),
-        ))
+        Err(no_answered_handoff())
     }
+}
+
+fn no_answered_handoff() -> ApiError {
+    ApiError(
+        StatusCode::CONFLICT,
+        "no answered hand-off with that id".into(),
+    )
 }
 
 /// Hide a stalled or failed grab from Activity.  The
@@ -591,5 +601,17 @@ mod tests {
         let pending = s.unanswered_handoffs().await.unwrap();
         assert_eq!(pending[0].duplicate_action.as_deref(), Some("remove"));
         assert_eq!(pending[0].release_mbid.as_deref(), Some(own));
+
+        // An unknown hand-off is a 409, whatever the body asks.
+        let missing = crate::routes::build_app(state.clone(), false)
+            .oneshot(
+                Request::post("/api/handoffs/999999/retry")
+                    .header("content-type", "application/json")
+                    .body(Body::from(r#"{"duplicate_action":"remove"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::CONFLICT);
     }
 }
