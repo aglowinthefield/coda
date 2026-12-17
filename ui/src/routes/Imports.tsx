@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Trash2Icon } from 'lucide-react'
+import { CheckIcon, Trash2Icon, XIcon } from 'lucide-react'
 import {
   api,
   type Album,
@@ -302,7 +302,12 @@ function FolderVsRelease({ album, files }: { album: Album; files: Candidate['fil
           const f = audio[i]
           const off = t?.length_ms != null && f?.length != null && Math.abs(f.length - t.length_ms / 1000) > 5
           return (
-            <li key={i} className="grid grid-cols-[1.75rem_1fr_auto] gap-x-2 border-b px-2 py-1 last:border-b-0">
+            <li key={i} className="grid grid-cols-[1rem_1.75rem_1fr_auto] gap-x-2 border-b px-2 py-1 last:border-b-0">
+              {t && f && !off ? (
+                <CheckIcon className="mt-0.5 size-3.5 text-state-owned" aria-label="Matches" />
+              ) : (
+                <XIcon className="mt-0.5 size-3.5 text-destructive" aria-label="Does not match" />
+              )}
               <span className="text-right text-muted-foreground tabular-nums">{t?.number}</span>
               <span className="min-w-0">
                 <span className={cn('block truncate', !t && 'text-destructive')}>{t ? t.title : 'Extra file'}</span>
