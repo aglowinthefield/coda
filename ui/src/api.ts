@@ -59,7 +59,9 @@ export type ImporterSettings = components['schemas']['ImporterSettingsOut']
 export type Imports = components['schemas']['ImportsOut']
 export type ImportItem = components['schemas']['ImportOut']
 export type ImportResult = components['schemas']['ImportResult']
-export type ImportTab = 'all' | 'imported' | 'owned' | 'refused' | 'leftover'
+export type ImportTab = 'all' | 'imported' | 'owned' | 'refused' | 'incomplete' | 'leftover'
+/** The tabs whose folders can be deleted all at once. */
+export type BulkTab = 'leftover' | 'incomplete'
 export type DeletedFolders = components['schemas']['DeletedOut']
 export type ImporterSettingsIn = components['schemas']['ImporterSettingsIn']
 export type ImporterCheck = components['schemas']['ImporterCheckOut']
@@ -221,7 +223,8 @@ export const api = {
     req<Imports>(`/api/imports?${new URLSearchParams({ tab, page: String(page), per_page: '50' })}`),
   deleteImportFolder: (handoffId: number) =>
     req<DeletedFolders>(`/api/handoffs/${handoffId}/folder/delete`, { method: 'POST' }),
-  deleteLeftoverFolders: () => req<DeletedFolders>('/api/imports/leftovers/delete', { method: 'POST' }),
+  deleteTabFolders: (tab: BulkTab) =>
+    req<DeletedFolders>(`/api/imports/delete?${new URLSearchParams({ tab })}`, { method: 'POST' }),
   dismissGrab: (id: number) => req<void>(`/api/grabs/${id}/dismiss`, { method: 'POST' }),
 
   replica: () => req<ReplicaInfo>('/api/replica'),

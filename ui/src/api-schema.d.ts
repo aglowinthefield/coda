@@ -291,7 +291,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/imports/leftovers/delete": {
+    "/api/imports/delete": {
         parameters: {
             query?: never;
             header?: never;
@@ -300,8 +300,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Delete every leftover folder: imported or already owned, still on disk. */
-        post: operations["delete_leftovers"];
+        /** Delete every folder in one tab. */
+        post: operations["delete_tab"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1048,6 +1048,7 @@ export interface components {
         ImportCounts: {
             all: number;
             imported: number;
+            incomplete: number;
             leftover: number;
             owned: number;
             refused: number;
@@ -1081,6 +1082,12 @@ export interface components {
             importer?: string | null;
             /** @description The folder is still on disk with nothing left to import. */
             leftover: boolean;
+            /**
+             * Format: int32
+             * @description Audio files the grabbed candidate listed; null when its listing could
+             *     not be read.
+             */
+            listed_audio_files?: number | null;
             /** @description accepted | failed: what the importer answered; null while waiting. */
             outcome?: string | null;
             peer: string;
@@ -1096,7 +1103,7 @@ export interface components {
          * @description What became of a hand-off, read from the disk and beets now.
          * @enum {string}
          */
-        ImportResult: "waiting" | "imported" | "owned" | "refused";
+        ImportResult: "waiting" | "imported" | "owned" | "incomplete" | "refused";
         ImporterCheckOut: {
             message: string;
             status: components["schemas"]["CheckStatus"];
@@ -2127,8 +2134,11 @@ export interface operations {
     list_imports: {
         parameters: {
             query?: {
-                /** @description Which rows: all (default), imported, owned, refused or leftover. */
-                tab?: ("all" | "imported" | "owned" | "refused" | "leftover") | null;
+                /**
+                 * @description Which rows: all (default), imported, owned, refused, incomplete or
+                 *     leftover.
+                 */
+                tab?: ("all" | "imported" | "owned" | "refused" | "incomplete" | "leftover") | null;
                 /** @description 1-based page (default 1). */
                 page?: number | null;
                 /** @description Rows per page (default 50, at most 200). */
@@ -2165,9 +2175,15 @@ export interface operations {
             };
         };
     };
-    delete_leftovers: {
+    delete_tab: {
         parameters: {
-            query?: never;
+            query: {
+                /**
+                 * @description leftover: imported or already owned, still on disk.  incomplete:
+                 *     partial downloads beets did not import.
+                 */
+                tab: "leftover" | "incomplete";
+            };
             header?: never;
             path?: never;
             cookie?: never;

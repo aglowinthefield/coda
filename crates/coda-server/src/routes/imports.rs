@@ -27,7 +27,7 @@ use crate::monitor::is_grab_segment;
 pub(crate) fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .routes(routes!(list_imports))
-        .routes(routes!(delete_leftovers))
+        .routes(routes!(delete_tab))
         .routes(routes!(delete_folder))
 }
 
@@ -44,6 +44,9 @@ enum ImportResult {
     /// The importer took it, the audio is still there, and beets already
     /// holds the release group: a duplicate skip.
     Owned,
+    /// Not imported, and fewer audio files reached the folder than the grab
+    /// listed: a partial download no release will match.
+    Incomplete,
     /// The importer refused, or took it and beets holds nothing for the
     /// release group while the audio is still in the folder.
     Refused,
@@ -73,6 +76,9 @@ struct ImportOut {
     /// Bytes on disk now; null when the folder is gone.
     folder_bytes: Option<u64>,
     audio_files: u32,
+    /// Audio files the grabbed candidate listed; null when its listing could
+    /// not be read.
+    listed_audio_files: Option<u32>,
     /// The audio files in the folder now, relative to it and sorted; empty
     /// when the folder is gone.  What actually arrived, which can be fewer
     /// than the grabbed candidate listed.
@@ -89,6 +95,7 @@ struct ImportCounts {
     imported: usize,
     owned: usize,
     refused: usize,
+    incomplete: usize,
     leftover: usize,
 }
 
@@ -109,12 +116,14 @@ enum ImportTab {
     Imported,
     Owned,
     Refused,
+    Incomplete,
     Leftover,
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
 struct ImportsQuery {
-    /// Which rows: all (default), imported, owned, refused or leftover.
+    /// Which rows: all (default), imported, owned, refused, incomplete or
+    /// leftover.
     #[param(inline)]
     tab: Option<ImportTab>,
     /// 1-based page (default 1).
@@ -182,19 +191,39 @@ fn audio_names(dir: &FsPath) -> Vec<String> {
     names
 }
 
-fn result_of(outcome: Option<&str>, audio_left: bool, owned: bool) -> ImportResult {
+/// `short`: fewer audio files are in the folder than the grab listed.
+fn result_of(outcome: Option<&str>, audio_left: bool, owned: bool, short: bool) -> ImportResult {
+    let refused = || {
+        if short {
+            ImportResult::Incomplete
+        } else {
+            ImportResult::Refused
+        }
+    };
     match outcome {
         None => ImportResult::Waiting,
-        Some("failed") => ImportResult::Refused,
+        Some("failed") => refused(),
         _ if !audio_left => ImportResult::Imported,
         _ if owned => ImportResult::Owned,
-        _ => ImportResult::Refused,
+        _ => refused(),
     }
+}
+
+/// Audio files in a candidate's slskd listing, by the same test the folder
+/// scan uses; None when the listing does not parse.
+fn listed_audio(files: &str) -> Option<u32> {
+    let files: Vec<coda_slskd::SlskdFile> = serde_json::from_str(files).ok()?;
+    let n = files
+        .iter()
+        .filter(|f| is_audio(&f.filename, f.extension.as_deref()))
+        .count();
+    u32::try_from(n).ok()
 }
 
 struct Classified {
     row: ImportRow,
     folder: Option<Folder>,
+    listed_audio: Option<u32>,
     result: ImportResult,
     leftover: bool,
 }
@@ -238,16 +267,20 @@ async fn classify(state: &Shared, downloads: &FsPath) -> ApiResult<Vec<Classifie
         .zip(folders)
         .map(|(row, folder)| {
             let is_owned = Uuid::parse_str(&row.rg_mbid).is_ok_and(|u| owned.contains(&u));
+            let listed_audio = listed_audio(&row.candidate_files);
+            let short = folder.zip(listed_audio).is_some_and(|(f, n)| f.audio < n);
             let result = result_of(
                 row.outcome.as_deref(),
                 folder.is_some_and(|f| f.audio > 0),
                 is_owned,
+                short,
             );
             let leftover =
                 folder.is_some() && matches!(result, ImportResult::Imported | ImportResult::Owned);
             Classified {
                 row,
                 folder,
+                listed_audio,
                 result,
                 leftover,
             }
@@ -282,6 +315,7 @@ async fn list_imports(
         imported: count(ImportResult::Imported),
         owned: count(ImportResult::Owned),
         refused: count(ImportResult::Refused),
+        incomplete: count(ImportResult::Incomplete),
         leftover: all.iter().filter(|c| c.leftover).count(),
     };
     let leftover_bytes = all
@@ -298,6 +332,7 @@ async fn list_imports(
             ImportTab::Imported => c.result == ImportResult::Imported,
             ImportTab::Owned => c.result == ImportResult::Owned,
             ImportTab::Refused => c.result == ImportResult::Refused,
+            ImportTab::Incomplete => c.result == ImportResult::Incomplete,
             ImportTab::Leftover => c.leftover,
         })
         .collect();
@@ -351,6 +386,7 @@ async fn list_imports(
                 folder_bytes: c.folder.map(|f| f.bytes),
                 audio_files: c.folder.map_or(0, |f| f.audio),
                 audio_names,
+                listed_audio_files: c.listed_audio,
                 release_mbid: r.release_mbid,
                 release_chosen: r.release_chosen,
                 rg_mbid: r.rg_mbid,
@@ -414,10 +450,26 @@ async fn delete_through_slskd(state: &Shared, destinations: &[String]) -> ApiRes
     Ok(out)
 }
 
-/// Delete every leftover folder: imported or already owned, still on disk.
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum BulkTab {
+    Leftover,
+    Incomplete,
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+struct BulkDeleteQuery {
+    /// leftover: imported or already owned, still on disk.  incomplete:
+    /// partial downloads beets did not import.
+    #[param(inline)]
+    tab: BulkTab,
+}
+
+/// Delete every folder in one tab.
 #[utoipa::path(
     post,
-    path = "/api/imports/leftovers/delete",
+    path = "/api/imports/delete",
+    params(BulkDeleteQuery),
     responses(
         (status = 200, description = "What was deleted", body = DeletedOut),
         (status = 401, description = "Not signed in"),
@@ -427,13 +479,19 @@ async fn delete_through_slskd(state: &Shared, destinations: &[String]) -> ApiRes
     security(("cookieAuth" = [])),
     tag = "imports"
 )]
-async fn delete_leftovers(State(state): State<Shared>) -> ApiResult<Json<DeletedOut>> {
+async fn delete_tab(
+    State(state): State<Shared>,
+    Query(q): Query<BulkDeleteQuery>,
+) -> ApiResult<Json<DeletedOut>> {
     // Recomputed here, not taken from the page: a folder that gained audio
-    // or a hand-off that was requeued since stops being a leftover.
+    // or a hand-off that was requeued since leaves the tab.
     let dirs: Vec<String> = classify(&state, FsPath::new(DOWNLOAD_DIR))
         .await?
         .into_iter()
-        .filter(|c| c.leftover)
+        .filter(|c| match q.tab {
+            BulkTab::Leftover => c.leftover,
+            BulkTab::Incomplete => c.result == ImportResult::Incomplete && c.folder.is_some(),
+        })
         .map(|c| c.row.destination)
         .collect();
     Ok(Json(delete_through_slskd(&state, &dirs).await?))
@@ -485,14 +543,20 @@ mod tests {
     #[test]
     fn result_reads_the_answer_then_the_disk_then_beets() {
         use ImportResult::*;
-        assert_eq!(result_of(None, true, false), Waiting);
-        assert_eq!(result_of(Some("failed"), false, true), Refused);
-        assert_eq!(result_of(Some("accepted"), false, false), Imported);
-        assert_eq!(result_of(Some("accepted"), true, true), Owned);
+        assert_eq!(result_of(None, true, false, true), Waiting);
+        assert_eq!(result_of(Some("failed"), false, true, false), Refused);
+        assert_eq!(result_of(Some("failed"), true, false, true), Incomplete);
+        assert_eq!(result_of(Some("accepted"), false, false, true), Imported);
+        assert_eq!(result_of(Some("accepted"), true, true, true), Owned);
         assert_eq!(
-            result_of(Some("accepted"), true, false),
+            result_of(Some("accepted"), true, false, false),
             Refused,
             "taken, audio still there, beets has nothing: beets skipped it"
+        );
+        assert_eq!(
+            result_of(Some("accepted"), true, false, true),
+            Incomplete,
+            "and fewer files than the grab listed: a partial download"
         );
     }
 
@@ -508,8 +572,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Four hand-offs against real folders: refused with its audio, imported
-    /// with only artwork left, imported and cleaned up, and unanswered.
+    /// Five hand-offs against real folders: refused with its audio, imported
+    /// with only artwork left, imported and cleaned up, unanswered, and one
+    /// of the two listed tracks arrived.
     #[tokio::test]
     async fn classify_reads_each_folder() {
         let state = crate::test_state().await;
@@ -521,6 +586,8 @@ mod tests {
             (Some("accepted"), &["cover.jpg"][..]),
             (Some("accepted"), &[][..]),
             (None, &["01.flac"][..]),
+            // "failed", not "accepted": the test state has no beets to ask.
+            (Some("failed"), &["01.flac"][..]),
         ]
         .into_iter()
         .enumerate()
@@ -532,7 +599,15 @@ mod tests {
             let cand = NewCandidate {
                 username: "peer".into(),
                 remote_folder: "@@peer\\Album".into(),
-                files: "[]".into(),
+                // The last grab listed two tracks; one arrived.
+                files: if i == 4 {
+                    r#"[{"code":1,"filename":"@@peer\\Album\\01.flac","size":5},
+                        {"code":1,"filename":"@@peer\\Album\\02.flac","size":5},
+                        {"code":1,"filename":"@@peer\\Album\\cover.jpg","size":5}]"#
+                        .into()
+                } else {
+                    "[]".into()
+                },
                 score: 0.99,
                 score_breakdown: "{}".into(),
                 reasons: "[]".into(),
@@ -590,6 +665,10 @@ mod tests {
         let gone = by(handoffs[2]);
         assert!(gone.result == ImportResult::Imported && !gone.leftover);
         assert!(gone.folder.is_none());
+
+        let partial = by(handoffs[4]);
+        assert!(partial.result == ImportResult::Incomplete && !partial.leftover);
+        assert_eq!(partial.listed_audio, Some(2), "the cover is not audio");
 
         let waiting = by(handoffs[3]);
         assert!(waiting.result == ImportResult::Waiting && !waiting.leftover);

@@ -27,6 +27,8 @@ pub struct ImportRow {
     pub release_mbid: Option<String>,
     /// True when `release_mbid` is a person's choice.
     pub release_chosen: bool,
+    /// The grabbed candidate's file listing: slskd's JSON, as enqueued.
+    pub candidate_files: String,
 }
 
 impl Store {
@@ -36,7 +38,7 @@ impl Store {
             "SELECT h.id, h.grab_id, g.state, g.destination, w.rg_mbid, c.username,
                     h.importer, h.outcome, h.detail, coalesce(h.finished_at, h.at) AS at,
                     coalesce(h.release_mbid, c.matched_release_mbid) AS release_mbid,
-                    h.release_mbid IS NOT NULL AS release_chosen
+                    h.release_mbid IS NOT NULL AS release_chosen, c.files
              FROM handoff h
              JOIN grab g ON g.id = h.grab_id
              JOIN wanted w ON w.id = g.wanted_id
@@ -60,6 +62,7 @@ impl Store {
                 at: r.get("at"),
                 release_mbid: r.get("release_mbid"),
                 release_chosen: r.get("release_chosen"),
+                candidate_files: r.get("files"),
             })
             .collect())
     }

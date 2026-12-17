@@ -673,7 +673,7 @@
           {
             "name": "tab",
             "in": "query",
-            "description": "Which rows: all (default), imported, owned, refused or leftover.",
+            "description": "Which rows: all (default), imported, owned, refused, incomplete or\nleftover.",
             "required": false,
             "schema": {
               "oneOf": [
@@ -684,6 +684,7 @@
                     "imported",
                     "owned",
                     "refused",
+                    "incomplete",
                     "leftover"
                   ]
                 },
@@ -745,13 +746,28 @@
         ]
       }
     },
-    "/api/imports/leftovers/delete": {
+    "/api/imports/delete": {
       "post": {
         "tags": [
           "imports"
         ],
-        "summary": "Delete every leftover folder: imported or already owned, still on disk.",
-        "operationId": "delete_leftovers",
+        "summary": "Delete every folder in one tab.",
+        "operationId": "delete_tab",
+        "parameters": [
+          {
+            "name": "tab",
+            "in": "query",
+            "description": "leftover: imported or already owned, still on disk.  incomplete:\npartial downloads beets did not import.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "leftover",
+                "incomplete"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "What was deleted",
@@ -2874,6 +2890,7 @@
           "imported",
           "owned",
           "refused",
+          "incomplete",
           "leftover"
         ],
         "properties": {
@@ -2882,6 +2899,10 @@
             "minimum": 0
           },
           "imported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "incomplete": {
             "type": "integer",
             "minimum": 0
           },
@@ -2976,6 +2997,15 @@
             "type": "boolean",
             "description": "The folder is still on disk with nothing left to import."
           },
+          "listed_audio_files": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Audio files the grabbed candidate listed; null when its listing could\nnot be read.",
+            "minimum": 0
+          },
           "outcome": {
             "type": [
               "string",
@@ -3018,6 +3048,7 @@
           "waiting",
           "imported",
           "owned",
+          "incomplete",
           "refused"
         ]
       },
