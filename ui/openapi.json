@@ -2911,6 +2911,7 @@
           "peer",
           "folder",
           "audio_files",
+          "audio_names",
           "release_chosen"
         ],
         "properties": {
@@ -2929,6 +2930,13 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          },
+          "audio_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The audio files in the folder now, relative to it and sorted; empty\nwhen the folder is gone.  What actually arrived, which can be fewer\nthan the grabbed candidate listed."
           },
           "detail": {
             "type": [

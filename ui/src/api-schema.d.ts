@@ -1059,6 +1059,12 @@ export interface components {
             at: string;
             /** Format: int32 */
             audio_files: number;
+            /**
+             * @description The audio files in the folder now, relative to it and sorted; empty
+             *     when the folder is gone.  What actually arrived, which can be fewer
+             *     than the grabbed candidate listed.
+             */
+            audio_names: string[];
             /** @description The importer's answer: the tail of beets' output for `command`. */
             detail?: string | null;
             /** @description The folder's name under `coda/`. */

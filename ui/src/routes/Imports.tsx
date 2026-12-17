@@ -284,27 +284,39 @@ function grabbedCandidate(album: Album | undefined, grabId: number): Candidate |
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path
 
 /**
- * The chosen release's tracks beside the downloaded audio files, paired in
+ * The chosen release's tracks beside the files the grab listed, paired in
  * file-name order, so a person can see whether the folder is that release.
- * Lengths more than 5 s apart are marked.
+ * A listed file that is not in the folder now never arrived; audio in the
+ * folder that the listing lacks is an extra row. Lengths come from the
+ * listing, since slskd reports them and the disk does not.
  */
-function FolderVsRelease({ album, files }: { album: Album; files: Candidate['files'] }) {
+function FolderVsRelease({ album, listed, onDisk }: { album: Album; listed: Candidate['files']; onDisk: string[] }) {
   const tracks = album.tracklist.tracks
+  const here = new Set(onDisk.map(baseName))
   // slskd only reports a length for audio files.
-  const audio = files.filter((f) => f.length != null).sort((a, b) => a.filename.localeCompare(b.filename))
-  const rows = Math.max(tracks.length, audio.length)
+  const audio = listed
+    .filter((f) => f.length != null)
+    .map((f) => ({ name: baseName(f.filename), length: f.length, arrived: here.has(baseName(f.filename)) }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  const known = new Set(audio.map((f) => f.name))
+  const extra = onDisk
+    .map(baseName)
+    .filter((n) => !known.has(n))
+    .map((name) => ({ name, length: null, arrived: true }))
+  const files = [...audio, ...extra]
+  const rows = Math.max(tracks.length, files.length)
   return (
     <div>
-      <div className="mb-1 text-xs text-muted-foreground">Release tracks against the downloaded files</div>
+      <div className="mb-1 text-xs text-muted-foreground">Release tracks against the files in the folder</div>
       <ol className="max-h-72 overflow-auto rounded-md border text-xs">
         {Array.from({ length: rows }, (_, i) => {
           const t = tracks[i]
-          const f = audio[i]
+          const f = files[i]
           const measured = t?.length_ms != null && f?.length != null
           const off = measured && Math.abs(f.length! - t.length_ms! / 1000) > 5
           return (
             <li key={i} className="grid grid-cols-[1rem_1.75rem_1fr_auto] gap-x-2 border-b px-2 py-1 last:border-b-0">
-              {!t || !f || off ? (
+              {!t || !f?.arrived || off ? (
                 <XIcon className="mt-0.5 size-3.5 text-destructive" aria-label="Does not match" />
               ) : measured ? (
                 <CheckIcon className="mt-0.5 size-3.5 text-state-owned" aria-label="Matches" />
@@ -315,10 +327,10 @@ function FolderVsRelease({ album, files }: { album: Album; files: Candidate['fil
               <span className="min-w-0">
                 <span className={cn('block truncate', !t && 'text-destructive')}>{t ? t.title : 'Extra file'}</span>
                 <span
-                  className={cn('block truncate', f ? 'text-muted-foreground' : 'text-destructive')}
-                  title={f?.filename}
+                  className={cn('block truncate', f?.arrived ? 'text-muted-foreground' : 'text-destructive')}
+                  title={f?.name}
                 >
-                  {f ? baseName(f.filename) : 'No file'}
+                  {!f ? 'No file' : f.arrived ? f.name : `Never arrived: ${f.name}`}
                 </span>
               </span>
               <span className="text-right text-muted-foreground tabular-nums">
@@ -499,7 +511,7 @@ function DetailPane({ item }: { item: ImportItem }) {
       )}
 
       {item.result === 'refused' && album.data && candidate && (
-        <FolderVsRelease album={album.data} files={candidate.files} />
+        <FolderVsRelease album={album.data} listed={candidate.files} onDisk={item.audio_names} />
       )}
 
       <div className="flex flex-wrap gap-2">
