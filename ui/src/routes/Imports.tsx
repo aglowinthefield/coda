@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { CheckIcon, Trash2Icon, XIcon } from 'lucide-react'
+import { CheckIcon, MinusIcon, Trash2Icon, XIcon } from 'lucide-react'
 import {
   api,
   type Album,
@@ -300,13 +300,16 @@ function FolderVsRelease({ album, files }: { album: Album; files: Candidate['fil
         {Array.from({ length: rows }, (_, i) => {
           const t = tracks[i]
           const f = audio[i]
-          const off = t?.length_ms != null && f?.length != null && Math.abs(f.length - t.length_ms / 1000) > 5
+          const measured = t?.length_ms != null && f?.length != null
+          const off = measured && Math.abs(f.length! - t.length_ms! / 1000) > 5
           return (
             <li key={i} className="grid grid-cols-[1rem_1.75rem_1fr_auto] gap-x-2 border-b px-2 py-1 last:border-b-0">
-              {t && f && !off ? (
+              {!t || !f || off ? (
+                <XIcon className="mt-0.5 size-3.5 text-destructive" aria-label="Does not match" />
+              ) : measured ? (
                 <CheckIcon className="mt-0.5 size-3.5 text-state-owned" aria-label="Matches" />
               ) : (
-                <XIcon className="mt-0.5 size-3.5 text-destructive" aria-label="Does not match" />
+                <MinusIcon className="mt-0.5 size-3.5 text-muted-foreground" aria-label="No length to compare" />
               )}
               <span className="text-right text-muted-foreground tabular-nums">{t?.number}</span>
               <span className="min-w-0">
@@ -370,15 +373,25 @@ function DetailPane({ item }: { item: ImportItem }) {
   const canImport = item.result === 'refused' && UUID.test(chosen)
   const inLibrary = album.data?.library ?? []
 
+  // Enter imports from anywhere on the page, not only from inside the pane:
+  // after clicking a table row (or J/K), focus is on the body. Buttons, links
+  // and dialogs keep Enter for themselves.
+  const { mutate: importAsMutate, isPending: importing } = importAs
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter' || !canImport || importing || e.metaKey || e.ctrlKey || e.altKey) return
+      if (e.target instanceof Element && e.target.closest('button, a, textarea, [role="dialog"]')) return
+      e.preventDefault()
+      importAsMutate({ handoffId: item.handoff_id, releaseMbid: chosen })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [canImport, importing, importAsMutate, item.handoff_id, chosen])
+
   return (
     <aside
       className="flex flex-col gap-3 rounded-lg border bg-card p-4 lg:sticky lg:top-4"
       aria-label="Selected import"
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' && canImport && !(e.target instanceof HTMLButtonElement)) {
-          importAs.mutate({ handoffId: item.handoff_id, releaseMbid: chosen })
-        }
-      }}
     >
       <div className="flex gap-3">
         <Cover release={chosen} rgMbid={item.rg_mbid} />
