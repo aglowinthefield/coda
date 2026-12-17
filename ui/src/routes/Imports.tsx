@@ -1,8 +1,16 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Trash2Icon } from 'lucide-react'
-import { api, type AlbumRelease, type ImportItem, type ImportResult, type ImportTab } from '@/api'
+import {
+  api,
+  type Album,
+  type AlbumRelease,
+  type Candidate,
+  type ImportItem,
+  type ImportResult,
+  type ImportTab,
+} from '@/api'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
 import { Pager } from '@/components/pager'
@@ -22,7 +30,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useDeleteFolder, useDeleteLeftovers, useImportAs, useImports } from '@/hooks/use-imports'
-import { formatBytes, relativeTime } from '@/lib/format'
+import { formatBytes, formatDuration, relativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 const COLUMNS = 5
@@ -267,15 +275,93 @@ export function Imports() {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+/** The candidate this hand-off's grab downloaded: its Soulseek file list. */
+function grabbedCandidate(album: Album | undefined, grabId: number): Candidate | undefined {
+  const id = album?.grabs.find((g) => g.id === grabId)?.candidate_id
+  return album?.attempts.flatMap((a) => a.candidates).find((c) => c.id === id)
+}
+
+const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path
+
+/**
+ * The chosen release's tracks beside the downloaded audio files, paired in
+ * file-name order, so a person can see whether the folder is that release.
+ * Lengths more than 5 s apart are marked.
+ */
+function FolderVsRelease({ album, files }: { album: Album; files: Candidate['files'] }) {
+  const tracks = album.tracklist.tracks
+  // slskd only reports a length for audio files.
+  const audio = files.filter((f) => f.length != null).sort((a, b) => a.filename.localeCompare(b.filename))
+  const rows = Math.max(tracks.length, audio.length)
+  return (
+    <div>
+      <div className="mb-1 text-xs text-muted-foreground">Release tracks against the downloaded files</div>
+      <ol className="max-h-72 overflow-auto rounded-md border text-xs">
+        {Array.from({ length: rows }, (_, i) => {
+          const t = tracks[i]
+          const f = audio[i]
+          const off = t?.length_ms != null && f?.length != null && Math.abs(f.length - t.length_ms / 1000) > 5
+          return (
+            <li key={i} className="grid grid-cols-[1.75rem_1fr_auto] gap-x-2 border-b px-2 py-1 last:border-b-0">
+              <span className="text-right text-muted-foreground tabular-nums">{t?.number}</span>
+              <span className="min-w-0">
+                <span className={cn('block truncate', !t && 'text-destructive')}>{t ? t.title : 'Extra file'}</span>
+                <span
+                  className={cn('block truncate', f ? 'text-muted-foreground' : 'text-destructive')}
+                  title={f?.filename}
+                >
+                  {f ? baseName(f.filename) : 'No file'}
+                </span>
+              </span>
+              <span className="text-right text-muted-foreground tabular-nums">
+                <span className="block">{formatDuration(t?.length_ms)}</span>
+                <span className={cn('block', off && 'text-destructive')}>
+                  {f?.length != null && formatDuration(f.length * 1000)}
+                </span>
+              </span>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
+/** Cover Art Archive's front image for the release; hidden when it has none. */
+function Cover({ release, rgMbid }: { release: string; rgMbid: string }) {
+  const [missing, setMissing] = useState<string | null>(null)
+  const src = UUID.test(release)
+    ? `https://coverartarchive.org/release/${release}/front-250`
+    : `https://coverartarchive.org/release-group/${rgMbid}/front-250`
+  if (missing === src) return null
+  return (
+    <img
+      src={src}
+      alt=""
+      loading="lazy"
+      onError={() => setMissing(src)}
+      className="size-16 shrink-0 rounded-md border bg-muted object-cover"
+    />
+  )
+}
+
 function DetailPane({ item }: { item: ImportItem }) {
-  const album = useQuery({ queryKey: ['album', item.rg_mbid], queryFn: () => api.album(item.rg_mbid) })
-  const importAs = useImportAs()
-  const deleteFolder = useDeleteFolder()
   const [release, setRelease] = useState(item.release_mbid ?? '')
   const [typed, setTyped] = useState('')
-  const [confirmDelete, setConfirmDelete] = useState(false)
   const custom = release === 'custom'
   const chosen = custom ? typed.trim() : release
+  // The tracklist follows the release picked below, so each choice can be
+  // checked against the files before importing as it.
+  const listed = UUID.test(chosen) ? chosen : undefined
+  const album = useQuery({
+    queryKey: ['album', item.rg_mbid, listed],
+    queryFn: () => api.album(item.rg_mbid, listed),
+    placeholderData: keepPreviousData,
+  })
+  const candidate = grabbedCandidate(album.data, item.grab_id)
+  const importAs = useImportAs()
+  const deleteFolder = useDeleteFolder()
+  const [confirmDelete, setConfirmDelete] = useState(false)
   const canImport = item.result === 'refused' && UUID.test(chosen)
   const inLibrary = album.data?.library ?? []
 
@@ -289,20 +375,26 @@ function DetailPane({ item }: { item: ImportItem }) {
         }
       }}
     >
-      <div>
-        <h2 className="font-heading text-base font-semibold">
-          <Link
-            to="/album/$rgMbid"
-            params={{ rgMbid: item.rg_mbid }}
-            className="hover:text-primary hover:underline underline-offset-4"
-          >
-            {item.title ?? item.folder}
-          </Link>
-        </h2>
-        <p className="text-xs text-muted-foreground">
-          {item.artist && `${item.artist} · `}grab {item.grab_id} from {item.peer}
-          {item.folder_bytes != null && ` · ${item.audio_files} audio files, ${formatBytes(item.folder_bytes)}`}
-        </p>
+      <div className="flex gap-3">
+        <Cover release={chosen} rgMbid={item.rg_mbid} />
+        <div className="min-w-0">
+          <h2 className="font-heading text-base font-semibold">
+            <Link
+              to="/album/$rgMbid"
+              params={{ rgMbid: item.rg_mbid }}
+              className="hover:text-primary hover:underline underline-offset-4"
+            >
+              {item.title ?? item.folder}
+            </Link>
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            {item.artist && `${item.artist} · `}grab {item.grab_id} from {item.peer}
+            {item.folder_bytes != null && ` · ${item.audio_files} audio files, ${formatBytes(item.folder_bytes)}`}
+          </p>
+          <p className="truncate font-mono text-xs text-muted-foreground" title={item.folder}>
+            {item.folder}
+          </p>
+        </div>
       </div>
 
       <p className="text-sm">
@@ -386,6 +478,10 @@ function DetailPane({ item }: { item: ImportItem }) {
             </label>
           </div>
         </fieldset>
+      )}
+
+      {item.result === 'refused' && album.data && candidate && (
+        <FolderVsRelease album={album.data} files={candidate.files} />
       )}
 
       <div className="flex flex-wrap gap-2">
