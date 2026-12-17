@@ -5,6 +5,7 @@ import { CheckIcon, MinusIcon, Trash2Icon, XIcon } from 'lucide-react'
 import {
   api,
   type Album,
+  type BulkTab,
   type AlbumRelease,
   type Candidate,
   type ImportItem,
@@ -29,7 +30,7 @@ import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { useDeleteFolder, useDeleteLeftovers, useImportAs, useImports } from '@/hooks/use-imports'
+import { useDeleteFolder, useDeleteTab, useImportAs, useImports } from '@/hooks/use-imports'
 import { formatBytes, formatDuration, relativeTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
@@ -41,6 +42,7 @@ const TABS: { tab: ImportTab; label: string }[] = [
   { tab: 'imported', label: 'Imported' },
   { tab: 'owned', label: 'Already owned' },
   { tab: 'refused', label: 'Refused' },
+  { tab: 'incomplete', label: 'Incomplete' },
   { tab: 'leftover', label: 'Leftover folders' },
 ]
 
@@ -48,6 +50,10 @@ const RESULT: Record<ImportResult, { label: string; className: string }> = {
   imported: { label: 'Imported', className: 'text-state-owned border-state-owned/25 bg-state-owned/12' },
   owned: { label: 'Already owned', className: 'text-state-paused border-state-paused/25 bg-state-paused/12' },
   refused: { label: 'Refused', className: 'text-destructive border-destructive/30 bg-destructive/10' },
+  incomplete: {
+    label: 'Incomplete',
+    className: 'text-state-searching border-state-searching/25 bg-state-searching/12',
+  },
   waiting: {
     label: 'Waiting',
     className: 'text-state-handed-off border-state-handed-off/25 bg-state-handed-off/12',
@@ -78,6 +84,8 @@ function explain(item: ImportItem, matched?: AlbumRelease): string {
         : 'In the library. Only non-audio files are left in the folder.'
     case 'owned':
       return 'beets already has this album, so it skipped this copy.'
+    case 'incomplete':
+      return `Only ${item.audio_files} of the ${item.listed_audio_files} audio files the grab listed arrived. Delete the folder and grab it again.`
     case 'refused': {
       if (item.outcome === 'failed') return 'beets refused it.'
       const want = matched?.track_count
@@ -104,11 +112,15 @@ export function Imports() {
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [confirmAll, setConfirmAll] = useState(false)
   const imports = useImports(tab, page)
-  const deleteAll = useDeleteLeftovers()
+  const deleteAll = useDeleteTab()
   const data = imports.data
   const rows = useMemo(() => data?.rows ?? [], [data])
   const selected = rows.find((r) => r.handoff_id === selectedId) ?? rows[0]
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PER_PAGE))
+  // The Incomplete tab offers to delete its folders; every other tab offers
+  // the leftovers, wherever you are.
+  const bulk: BulkTab | null =
+    tab === 'incomplete' ? (data?.counts.incomplete ? 'incomplete' : null) : data?.counts.leftover ? 'leftover' : null
 
   // J and K walk the table, like a mail list.
   useEffect(() => {
@@ -149,12 +161,19 @@ export function Imports() {
         </div>
       </Tabs>
 
-      {data && data.counts.leftover > 0 && (
+      {data && bulk && (
         <div className="mt-3 flex flex-wrap items-center gap-3 rounded-lg bg-muted px-3 py-2 text-sm">
-          <span>
-            <b className="tabular-nums">{data.counts.leftover.toLocaleString()}</b> folders on disk with nothing left to
-            import, <b className="tabular-nums">{formatBytes(data.leftover_bytes)}</b>
-          </span>
+          {bulk === 'leftover' ? (
+            <span>
+              <b className="tabular-nums">{data.counts.leftover.toLocaleString()}</b> folders on disk with nothing left
+              to import, <b className="tabular-nums">{formatBytes(data.leftover_bytes)}</b>
+            </span>
+          ) : (
+            <span>
+              <b className="tabular-nums">{data.counts.incomplete.toLocaleString()}</b> partial downloads beets did not
+              import
+            </span>
+          )}
           <Button
             variant="outline"
             size="sm"
@@ -163,7 +182,7 @@ export function Imports() {
             onClick={() => setConfirmAll(true)}
           >
             <Trash2Icon />
-            Delete all {data.counts.leftover.toLocaleString()}
+            Delete all {data.counts[bulk].toLocaleString()}
           </Button>
         </div>
       )}
@@ -249,10 +268,19 @@ export function Imports() {
       <Dialog open={confirmAll} onOpenChange={setConfirmAll}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Delete {data?.counts.leftover.toLocaleString()} leftover folders?</DialogTitle>
+            <DialogTitle>
+              Delete {bulk && data?.counts[bulk].toLocaleString()} {bulk === 'incomplete' ? 'incomplete' : 'leftover'}{' '}
+              folders?
+            </DialogTitle>
             <DialogDescription>
-              Each holds an album beets already has, or only the artwork and logs an import left behind. This frees{' '}
-              {data && formatBytes(data.leftover_bytes)} and can't be undone.
+              {bulk === 'incomplete' ? (
+                <>Each is missing audio files its grab listed. This can't be undone.</>
+              ) : (
+                <>
+                  Each holds an album beets already has, or only the artwork and logs an import left behind. This frees{' '}
+                  {data && formatBytes(data.leftover_bytes)} and can't be undone.
+                </>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -262,7 +290,7 @@ export function Imports() {
             <Button
               variant="destructive"
               disabled={deleteAll.isPending}
-              onClick={() => deleteAll.mutate(undefined, { onSettled: () => setConfirmAll(false) })}
+              onClick={() => bulk && deleteAll.mutate(bulk, { onSettled: () => setConfirmAll(false) })}
             >
               {deleteAll.isPending ? 'Deleting…' : 'Delete folders'}
             </Button>
@@ -382,7 +410,9 @@ function DetailPane({ item }: { item: ImportItem }) {
   const importAs = useImportAs()
   const deleteFolder = useDeleteFolder()
   const [confirmDelete, setConfirmDelete] = useState(false)
-  const canImport = item.result === 'refused' && UUID.test(chosen)
+  // A partial download can still be imported, as a person's call.
+  const needsYou = item.result === 'refused' || item.result === 'incomplete'
+  const canImport = needsYou && UUID.test(chosen)
   const inLibrary = album.data?.library ?? []
 
   // Enter imports from anywhere on the page, not only from inside the pane:
@@ -460,7 +490,7 @@ function DetailPane({ item }: { item: ImportItem }) {
         </div>
       )}
 
-      {item.result === 'refused' && (
+      {needsYou && (
         <fieldset>
           <legend className="mb-1 text-xs text-muted-foreground">Import as</legend>
           {album.isPending && <Skeleton className="h-24 w-full" />}
@@ -510,12 +540,12 @@ function DetailPane({ item }: { item: ImportItem }) {
         </fieldset>
       )}
 
-      {item.result === 'refused' && album.data && candidate && (
+      {needsYou && album.data && candidate && (
         <FolderVsRelease album={album.data} listed={candidate.files} onDisk={item.audio_names} />
       )}
 
       <div className="flex flex-wrap gap-2">
-        {item.result === 'refused' && (
+        {needsYou && (
           <Button
             size="sm"
             disabled={!canImport || importAs.isPending}

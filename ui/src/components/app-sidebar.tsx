@@ -81,18 +81,20 @@ function useActivityCount() {
 }
 
 /**
- * Hand-offs beets refused, for the Imports entry. Reads the Imports page's
- * default tab, so that page and the sidebar share one cached request.
+ * Hand-offs waiting on you (refused or incomplete), for the Imports entry.
+ * Reads the Imports page's default tab, so that page and the sidebar share
+ * one cached request.
  */
-function useRefusedCount() {
-  return useImports('refused', 1).data?.counts.refused ?? 0
+function useWaitingCount() {
+  const counts = useImports('refused', 1).data?.counts
+  return counts ? counts.refused + counts.incomplete : 0
 }
 
 export function AppSidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const counts: Partial<Record<string, number>> = {
     '/activity': useActivityCount(),
-    '/imports': useRefusedCount(),
+    '/imports': useWaitingCount(),
   }
   return (
     <Sidebar collapsible="icon">

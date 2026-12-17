@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { api, type DeletedFolders, type ImportTab } from '@/api'
+import { api, type BulkTab, type DeletedFolders, type ImportTab } from '@/api'
 
 /** GET /api/imports for one tab and page. Refreshes every 30 s so an import that lands shows up. */
 export function useImports(tab: ImportTab, page: number) {
@@ -51,10 +51,11 @@ export function useDeleteFolder() {
   })
 }
 
-export function useDeleteLeftovers() {
+/** Delete every folder in a tab: leftovers, or incomplete downloads. */
+export function useDeleteTab() {
   const invalidate = useInvalidate()
   return useMutation({
-    mutationFn: api.deleteLeftoverFolders,
+    mutationFn: (tab: BulkTab) => api.deleteTabFolders(tab),
     onSuccess: (out) => {
       if (out.deleted > 0) toast.success(`Deleted ${out.deleted.toLocaleString()} folders`)
       reportDeleted(out)
