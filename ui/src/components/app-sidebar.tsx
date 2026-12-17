@@ -19,6 +19,7 @@ import { CodaMark } from '@/components/coda-mark'
 import { api, type DepHealth, type HealthOut } from '@/api'
 import { NAV } from '@/lib/nav'
 import { useActivity } from '@/hooks/use-activity'
+import { useImports } from '@/hooks/use-imports'
 import { cn } from '@/lib/utils'
 
 const DEP_LABELS: Record<keyof HealthOut, string> = {
@@ -79,9 +80,20 @@ function useActivityCount() {
   return d ? d.downloading.length + d.attention.length : 0
 }
 
+/**
+ * Hand-offs beets refused, for the Imports entry. Reads the Imports page's
+ * default tab, so that page and the sidebar share one cached request.
+ */
+function useRefusedCount() {
+  return useImports('refused', 1).data?.counts.refused ?? 0
+}
+
 export function AppSidebar() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
-  const activityCount = useActivityCount()
+  const counts: Partial<Record<string, number>> = {
+    '/activity': useActivityCount(),
+    '/imports': useRefusedCount(),
+  }
   return (
     <Sidebar collapsible="icon">
       <SidebarHeader>
@@ -114,7 +126,7 @@ export function AppSidebar() {
                       <span>{item.label}</span>
                     </Link>
                   </SidebarMenuButton>
-                  {item.to === '/activity' && activityCount > 0 && <SidebarMenuBadge>{activityCount}</SidebarMenuBadge>}
+                  {(counts[item.to] ?? 0) > 0 && <SidebarMenuBadge>{counts[item.to]}</SidebarMenuBadge>}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>
