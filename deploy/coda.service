@@ -22,10 +22,14 @@ WorkingDirectory=%h/code/coda
 Environment=CODA_BIND=127.0.0.1:8770
 Environment=CODA_DB=%h/code/coda/coda.db
 
+# mb-mirror is a tailnet name. A user unit can't order itself after
+# tailscaled, so at boot coda started first, failed to resolve it, and fired
+# mochi's unit-failed alert. Wait for Tailscale before starting.
+ExecStartPre=/usr/bin/tailscale wait
 ExecStart=%h/code/coda/target/release/coda-server
 
 # Restart on any non-zero exit. The delay avoids a fast loop while
-# mb-mirror is unreachable, such as before Tailscale is up at boot.
+# mb-mirror is unreachable.
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s
