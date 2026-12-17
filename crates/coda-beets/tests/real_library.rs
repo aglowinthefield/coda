@@ -151,7 +151,8 @@ const WANTED_NOT_OWNED: &[&str] = &[
     "fa7f41b9-d475-4ab3-950c-0737c3d28b36",
     "2380ee33-4ffc-4d3e-b57c-8bb493c2b89f",
     "27450be9-1312-4999-b30c-236d336f4526",
-    "45e0a1f6-e6b0-416b-a564-1ced7f90ed8c",
+    // Replaced 45e0a1f6 on 2026-12-17: it was acquired, so it is owned now.
+    "1263e57e-782d-4449-ae2c-fdfd44abeb4b",
     "d5dacd86-ecce-46c1-ba74-6ca9c807e28b",
     "35b7009d-8d76-4c92-a32c-85d72c0d3aee",
     "2401347e-6ca6-49b8-83db-203ccb05cac0",
