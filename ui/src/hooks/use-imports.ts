@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api, type BulkTab, type DeletedFolders, type DuplicateAction, type ImportTab } from '@/api'
 
@@ -7,7 +7,10 @@ export function useImports(tab: ImportTab, page: number) {
   return useQuery({
     queryKey: ['imports', tab, page],
     queryFn: () => api.imports(tab, page),
-    placeholderData: keepPreviousData,
+    // Rows from before a failure offer to delete folders coda may no longer be
+    // able to read, so show the failure at once and carry no rows past it.
+    retry: false,
+    placeholderData: (previous, query) => (query?.state.status === 'error' ? undefined : previous),
     refetchInterval: 30_000,
     throwOnError: false,
   })

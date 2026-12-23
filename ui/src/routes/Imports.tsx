@@ -118,7 +118,7 @@ export function Imports() {
   const [tab, setTab] = useState<ImportTab>('refused')
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<number | null>(null)
-  const [confirmAll, setConfirmAll] = useState(false)
+  const [confirming, setConfirming] = useState<BulkTab | null>(null)
   const imports = useImports(tab, page)
   const deleteAll = useDeleteTab()
   // A failed refresh keeps the last rows in the cache. Hide them: they may no
@@ -155,6 +155,7 @@ export function Imports() {
           setTab(v as ImportTab)
           setPage(1)
           setSelectedId(null)
+          setConfirming(null)
         }}
       >
         <div className="overflow-x-auto">
@@ -189,7 +190,7 @@ export function Imports() {
             size="sm"
             className="ml-auto text-destructive"
             disabled={deleteAll.isPending}
-            onClick={() => setConfirmAll(true)}
+            onClick={() => setConfirming(bulk)}
           >
             <Trash2Icon />
             Delete all {data.counts[bulk].toLocaleString()}
@@ -275,7 +276,7 @@ export function Imports() {
         {selected ? <DetailPane key={selected.handoff_id} item={selected} /> : null}
       </div>
 
-      <Dialog open={confirmAll && bulk != null} onOpenChange={setConfirmAll}>
+      <Dialog open={bulk != null && confirming === bulk} onOpenChange={(open) => !open && setConfirming(null)}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
@@ -300,7 +301,7 @@ export function Imports() {
             <Button
               variant="destructive"
               disabled={deleteAll.isPending}
-              onClick={() => bulk && deleteAll.mutate(bulk, { onSettled: () => setConfirmAll(false) })}
+              onClick={() => bulk && deleteAll.mutate(bulk, { onSettled: () => setConfirming(null) })}
             >
               {deleteAll.isPending ? 'Deleting…' : 'Delete folders'}
             </Button>

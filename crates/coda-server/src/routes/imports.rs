@@ -481,10 +481,14 @@ async fn list_imports(
         .iter()
         .map(|c| downloads.join(&c.row.destination))
         .collect();
+    let downloads = downloads.to_path_buf();
     let names: Vec<Vec<String>> = tokio::task::spawn_blocking(move || {
-        dirs.iter()
+        let names = dirs
+            .iter()
             .map(|d| audio_names(d))
-            .collect::<ApiResult<_>>()
+            .collect::<ApiResult<_>>()?;
+        check_readable(&downloads)?;
+        Ok::<_, ApiError>(names)
     })
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
