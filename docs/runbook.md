@@ -13,8 +13,9 @@ The service restarts automatically on failure (`Restart=on-failure`, 5-second de
 caused by a locked database recovers without intervention.
 
 coda starts and keeps running while MusicBrainz is unreachable. `/api/health` reports `mb` as
-`down`, and MusicBrainz queries fail after 3 seconds. Connections resume without a restart, and
-recurring jobs that failed run again at their next scheduled time.
+`down`, and a page or job that needs MusicBrainz fails after waiting up to 10 seconds for a
+connection. That limit does not cut off a query that is already running. Connections resume
+without a restart, and recurring jobs that failed run again at their next scheduled time.
 
 ## Logs
 

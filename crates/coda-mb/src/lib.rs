@@ -130,11 +130,12 @@ impl TypeFilter {
 /// MusicBrainz' single canonical "Various Artists" artist.
 const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
-/// How long a query waits for a connection before it fails. In an outage every
-/// page and job waits this long: resolving `mb-mirror` alone took 6 s to fail.
-/// The tailnet round trip is about 13 ms (ADR 0011), and 3 s leaves room to
-/// resend a lost first packet, which TCP does after 1 s.
-const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How long a query waits to get a connection, not how long it may run. The
+/// wait covers opening a new connection and, when all are busy, waiting for a
+/// free one. It must outlast a slow healthy query, or a busy pool fails good
+/// requests: Various Artists takes 3.9 s warm. sqlx's default of 30 s would
+/// hold every page and job that long in an outage.
+const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Clone is cheap: `PgPool` is internally reference-counted.
 #[derive(Clone)]
