@@ -29,6 +29,6 @@ The `coda-mb` container, `import-mb.sh`, and `extract_ddl.py` are removed.
 - Data is at most about an hour behind MusicBrainz instead of up to a quarter. Live tests that pinned counts from `mb_20261024` assert them as floors, since labels and artists gain releases.
 - Every query pays the tailnet round trip, about 13 ms. Warm pages measured against the local copy (old, then new): Bach 117 → 441 ms, the watched-labels list 85 → 345 ms, `/api/wanted` 8 → 65 ms. Cold pages improve: Warp 177 s → 352 ms, an album page 2.6 s → 109 ms.
 - Artist search folds non-ASCII case ("ólafur arnalds" finds Ólafur Arnalds) and, through `mb_simple`, accents ("sigur ros" finds Sigur Rós). A CJK fragment from the middle of a name no longer matches.
-- coda depends on `mb-mirror` and Tailscale being up. An outage fails MusicBrainz-backed pages and jobs. Jobs already treat a failed `ping` as transient.
+- coda depends on `mb-mirror` and Tailscale being up. An outage fails MusicBrainz-backed pages and jobs, each after a 3-second connection timeout. It does not stop coda: the server connects on first use, so it also starts during an outage. Failed jobs retry, and recurring ones keep their next scheduled run.
 - A MusicBrainz schema upgrade that rebuilds `artist`, `artist_alias`, or `label` drops coda's indexes. Re-run `mirror-setup.sql` after one.
 - About 30 GB on kura and the HDD reads behind it go away.

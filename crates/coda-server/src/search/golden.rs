@@ -194,7 +194,9 @@ async fn capture_golden_live() {
         |_| std::env::temp_dir().join(format!("coda-golden-{}.db", Uuid::new_v4())),
         PathBuf::from,
     );
-    let mb = MbReplica::connect(&env("CODA_MB_URL")).await.unwrap();
+    let mb = MbReplica::connect_within(&env("CODA_MB_URL"), Duration::from_secs(5))
+        .await
+        .unwrap();
     let store = Store::open(&db).await.unwrap();
 
     // Resumable: albums with a fixture are done, and their searches count
