@@ -125,7 +125,7 @@ coda listens on loopback only. To reach it from another machine, put it behind a
 
 ## Status
 
-coda is in daily use on one server, its author's, where it replaced Lidarr and soularr on 2026-11-25. Wanting, searching, grabbing, and handing off all work there. Nobody has reported running it anywhere else, so expect rough edges in setup.
+coda is in daily use on one server, its author's, where it replaced Lidarr and soularr on 2026-11-25. Wanting, searching, grabbing, and handing off all work there. The setup steps have not been tested from start to finish on a fresh machine, so expect rough edges.
 
 Known problems:
 
