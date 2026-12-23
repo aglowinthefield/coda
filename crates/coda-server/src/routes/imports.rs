@@ -148,27 +148,51 @@ struct Folder {
     audio: u32,
 }
 
+/// None for something that is gone: an importer or slskd can remove files
+/// during a walk.  Every other failure is a 503 naming the path, because audio
+/// that cannot be seen would read as imported and its folder as safe to delete.
+fn unless_gone<T>(path: &FsPath, r: std::io::Result<T>) -> ApiResult<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "coda cannot read {}: {e}. Check that coda can read everything \
+                 in CODA_DOWNLOAD_DIR.",
+                path.display()
+            ),
+        )),
+    }
+}
+
 /// Call `visit` with each file under `dir`, subfolders included.  False when
 /// `dir` is gone.
-fn walk(dir: &FsPath, mut visit: impl FnMut(&FsPath, u64)) -> bool {
-    if std::fs::metadata(dir).is_err() {
-        return false;
+fn walk(dir: &FsPath, mut visit: impl FnMut(&FsPath, u64)) -> ApiResult<bool> {
+    if unless_gone(dir, std::fs::metadata(dir))?.is_none() {
+        return Ok(false);
     }
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&d) else {
+        let Some(entries) = unless_gone(&d, std::fs::read_dir(&d))? else {
             continue;
         };
-        for e in entries.flatten() {
-            let Ok(meta) = e.metadata() else { continue };
+        for e in entries {
+            let Some(e) = unless_gone(&d, e)? else {
+                continue;
+            };
+            let path = e.path();
+            let Some(meta) = unless_gone(&path, e.metadata())? else {
+                continue;
+            };
             if meta.is_dir() {
-                stack.push(e.path());
+                stack.push(path);
             } else {
-                visit(&e.path(), meta.len());
+                visit(&path, meta.len());
             }
         }
     }
-    true
+    Ok(true)
 }
 
 fn is_audio_path(p: &FsPath) -> bool {
@@ -176,18 +200,18 @@ fn is_audio_path(p: &FsPath) -> bool {
         .is_some_and(|n| is_audio(&n.to_string_lossy(), None))
 }
 
-fn scan(dir: &FsPath) -> Option<Folder> {
+fn scan(dir: &FsPath) -> ApiResult<Option<Folder>> {
     let mut f = Folder { bytes: 0, audio: 0 };
-    walk(dir, |p, len| {
+    let found = walk(dir, |p, len| {
         f.bytes += len;
         f.audio += u32::from(is_audio_path(p));
-    })
-    .then_some(f)
+    })?;
+    Ok(found.then_some(f))
 }
 
 /// The audio files under `dir`, relative to it, sorted.  Only the page's rows
 /// need names, so `scan` keeps counting and this runs for at most 200 folders.
-fn audio_names(dir: &FsPath) -> Vec<String> {
+fn audio_names(dir: &FsPath) -> ApiResult<Vec<String>> {
     let mut names = Vec::new();
     walk(dir, |p, _| {
         if is_audio_path(p)
@@ -195,9 +219,9 @@ fn audio_names(dir: &FsPath) -> Vec<String> {
         {
             names.push(rel.to_string_lossy().into_owned());
         }
-    });
+    })?;
     names.sort();
-    names
+    Ok(names)
 }
 
 /// `short`: fewer audio files are in the folder than the grab listed.
@@ -282,8 +306,12 @@ async fn classify(state: &Shared, downloads: &FsPath) -> ApiResult<Vec<Classifie
         .collect();
     let downloads = downloads.to_path_buf();
     let folders: Vec<Option<Folder>> = tokio::task::spawn_blocking(move || {
-        // On every request, since a mount can disappear while coda runs.
-        check_readable(&downloads).map(|()| dirs.iter().map(|d| scan(d)).collect())
+        // On every request, since a mount can disappear while coda runs, and
+        // again after the walk, in case it did so during it.
+        check_readable(&downloads)?;
+        let folders = dirs.iter().map(|d| scan(d)).collect::<ApiResult<_>>()?;
+        check_readable(&downloads)?;
+        Ok::<_, ApiError>(folders)
     })
     .await
     .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
@@ -453,10 +481,13 @@ async fn list_imports(
         .iter()
         .map(|c| downloads.join(&c.row.destination))
         .collect();
-    let names: Vec<Vec<String>> =
-        tokio::task::spawn_blocking(move || dirs.iter().map(|d| audio_names(d)).collect())
-            .await
-            .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let names: Vec<Vec<String>> = tokio::task::spawn_blocking(move || {
+        dirs.iter()
+            .map(|d| audio_names(d))
+            .collect::<ApiResult<_>>()
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
     let rows = page
         .into_iter()
         .zip(names)
@@ -677,8 +708,8 @@ mod tests {
         for f in ["03.flac", "CD2/01.flac", "cover.jpg"] {
             std::fs::write(dir.join(f), b"x").unwrap();
         }
-        assert_eq!(audio_names(&dir), ["03.flac", "CD2/01.flac"]);
-        assert!(audio_names(&dir.join("gone")).is_empty());
+        assert_eq!(audio_names(&dir).unwrap(), ["03.flac", "CD2/01.flac"]);
+        assert!(audio_names(&dir.join("gone")).unwrap().is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -817,6 +848,44 @@ mod tests {
         assert_eq!(by("imported")["folder_bytes"], Value::Null);
         assert_eq!(by("refused")["folder_bytes"], 5);
         assert_eq!(by("refused")["audio_names"][0], "CD1/01.flac");
+        std::fs::remove_dir_all(&downloads).unwrap();
+    }
+
+    /// Audio coda cannot see is not audio that was imported: neither listed as
+    /// such nor offered for deletion.
+    #[tokio::test]
+    async fn an_unreadable_album_folder_is_a_503_not_an_import() {
+        let mut state = crate::test_state().await;
+        let downloads = std::env::temp_dir().join(format!("coda-imports-{}", Uuid::new_v4()));
+        handoff(
+            &state.store,
+            &downloads,
+            0,
+            Some("accepted"),
+            "[]",
+            &["01.flac"],
+        )
+        .await;
+        let album = std::fs::read_dir(downloads.join("coda"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let cd = album.join("CD1");
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Arc::get_mut(&mut state).unwrap().download_dir = Some(downloads.clone());
+
+        for (method, uri) in [
+            ("GET", "/api/imports"),
+            ("POST", "/api/imports/delete?tab=leftover"),
+        ] {
+            let (status, body) = call(&state, method, uri).await;
+            assert_eq!(status, 503, "{uri}: {body}");
+            let named = format!("cannot read {}: Permission denied", cd.display());
+            assert!(body["error"].as_str().unwrap().contains(&named), "{body}");
+        }
+        std::fs::set_permissions(&cd, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::remove_dir_all(&downloads).unwrap();
     }
 

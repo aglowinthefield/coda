@@ -121,7 +121,9 @@ export function Imports() {
   const [confirmAll, setConfirmAll] = useState(false)
   const imports = useImports(tab, page)
   const deleteAll = useDeleteTab()
-  const data = imports.data
+  // A failed refresh keeps the last rows in the cache. Hide them: they may no
+  // longer match the disk, and they offer to delete folders.
+  const data = imports.isError ? undefined : imports.data
   const rows = useMemo(() => data?.rows ?? [], [data])
   const selected = rows.find((r) => r.handoff_id === selectedId) ?? rows[0]
   const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PER_PAGE))
@@ -273,7 +275,7 @@ export function Imports() {
         {selected ? <DetailPane key={selected.handoff_id} item={selected} /> : null}
       </div>
 
-      <Dialog open={confirmAll} onOpenChange={setConfirmAll}>
+      <Dialog open={confirmAll && bulk != null} onOpenChange={setConfirmAll}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
