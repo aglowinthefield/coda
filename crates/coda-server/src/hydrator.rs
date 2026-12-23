@@ -134,14 +134,14 @@ impl MbHydrator {
             .collect()
     }
 
-    /// Round-trip latency to the replica and to beets, measured concurrently.
-    pub async fn ping(
-        &self,
-    ) -> (
-        Result<Duration, coda_mb::Error>,
-        Result<Duration, coda_beets::Error>,
-    ) {
-        tokio::join!(self.mb.ping(), self.beets.ping())
+    /// Round-trip latency to the replica.
+    pub async fn ping_mb(&self) -> Result<Duration, coda_mb::Error> {
+        self.mb.ping().await
+    }
+
+    /// Round-trip latency to beets.
+    pub async fn ping_beets(&self) -> Result<Duration, coda_beets::Error> {
+        self.beets.ping().await
     }
 
     /// Resolve a single release group MBID. Used on mutation paths (e.g.
