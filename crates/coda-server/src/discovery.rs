@@ -226,9 +226,9 @@ mod tests {
     use coda_core::WatchKind;
 
     const HEAVENSOULS: &str = "de15ecbf-aee4-42e5-97c6-b538087a87dd";
-    /// heavensouls' 13 release groups that pass FILTER, of 15. The other two
-    /// are "mixtape 1" (Other) and "cantu of the sower" (DJ-mix). coda keeps
-    /// grabbing these, so the test expects them minus what beets holds now.
+    /// heavensouls release groups that pass FILTER. The artist still releases,
+    /// so discovery may find more than these. coda keeps grabbing them, so the
+    /// test expects them minus what beets holds now.
     const HEAVENSOULS_MATCHING: [&str; 13] = [
         "0d1be85f-6d81-4c07-ab40-d408eb012684",
         "49fb8143-dcc6-475d-9956-a608892abc3f",
@@ -243,6 +243,11 @@ mod tests {
         "c405b73b-586a-41fa-b44a-fe9e0264f281",
         "e8203ca9-83fd-48d4-b669-c0aea15c9b67",
         "fc907b91-0ec5-4ae3-9acc-07e9d7814b41",
+    ];
+    /// "mixtape 1" (Other) and "cantu of the sower" (DJ-mix), which FILTER drops.
+    const HEAVENSOULS_FILTERED: [&str; 2] = [
+        "12c189ab-f59c-406f-9e7f-d54715fe2aab",
+        "64b574b7-4255-4285-9581-d68964c4c75b",
     ];
     const FILTER: &str = r#"{"primary":["Album","EP","Single"],
         "excluded_secondary":["Compilation","Live","Remix","DJ-mix"],"official_only":true}"#;
@@ -330,12 +335,16 @@ mod tests {
             .map(|m| Uuid::parse_str(m).unwrap())
             .collect();
         let held = ownership.at_decision(&ids).await.unwrap();
-        let expected: Vec<String> = ids
-            .iter()
-            .filter(|m| !held.contains_key(m))
-            .map(Uuid::to_string)
-            .collect();
-        assert_eq!(wanted, expected);
+        for id in &ids {
+            assert_eq!(
+                wanted.contains(&id.to_string()),
+                !held.contains_key(id),
+                "{id}: wanted exactly when not owned"
+            );
+        }
+        for id in HEAVENSOULS_FILTERED {
+            assert!(!wanted.iter().any(|w| w == id), "{id} is filtered out");
+        }
 
         let after: Vec<String> = jobs_for(jobs, id).await.into_iter().map(|j| j.0).collect();
         assert_eq!(after, vec!["done", "pending"], "one daily run scheduled");
