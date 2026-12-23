@@ -23,8 +23,9 @@ at the moment of each decision, every time.
 - **Metadata reaches the API through batched hydration**: one MB query and one beets
   query per page, keyed by MBID arrays.
 - **Every rejection carries a reason.** Candidates are scored and stored with their
-  verdict and reasons, accepted ones included. The only hard filters are "folder
-  contains no audio" and "peer offline".
+  verdict and reasons, accepted ones included. The only hard filters are structural:
+  no audio, a track count outside every release's, or track lengths that fit no
+  release. Missing data never rejects.
 - **slskd is read-only until M4.** Searches, responses and directory browsing are
   fine; enqueue, cancel and delete calls belong to M4 cards only.
 - **beets' `library.db` is opened read-only.** Anything that writes to it, including
