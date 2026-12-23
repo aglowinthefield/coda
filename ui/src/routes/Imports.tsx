@@ -121,6 +121,8 @@ export function Imports() {
   const [confirming, setConfirming] = useState<BulkTab | null>(null)
   const imports = useImports(tab, page)
   const deleteAll = useDeleteTab()
+  // Otherwise the dialog would reopen by itself on recovery, for a new list.
+  if (imports.isError && confirming) setConfirming(null)
   // A failed refresh keeps the last rows in the cache. Hide them: they may no
   // longer match the disk, and they offer to delete folders.
   const data = imports.isError ? undefined : imports.data

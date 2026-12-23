@@ -7,10 +7,9 @@ export function useImports(tab: ImportTab, page: number) {
   return useQuery({
     queryKey: ['imports', tab, page],
     queryFn: () => api.imports(tab, page),
-    // Rows from before a failure offer to delete folders coda may no longer be
-    // able to read, so show the failure at once and carry no rows past it.
+    // Rows offer to delete folders, so none outlive a failure: show it at once,
+    // and don't fill a loading tab with another tab's rows.
     retry: false,
-    placeholderData: (previous, query) => (query?.state.status === 'error' ? undefined : previous),
     refetchInterval: 30_000,
     throwOnError: false,
   })
