@@ -1,7 +1,7 @@
 //! Disk-space guard used immediately before batch enqueue.
 //!
-//! coda downloads to `/media/slsk` (the kura ZFS pool), which also holds the
-//! library. Filling it corrupts in-progress downloads and may damage beets.
+//! slskd's download volume can also hold the library. Filling it corrupts
+//! in-progress downloads and may damage beets.
 //! The guard is called with the estimated batch size; it checks that the volume
 //! has at least `floor + batch_bytes` of free space, where `floor` comes from
 //! the `setting` table (default 50 GiB). Below that threshold it returns an
@@ -9,15 +9,6 @@
 
 use std::io;
 use std::path::Path;
-
-/// Default path of the slskd download volume (kura ZFS pool).
-pub const DOWNLOAD_VOLUME: &str = "/media/slsk";
-
-/// slskd's downloads directory on this host; slskd itself calls it
-/// `/downloads`.  The Imports page reads folder sizes here directly: slskd's
-/// recursive listing leaves out the files of subfolders, and listing 1,168
-/// folders one call at a time takes about a minute.
-pub const DOWNLOAD_DIR: &str = "/media/slsk/downloads";
 
 /// Setting key: minimum free bytes to keep on the download volume.
 /// Value is a decimal u64 string; absent means `DISK_FLOOR_DEFAULT`.

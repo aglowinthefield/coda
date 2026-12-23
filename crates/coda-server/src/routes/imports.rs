@@ -13,7 +13,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use coda_beets::BeetsAlbum;
 use coda_core::ImportRow;
-use coda_core::disk_space::DOWNLOAD_DIR;
 use coda_slskd::DirectoryDelete;
 use coda_slskd::grouper::is_audio;
 use serde::{Deserialize, Serialize};
@@ -240,19 +239,54 @@ struct Classified {
     library: Vec<BeetsAlbum>,
 }
 
+/// `CODA_DOWNLOAD_DIR`, or a 503 that says to set it.
+fn configured_downloads(state: &Shared) -> ApiResult<&FsPath> {
+    state.download_dir.as_deref().ok_or_else(|| {
+        ApiError(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "CODA_DOWNLOAD_DIR is not set. Set it to slskd's downloads directory \
+             as coda sees it, then restart coda."
+                .into(),
+        )
+    })
+}
+
+/// Fail unless `downloads` can be read now.  Under a directory that cannot,
+/// every folder looks gone, and an album the importer skipped would read as
+/// Imported.
+fn check_readable(downloads: &FsPath) -> ApiResult<()> {
+    // The trailing `.` also needs search permission: a directory that can be
+    // listed but not entered hides its folders just the same.
+    std::fs::read_dir(downloads.join("."))
+        .map(drop)
+        .map_err(|e| {
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "coda cannot read CODA_DOWNLOAD_DIR ({}): {e}. Check that the \
+                     directory exists, is mounted, and is readable by coda.",
+                    downloads.display()
+                ),
+            )
+        })
+}
+
 /// Every hand-off with its result: one coda.db query, one walk of the
 /// folders, and one batched beets check for the accepted folders that still
-/// hold audio.
+/// hold audio.  503 when `downloads` cannot be read.
 async fn classify(state: &Shared, downloads: &FsPath) -> ApiResult<Vec<Classified>> {
     let rows = state.store.import_rows().await?;
     let dirs: Vec<_> = rows
         .iter()
         .map(|r| downloads.join(&r.destination))
         .collect();
-    let folders = tokio::task::spawn_blocking(move || dirs.iter().map(|d| scan(d)).collect())
-        .await
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let folders: Vec<Option<Folder>> = folders;
+    let downloads = downloads.to_path_buf();
+    let folders: Vec<Option<Folder>> = tokio::task::spawn_blocking(move || {
+        // On every request, since a mount can disappear while coda runs.
+        check_readable(&downloads).map(|()| dirs.iter().map(|d| scan(d)).collect())
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;
 
     let unsure: Vec<Uuid> = rows
         .iter()
@@ -362,7 +396,7 @@ async fn mark_duplicates(state: &Shared, rows: &mut [Classified]) {
     responses(
         (status = 200, description = "Hand-offs by result", body = ImportsOut),
         (status = 401, description = "Not signed in"),
-        (status = 503, description = "beets could not be read")
+        (status = 503, description = "The downloads directory is not set or cannot be read, or beets could not be read")
     ),
     security(("cookieAuth" = [])),
     tag = "imports"
@@ -371,7 +405,8 @@ async fn list_imports(
     State(state): State<Shared>,
     Query(q): Query<ImportsQuery>,
 ) -> ApiResult<Json<ImportsOut>> {
-    let all = classify(&state, FsPath::new(DOWNLOAD_DIR)).await?;
+    let downloads = configured_downloads(&state)?;
+    let all = classify(&state, downloads).await?;
     let count = |r: ImportResult| all.iter().filter(|c| c.result == r).count();
     let counts = ImportCounts {
         all: all.len(),
@@ -416,7 +451,7 @@ async fn list_imports(
     let meta = state.hydrator.hydrate_page(&ids).await;
     let dirs: Vec<_> = page
         .iter()
-        .map(|c| FsPath::new(DOWNLOAD_DIR).join(&c.row.destination))
+        .map(|c| downloads.join(&c.row.destination))
         .collect();
     let names: Vec<Vec<String>> =
         tokio::task::spawn_blocking(move || dirs.iter().map(|d| audio_names(d)).collect())
@@ -540,7 +575,7 @@ struct BulkDeleteQuery {
         (status = 200, description = "What was deleted", body = DeletedOut),
         (status = 401, description = "Not signed in"),
         (status = 409, description = "Acquisition is paused"),
-        (status = 503, description = "slskd or beets is unavailable")
+        (status = 503, description = "The downloads directory is not set or cannot be read, or slskd or beets is unavailable")
     ),
     security(("cookieAuth" = [])),
     tag = "imports"
@@ -551,7 +586,7 @@ async fn delete_tab(
 ) -> ApiResult<Json<DeletedOut>> {
     // Recomputed here, not taken from the page: a folder that gained audio
     // or a hand-off that was requeued since leaves the tab.
-    let dirs: Vec<String> = classify(&state, FsPath::new(DOWNLOAD_DIR))
+    let dirs: Vec<String> = classify(&state, configured_downloads(&state)?)
         .await?
         .into_iter()
         .filter(|c| match q.tab {
@@ -603,8 +638,17 @@ async fn delete_folder(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::Arc;
+
+    use axum::body::Body;
+    use axum::http::Request;
     use coda_core::{AttemptResult, NewCandidate, WantedSource};
+    use serde_json::Value;
+    use tower::ServiceExt;
+
+    use super::*;
+    use crate::routes::build_app;
 
     #[test]
     fn result_reads_the_answer_then_the_disk_then_beets() {
@@ -638,83 +682,172 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Album `i` handed off from `downloads`, holding `files`; no `files`
+    /// means no folder.  `listing` is the slskd listing it was grabbed from.
+    async fn handoff(
+        s: &coda_core::Store,
+        downloads: &FsPath,
+        i: usize,
+        outcome: Option<&str>,
+        listing: &str,
+        files: &[&str],
+    ) -> i64 {
+        let rg = format!("0d1b9a5e-0000-4000-8000-00000000000{i}");
+        s.add_wanted(&rg, WantedSource::Manual, None).await.unwrap();
+        let w = s.wanted_by_rg_mbid(&rg).await.unwrap().unwrap().id;
+        let attempt = s.add_attempt(w, &s.now_iso()).await.unwrap();
+        let cand = NewCandidate {
+            username: "peer".into(),
+            remote_folder: "@@peer\\Album".into(),
+            files: listing.into(),
+            score: 0.99,
+            score_breakdown: "{}".into(),
+            reasons: "[]".into(),
+            matched_release_mbid: Some(format!("11111111-0000-4000-8000-00000000000{i}")),
+            verdict: "auto_grab".into(),
+        };
+        let result = AttemptResult {
+            outcome: "candidates".into(),
+            reason: None,
+            queries: vec![],
+            slskd_search_ids: vec![],
+            response_count: 0,
+            file_count: 0,
+        };
+        s.finish_attempt(attempt, &s.now_iso(), &result, &[cand])
+            .await
+            .unwrap();
+        let (rows, _) = s.untried_candidates(w).await.unwrap();
+        let dest = format!("coda/{w}-0000000{i} Album");
+        let g = s
+            .insert_grab(w, rows[0].id, &format!("b{i}"), &dest)
+            .await
+            .unwrap();
+        if !files.is_empty() {
+            let dir = downloads.join(&dest).join("CD1");
+            std::fs::create_dir_all(&dir).unwrap();
+            for f in files {
+                std::fs::write(dir.join(f), b"12345").unwrap();
+            }
+        }
+        let h = s
+            .claim_handoff(g, &format!("/downloads/{dest}"), "command")
+            .await
+            .unwrap()
+            .unwrap();
+        if let Some(o) = outcome {
+            s.record_handoff_outcome(h, o, "beets said so", None)
+                .await
+                .unwrap();
+        }
+        h
+    }
+
+    async fn call(state: &Shared, method: &str, uri: &str) -> (u16, Value) {
+        let req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .unwrap();
+        let resp = build_app(state.clone(), false).oneshot(req).await.unwrap();
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    /// An unset or unreadable downloads directory is a 503 that says what to
+    /// fix, not a list where an accepted hand-off whose folder cannot be seen
+    /// reads as imported.
+    #[tokio::test]
+    async fn no_downloads_directory_is_a_503_not_an_import() {
+        const LIST: (&str, &str) = ("GET", "/api/imports");
+        const DELETE: (&str, &str) = ("POST", "/api/imports/delete?tab=leftover");
+        let mut state = crate::test_state().await;
+        let downloads = std::env::temp_dir().join(format!("coda-imports-{}", Uuid::new_v4()));
+        handoff(&state.store, &downloads, 0, Some("accepted"), "[]", &[]).await;
+        handoff(
+            &state.store,
+            &downloads,
+            1,
+            Some("failed"),
+            "[]",
+            &["01.flac"],
+        )
+        .await;
+
+        for (method, uri) in [LIST, DELETE] {
+            let (status, body) = call(&state, method, uri).await;
+            assert_eq!(status, 503, "{uri}: {body}");
+            assert_eq!(
+                body["error"],
+                "CODA_DOWNLOAD_DIR is not set. Set it to slskd's downloads directory \
+                 as coda sees it, then restart coda."
+            );
+        }
+
+        // Missing, a file, and a directory that lists but cannot be entered.
+        let missing = downloads.join("missing");
+        let file = downloads.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let closed = downloads.join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for (dir, why) in [
+            (&missing, "No such file or directory"),
+            (&file, "Not a directory"),
+            (&closed, "Permission denied"),
+        ] {
+            Arc::get_mut(&mut state).unwrap().download_dir = Some(dir.clone());
+            for (method, uri) in [LIST, DELETE] {
+                let (status, body) = call(&state, method, uri).await;
+                assert_eq!(status, 503, "{uri}: {body}");
+                let error = body["error"].as_str().unwrap();
+                let named = format!("CODA_DOWNLOAD_DIR ({}): {why}", dir.display());
+                assert!(error.contains(&named), "{uri}: {error}");
+            }
+        }
+
+        Arc::get_mut(&mut state).unwrap().download_dir = Some(downloads.clone());
+        let (status, body) = call(&state, LIST.0, LIST.1).await;
+        assert_eq!(status, 200, "{body}");
+        let rows = body["rows"].as_array().unwrap();
+        let by = |result: &str| rows.iter().find(|r| r["result"] == result).unwrap();
+        assert_eq!(by("imported")["folder_bytes"], Value::Null);
+        assert_eq!(by("refused")["folder_bytes"], 5);
+        assert_eq!(by("refused")["audio_names"][0], "CD1/01.flac");
+        std::fs::remove_dir_all(&downloads).unwrap();
+    }
+
     /// Five hand-offs against real folders: refused with its audio, imported
     /// with only artwork left, imported and cleaned up, unanswered, and one
     /// of the two listed tracks arrived.
     #[tokio::test]
     async fn classify_reads_each_folder() {
+        // The last grab listed two tracks; one arrived.
+        const TWO_TRACKS: &str = r#"[{"code":1,"filename":"@@peer\\Album\\01.flac","size":5},
+            {"code":1,"filename":"@@peer\\Album\\02.flac","size":5},
+            {"code":1,"filename":"@@peer\\Album\\cover.jpg","size":5}]"#;
         let state = crate::test_state().await;
-        let s = &state.store;
         let downloads = std::env::temp_dir().join(format!("coda-imports-{}", Uuid::new_v4()));
         let mut handoffs = Vec::new();
-        for (i, (outcome, files)) in [
-            (Some("failed"), &["01.flac", "02.flac", "cover.jpg"][..]),
-            (Some("accepted"), &["cover.jpg"][..]),
-            (Some("accepted"), &[][..]),
-            (None, &["01.flac"][..]),
+        for (i, (outcome, listing, files)) in [
+            (
+                Some("failed"),
+                "[]",
+                &["01.flac", "02.flac", "cover.jpg"][..],
+            ),
+            (Some("accepted"), "[]", &["cover.jpg"][..]),
+            (Some("accepted"), "[]", &[][..]),
+            (None, "[]", &["01.flac"][..]),
             // "failed", not "accepted": the test state has no beets to ask.
-            (Some("failed"), &["01.flac"][..]),
+            (Some("failed"), TWO_TRACKS, &["01.flac"][..]),
         ]
         .into_iter()
         .enumerate()
         {
-            let rg = format!("0d1b9a5e-0000-4000-8000-00000000000{i}");
-            s.add_wanted(&rg, WantedSource::Manual, None).await.unwrap();
-            let w = s.wanted_by_rg_mbid(&rg).await.unwrap().unwrap().id;
-            let attempt = s.add_attempt(w, &s.now_iso()).await.unwrap();
-            let cand = NewCandidate {
-                username: "peer".into(),
-                remote_folder: "@@peer\\Album".into(),
-                // The last grab listed two tracks; one arrived.
-                files: if i == 4 {
-                    r#"[{"code":1,"filename":"@@peer\\Album\\01.flac","size":5},
-                        {"code":1,"filename":"@@peer\\Album\\02.flac","size":5},
-                        {"code":1,"filename":"@@peer\\Album\\cover.jpg","size":5}]"#
-                        .into()
-                } else {
-                    "[]".into()
-                },
-                score: 0.99,
-                score_breakdown: "{}".into(),
-                reasons: "[]".into(),
-                matched_release_mbid: Some(format!("11111111-0000-4000-8000-00000000000{i}")),
-                verdict: "auto_grab".into(),
-            };
-            let result = AttemptResult {
-                outcome: "candidates".into(),
-                reason: None,
-                queries: vec![],
-                slskd_search_ids: vec![],
-                response_count: 0,
-                file_count: 0,
-            };
-            s.finish_attempt(attempt, &s.now_iso(), &result, &[cand])
-                .await
-                .unwrap();
-            let (rows, _) = s.untried_candidates(w).await.unwrap();
-            let dest = format!("coda/{w}-0000000{i} Album");
-            let g = s
-                .insert_grab(w, rows[0].id, &format!("b{i}"), &dest)
-                .await
-                .unwrap();
-            if !files.is_empty() {
-                let dir = downloads.join(&dest).join("CD1");
-                std::fs::create_dir_all(&dir).unwrap();
-                for f in files {
-                    std::fs::write(dir.join(f), b"12345").unwrap();
-                }
-            }
-            let h = s
-                .claim_handoff(g, &format!("/downloads/{dest}"), "command")
-                .await
-                .unwrap()
-                .unwrap();
-            if let Some(o) = outcome {
-                s.record_handoff_outcome(h, o, "beets said so", None)
-                    .await
-                    .unwrap();
-            }
-            handoffs.push(h);
+            handoffs.push(handoff(&state.store, &downloads, i, outcome, listing, files).await);
         }
 
         let got = classify(&state, &downloads).await.unwrap();

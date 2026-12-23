@@ -212,7 +212,7 @@ export function Imports() {
                 {imports.isPending && <SkeletonRows columns={COLUMNS} />}
                 {imports.isError && (
                   <MessageRow columns={COLUMNS}>
-                    <span role="alert" className="text-destructive">
+                    <span role="alert" className="whitespace-normal text-destructive">
                       {imports.error.message}
                     </span>
                   </MessageRow>

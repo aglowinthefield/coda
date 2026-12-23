@@ -67,9 +67,6 @@ There is no Docker image, package, or release yet. You build coda from source. I
 | Build tools | Rust and Node.js. CI builds with Rust 1.98.1 and Node.js 24. |
 | An importer | Optional at first. Without one, finished downloads wait on the Activity page. |
 
-> [!WARNING]
-> The Imports page reads slskd's downloads from a directory that is fixed in the source. Before you build, change `DOWNLOAD_DIR` in [`disk_space.rs`](crates/coda-core/src/disk_space.rs) to your slskd downloads directory as coda sees it. If it is wrong, the page can report a skipped album as imported. Searching, downloading, and hand-off do not use it.
-
 ## Quick start
 
 1. Set up a MusicBrainz mirror and give coda a role on it. [Set up MusicBrainz](docs/configuration.md#set-up-musicbrainz) has the commands.
@@ -85,7 +82,7 @@ There is no Docker image, package, or release yet. You build coda from source. I
            role: readwrite
    ```
 
-3. Get the source, and set `DOWNLOAD_DIR` as described in the preceding warning:
+3. Get the source:
 
    ```sh
    git clone https://github.com/aglowinthefield/coda.git
@@ -107,6 +104,8 @@ There is no Docker image, package, or release yet. You build coda from source. I
    CODA_BEETS_DB=/path/to/beets/library.db
    CODA_SLSKD_URL=http://localhost:5030
    CODA_SLSKD_API_KEY=<the key from step 2>
+   # slskd's downloads directory, at the path where coda can read it.
+   CODA_DOWNLOAD_DIR=/path/to/slskd/downloads
    # Your coda login, at least 12 characters. Remove this line after the first start.
    CODA_PASSWORD=<choose a password>
    ```
