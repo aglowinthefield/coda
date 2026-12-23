@@ -8,6 +8,8 @@
 //! It starts searches only. Whether a result is grabbed is `auto_grab_floor`,
 //! which stays at its unreachable default until someone lowers it.
 
+use std::time::Duration;
+
 use anyhow::Result;
 use coda_core::job::JobQueue;
 
@@ -16,26 +18,18 @@ use crate::hydrator::MbHydrator;
 use crate::search::{self, Priority, SearchJob};
 
 pub(crate) const JOB_KIND: &str = "search_sweep";
-const INTERVAL_MINUTES: u32 = 10;
+pub(crate) const INTERVAL: Duration = Duration::from_mins(10);
 /// Searches queued per tick, and the backlog above which a tick queues none.
 /// At the default 120 s governor rate a batch of 5 takes about 10 minutes, so
 /// the queue is empty again by the next tick.
 const BATCH: i64 = 5;
 
-pub(crate) async fn seed(jobs: &JobQueue) -> Result<()> {
-    if !jobs.has_pending_or_running(JOB_KIND).await? {
-        jobs.enqueue(JOB_KIND, "{}").await?;
-    }
-    Ok(())
-}
-
-/// `slskd_configured` is false when there is no searcher: the job still
-/// reschedules, so adding the key later needs no restart of the schedule.
+/// `slskd_configured` is false when there is no searcher.
 pub(crate) async fn handle(
     queue: &JobQueue,
     slskd_configured: bool,
     grabber: Option<&Grabber<MbHydrator>>,
-) -> Result<()> {
+) {
     if let Some(g) = grabber {
         match grab_deferred(queue, g).await {
             Ok(0) => {}
@@ -43,18 +37,11 @@ pub(crate) async fn handle(
             Err(e) => tracing::warn!(error = %e, "deferred auto-grabs failed"),
         }
     }
-    let result = tick(queue, slskd_configured).await;
-    let next: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now',?1)")
-        .bind(format!("+{INTERVAL_MINUTES} minutes"))
-        .fetch_one(queue.store().pool())
-        .await?;
-    queue.enqueue_at(JOB_KIND, "{}", &next).await?;
-    match result {
+    match tick(queue, slskd_configured).await {
         Ok(0) => {}
         Ok(queued) => tracing::info!(queued, "search sweep queued searches"),
         Err(e) => tracing::warn!(error = %e, "search sweep tick failed"),
     }
-    Ok(())
 }
 
 /// Auto-grabs the limits deferred: an item whose search found an `auto_grab`
@@ -132,5 +119,56 @@ mod tests {
         assert_eq!(tick(&state.jobs, false).await.unwrap(), 0);
         state.store.set_acquisition_paused(true).await.unwrap();
         assert_eq!(tick(&state.jobs, true).await.unwrap(), 0);
+    }
+
+    /// An unreadable beets or replica fails a search at its ownership check,
+    /// before it is stamped as searched, so the item stays due and the next
+    /// tick retries it (#141).
+    #[tokio::test]
+    async fn a_search_failed_by_an_outage_is_queued_again() {
+        let state = crate::test_state().await;
+        let store = &state.store;
+        let rg = uuid::Uuid::new_v4().to_string();
+        store
+            .add_wanted(&rg, WantedSource::Seed, None)
+            .await
+            .unwrap();
+        let id = store.wanted_by_rg_mbid(&rg).await.unwrap().unwrap().id;
+        assert_eq!(tick(&state.jobs, true).await.unwrap(), 1);
+
+        let searcher = search::Searcher {
+            store: store.clone(),
+            governor: coda_core::governor::SearchGovernor::new(store.clone()),
+            slskd: coda_slskd::SlskdClient::new("http://127.0.0.1:1", "test-key"),
+            catalog: state.hydrator.clone(),
+            events: state.event_tx.clone(),
+            grabber: None,
+        };
+        let payload: String = sqlx::query_scalar("SELECT payload FROM job")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let job = coda_core::job::Job {
+            id: 1,
+            kind: search::JOB_KIND.into(),
+            payload,
+            attempts: 5,
+        };
+        let err = searcher.handle(job).await.unwrap_err();
+        // The test beets has no tables, so it is the source that fails here.
+        assert!(format!("{err:#}").contains("unreadable"), "{err:#}");
+        sqlx::query("UPDATE job SET status = 'failed', attempts = 5")
+            .execute(store.pool())
+            .await
+            .unwrap();
+
+        assert_eq!(tick(&state.jobs, true).await.unwrap(), 1);
+        let queued: Vec<i64> = sqlx::query_scalar(
+            "SELECT json_extract(payload, '$.wanted_id') FROM job WHERE status = 'pending'",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(queued, [id]);
     }
 }

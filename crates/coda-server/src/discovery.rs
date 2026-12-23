@@ -4,8 +4,8 @@
 //! MusicBrainz replica for the watch's release groups, checks beets
 //! ownership for each, and upserts any non-owned groups into the wanted
 //! table (ON CONFLICT DO NOTHING, so a grab already in flight is never
-//! disturbed). It then logs the counts and schedules the next run 24 hours
-//! later.
+//! disturbed), then logs the counts. The next day's run is queued before the
+//! work, so a failed run does not end the watch.
 //!
 //! On server startup, `seed_discovery_jobs` ensures every enabled watch has
 //! at least one pending job so a restart never silently drops scheduled work.
@@ -19,6 +19,10 @@ use coda_core::job::{Job, JobQueue};
 use coda_mb::{MbReplica, TypeFilter};
 use uuid::Uuid;
 
+use crate::jobs::DAY;
+
+const JOB_KIND: &str = "discover_watch";
+
 /// Dispatch a `discover_watch` job to its handler.
 pub async fn handle_job(
     queue: &JobQueue,
@@ -27,7 +31,7 @@ pub async fn handle_job(
     job: Job,
 ) -> Result<()> {
     match job.kind.as_str() {
-        "discover_watch" => run_discover_watch(queue, mb, ownership, &job).await,
+        JOB_KIND => run_discover_watch(queue, mb, ownership, &job).await,
         _ => anyhow::bail!("unknown job kind {:?}", job.kind),
     }
 }
@@ -59,6 +63,8 @@ async fn run_discover_watch(
         );
         return Ok(());
     }
+    // Before the work: a replica outage must not end the watch.
+    queue.schedule_next(JOB_KIND, &job.payload, DAY).await?;
 
     let mbid = Uuid::parse_str(&watch.mbid)
         .with_context(|| format!("invalid mbid {:?} for watch {watch_id}", watch.mbid))?;
@@ -113,20 +119,6 @@ async fn run_discover_watch(
         wanted_count,
     );
 
-    // Schedule the next daily run, unless a run is already pending: saving
-    // the watch while this one ran queues a fresh run, and that run schedules
-    // the next day itself. Without the check each re-save would leave one
-    // more daily job behind.
-    if !has_pending_run(queue, watch_id).await? {
-        let next_run =
-            sqlx::query_scalar::<_, String>("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now','+1 day')")
-                .fetch_one(store.pool())
-                .await?;
-        queue
-            .enqueue_at("discover_watch", &job.payload, &next_run)
-            .await?;
-    }
-
     Ok(())
 }
 
@@ -176,8 +168,9 @@ pub async fn seed_discovery_jobs(jobs: &JobQueue) -> Result<()> {
     let watches = store.list_watches().await?;
     for watch in watches {
         if watch.enabled
-            && !has_pending_run(jobs, watch.id).await?
-            && !is_running(jobs, watch.id).await?
+            && !jobs
+                .has_pending_or_running(JOB_KIND, &payload(watch.id))
+                .await?
         {
             enqueue_now(jobs, watch.id, &watch.name).await?;
         }
@@ -203,31 +196,13 @@ pub(crate) async fn discover_now(jobs: &JobQueue, watch_id: i64, name: &str) -> 
 }
 
 async fn enqueue_now(jobs: &JobQueue, watch_id: i64, name: &str) -> Result<()> {
-    let payload = serde_json::json!({"watch_id": watch_id}).to_string();
-    jobs.enqueue("discover_watch", &payload).await?;
+    jobs.enqueue(JOB_KIND, &payload(watch_id)).await?;
     tracing::info!(watch_id, name, "scheduled immediate discovery");
     Ok(())
 }
 
-async fn has_pending_run(jobs: &JobQueue, watch_id: i64) -> Result<bool> {
-    count_runs(jobs, watch_id, "status = 'pending'").await
-}
-
-async fn is_running(jobs: &JobQueue, watch_id: i64) -> Result<bool> {
-    count_runs(jobs, watch_id, "status = 'running'").await
-}
-
-async fn count_runs(jobs: &JobQueue, watch_id: i64, status: &'static str) -> Result<bool> {
-    // `json_extract` on the payload: cheap at a few dozen watches.
-    let sql = format!(
-        "SELECT count(*) FROM job WHERE kind = 'discover_watch' AND {status} \
-           AND json_extract(payload, '$.watch_id') = ?1"
-    );
-    let n: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(watch_id)
-        .fetch_one(jobs.store().pool())
-        .await?;
-    Ok(n > 0)
+fn payload(watch_id: i64) -> String {
+    serde_json::json!({"watch_id": watch_id}).to_string()
 }
 
 /// Watches whose discovery is running or due now, so a page can show that

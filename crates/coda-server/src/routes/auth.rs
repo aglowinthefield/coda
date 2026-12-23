@@ -18,7 +18,6 @@ use axum::extract::{ConnectInfo, Extension, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use coda_core::Store;
-use coda_core::job::JobQueue;
 use serde::{Deserialize, Serialize};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -268,9 +267,8 @@ async fn login(
     Ok(([(header::SET_COOKIE, cookie)], Json(LoginOk { ok: true })))
 }
 
-/// Remove expired sessions and schedule the next daily purge.
-pub(crate) async fn purge_sessions(queue: &JobQueue) -> Result<()> {
-    let store = queue.store();
+/// Remove expired sessions.
+pub(crate) async fn purge_sessions(store: &Store) -> Result<()> {
     let deleted = sqlx::query_scalar::<_, i64>(
         "DELETE FROM session
           WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ','now')
@@ -280,11 +278,6 @@ pub(crate) async fn purge_sessions(queue: &JobQueue) -> Result<()> {
     .await?
     .len();
     tracing::info!(deleted, "purged expired sessions");
-
-    let next: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 day')")
-        .fetch_one(store.pool())
-        .await?;
-    queue.enqueue_at("purge_sessions", "{}", &next).await?;
     Ok(())
 }
 
@@ -322,27 +315,6 @@ pub(crate) async fn ensure_password(store: &Store, supplied: Option<&str>) -> Re
         .execute(store.pool())
         .await?;
     tracing::info!("password configured");
-    Ok(())
-}
-
-/// Schedule the session-purge job on startup if none is already pending.
-///
-/// The purge job re-enqueues itself after each run, so this only fires once
-/// per fresh database (or after the job is manually cleared).
-pub(crate) async fn ensure_purge_scheduled(jobs: &JobQueue) -> Result<()> {
-    let exists: Option<i64> = sqlx::query_scalar(
-        "SELECT id FROM job
-          WHERE kind = 'purge_sessions'
-            AND status NOT IN ('done', 'failed')
-          LIMIT 1",
-    )
-    .fetch_optional(jobs.store().pool())
-    .await?;
-
-    if exists.is_none() {
-        jobs.enqueue("purge_sessions", "{}").await?;
-        tracing::info!("scheduled initial session purge");
-    }
     Ok(())
 }
 

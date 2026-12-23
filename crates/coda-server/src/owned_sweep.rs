@@ -8,10 +8,10 @@
 //! item on a beets error: unreadable means unknown, not missing.
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use crate::ownership::Ownership;
 use anyhow::Result;
-use coda_core::job::JobQueue;
 use coda_core::{Store, WantedState};
 use uuid::Uuid;
 
@@ -19,31 +19,15 @@ pub(crate) const JOB_KIND: &str = "owned_sweep";
 const ACTOR: &str = "owned-sweep";
 /// Beets is read at the sweep, not cached, so the interval only bounds how
 /// long an imported album stays listed as wanted.
-const INTERVAL_HOURS: u32 = 6;
+pub(crate) const INTERVAL: Duration = Duration::from_hours(6);
 
-pub(crate) async fn seed(jobs: &JobQueue) -> Result<()> {
-    if !jobs.has_pending_or_running(JOB_KIND).await? {
-        jobs.enqueue(JOB_KIND, "{}").await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn handle(queue: &JobQueue, ownership: &Ownership) -> Result<()> {
-    // Reschedule whatever happens, or one beets outage would end the sweep
-    // until the next restart.
-    let result = sweep(queue.store(), ownership).await;
-    let next: String = sqlx::query_scalar("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now',?1)")
-        .bind(format!("+{INTERVAL_HOURS} hours"))
-        .fetch_one(queue.store().pool())
-        .await?;
-    queue.enqueue_at(JOB_KIND, "{}", &next).await?;
-    match result {
+pub(crate) async fn handle(store: &Store, ownership: &Ownership) {
+    match sweep(store, ownership).await {
         Ok(closed) => tracing::info!(closed, "owned sweep done"),
         Err(e) => {
             tracing::warn!(error = %e, "owned sweep skipped; nothing was closed on a failed read")
         }
     }
-    Ok(())
 }
 
 /// Returns how many items were closed.

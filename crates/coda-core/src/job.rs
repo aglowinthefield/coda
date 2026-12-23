@@ -261,15 +261,42 @@ impl JobQueue {
             .await
     }
 
-    /// True if at least one job of this kind is pending or running.
-    pub async fn has_pending_or_running(&self, kind: &str) -> Result<bool, Error> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM job WHERE kind = ?1 AND status IN ('pending', 'running')",
+    /// Queue the next run of a recurring job, unless one is already pending.
+    ///
+    /// Handlers call this before the work, so a run that fails every attempt
+    /// still leaves its successor. The running job is not `pending`, so its
+    /// retries find that successor instead of adding another, and duplicate
+    /// chains merge back into one.
+    pub async fn schedule_next(
+        &self,
+        kind: &str,
+        payload: &str,
+        every: Duration,
+    ) -> Result<(), Error> {
+        if !self.has_job(kind, payload, &["pending"]).await? {
+            let next = crate::clock::to_iso(self.store.clock().now() + every);
+            self.enqueue_at(kind, payload, &next).await?;
+        }
+        Ok(())
+    }
+
+    /// True if a job with this kind and exact payload is pending or running.
+    pub async fn has_pending_or_running(&self, kind: &str, payload: &str) -> Result<bool, Error> {
+        self.has_job(kind, payload, &["pending", "running"]).await
+    }
+
+    async fn has_job(&self, kind: &str, payload: &str, statuses: &[&str]) -> Result<bool, Error> {
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM job
+              WHERE status IN (SELECT value FROM json_each(?3))
+                AND kind = ?1 AND payload = ?2)",
         )
         .bind(kind)
+        .bind(payload)
+        .bind(serde_json::json!(statuses).to_string())
         .fetch_one(self.store.pool())
         .await?;
-        Ok(count > 0)
+        Ok(found)
     }
 
     async fn claim(&self, lease_duration: Duration) -> Result<Option<ClaimedJob>, Error> {
