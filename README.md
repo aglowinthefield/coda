@@ -140,3 +140,7 @@ Known problems:
 - [Development](docs/development.md): run it with hot reload and run the tests
 - [Decision records](docs/adr/): what was decided and why
 - [Issues](https://github.com/aglowinthefield/coda/issues): bugs and planned work
+
+## License
+
+coda is free software under the [GNU Affero General Public License](LICENSE), version 3 or later.
