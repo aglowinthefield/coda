@@ -161,7 +161,8 @@ async fn main() -> Result<()> {
     // Before parsing: clap reads CODA_* from the environment.
     dotenvy::dotenv().ok();
     let cli = Cli::parse();
-    let mb = MbReplica::connect(&cli.mb_url.clone().unwrap_or_else(default_mb_url))
+    let mb_url = cli.mb_url.clone().unwrap_or_else(default_mb_url);
+    let mb = MbReplica::connect_within(&mb_url, std::time::Duration::from_secs(5))
         .await
         .context(
             "connecting to the MusicBrainz replica (is mb-mirror reachable over Tailscale?)",

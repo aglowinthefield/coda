@@ -10,7 +10,12 @@ coda runs as a systemd user service, so no command needs sudo:
     systemctl --user status coda
 
 The service restarts automatically on failure (`Restart=on-failure`, 5-second delay). A crash
-caused by a locked database or a lost MusicBrainz connection recovers without intervention.
+caused by a locked database recovers without intervention.
+
+coda starts and keeps running while MusicBrainz is unreachable. `/api/health` reports `mb` as
+`down`, and a page or job that needs MusicBrainz fails after waiting up to 10 seconds for a
+connection. That limit does not cut off a query that is already running. Connections resume
+without a restart, and recurring jobs that failed run again at their next scheduled time.
 
 ## Logs
 
@@ -36,8 +41,9 @@ metadata, no `owned` column. All metadata comes from the MusicBrainz replica at 
 ownership from beets' `library.db`.
 
 MusicBrainz comes from `musicbrainz_db` on `mb-mirror` over Tailscale, as the `coda` role
-(`CODA_MB_URL`). If MusicBrainz-backed pages fail, check `tailscale status` and
-`/api/replica`, which reports the mirror's last replication date. After a MusicBrainz schema
+(`CODA_MB_URL`). If MusicBrainz-backed pages fail, check `/api/health` for the connection error,
+then `tailscale status`. A wrong password also shows there, not at start-up. `/api/replica`
+reports the mirror's last replication date. After a MusicBrainz schema
 upgrade on the mirror, re-run `crates/coda-mb/mirror-setup.sql`. See
 [ADR 0011](adr/0011-musicbrainz-from-mb-mirror.md).
 

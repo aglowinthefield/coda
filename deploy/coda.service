@@ -14,22 +14,23 @@ WorkingDirectory=%h/code/coda
 
 # coda-server loads .env from WorkingDirectory itself. No EnvironmentFile:
 # systemd does not expand ${CODA_DBPASS} inside CODA_MB_URL, and dotenvy does
-# not override a variable already set, so the literal reached Postgres and
-# start-up failed with "password authentication failed".
+# not override a variable already set, so the literal would reach Postgres and
+# every MusicBrainz query would fail with "password authentication failed".
 
 # Bind to loopback. There is no firewall on this host; 0.0.0.0 would be
 # LAN-wide. Tailscale Serve is the remote path.
 Environment=CODA_BIND=127.0.0.1:8770
 Environment=CODA_DB=%h/code/coda/coda.db
 
-# mb-mirror is a tailnet name. A user unit can't order itself after
-# tailscaled, so at boot coda started first, failed to resolve it, and fired
-# mochi's unit-failed alert. Wait for Tailscale before starting.
+# mb-mirror is a tailnet name, and a user unit can't order itself after
+# tailscaled. coda starts without the mirror, but the jobs due at boot would
+# fail their first attempt, so wait for Tailscale.
 ExecStartPre=/usr/bin/tailscale wait
 ExecStart=%h/code/coda/target/release/coda-server
 
-# Restart on any non-zero exit. The delay avoids a fast loop while
-# mb-mirror is unreachable.
+# Restart on any non-zero exit. An unreachable mb-mirror is not one: coda
+# starts and stays up without it. The delay avoids a fast loop on a start-up
+# error, such as an unreadable beets library or a malformed CODA_MB_URL.
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=30s

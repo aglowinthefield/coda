@@ -130,6 +130,13 @@ impl TypeFilter {
 /// MusicBrainz' single canonical "Various Artists" artist.
 const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
+/// How long a query waits to get a connection, not how long it may run. The
+/// wait covers opening a new connection and, when all are busy, waiting for a
+/// free one. It must outlast a slow healthy query, or a busy pool fails good
+/// requests: Various Artists takes 3.9 s warm. sqlx's default of 30 s would
+/// hold every page and job that long in an outage.
+const ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Clone is cheap: `PgPool` is internally reference-counted.
 #[derive(Clone)]
 pub struct MbReplica {
@@ -152,15 +159,21 @@ impl MbReplica {
         Self { pool }
     }
 
+    /// The server's pool. Nothing connects until the first query, so coda
+    /// starts while the replica is unreachable; only a malformed URL fails.
+    ///
     /// No query here names a schema. The `coda` role's `search_path` (`coda,
     /// musicbrainz, public`) finds coda's derived tables and the replicated
     /// MusicBrainz tables (ADR 0011).
-    pub async fn connect(url: &str) -> Result<Self, Error> {
-        let pool = PgPoolOptions::new().max_connections(8).connect(url).await?;
+    pub fn connect_lazy(url: &str) -> Result<Self, Error> {
+        let pool = PgPoolOptions::new()
+            .max_connections(8)
+            .acquire_timeout(ACQUIRE_TIMEOUT)
+            .connect_lazy(url)?;
         Ok(Self { pool })
     }
 
-    /// Connect, giving up after `timeout` instead of sqlx's 30 s default.
+    /// Connect now, giving up after `timeout` instead of sqlx's 30 s default.
     ///
     /// sqlx retries a refused connection until its acquire timeout, so with
     /// no replica (CI) each live test sat 30 s before skipping: 54 tests made
@@ -557,6 +570,14 @@ impl sqlx::FromRow<'_, sqlx::postgres::PgRow> for ReleaseGroupRef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The server must start during a replica outage, but not on a bad URL.
+    #[tokio::test]
+    async fn lazy_connect_needs_a_valid_url_but_no_replica() {
+        let mb = MbReplica::connect_lazy("postgres://coda@127.0.0.1:1/none").unwrap();
+        assert_eq!(mb.pool.size(), 0, "nothing connects until a query runs");
+        assert!(MbReplica::connect_lazy("mb-mirror/musicbrainz_db").is_err());
+    }
 
     #[test]
     fn fork_enums_map_to_musicbrainz_names() {

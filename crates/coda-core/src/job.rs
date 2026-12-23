@@ -243,6 +243,12 @@ impl JobQueue {
         .fetch_one(self.store.pool())
         .await?;
         let id = row.get(0);
+        self.announce_queued(id, kind);
+        Ok(id)
+    }
+
+    /// Tell SSE subscribers about a new job and wake the runner.
+    fn announce_queued(&self, id: i64, kind: &str) {
         self.emit(JobEvent {
             event_kind: JobEventKind::Queued,
             id,
@@ -253,7 +259,6 @@ impl JobQueue {
             detail: None,
         });
         self.notify.notify_one();
-        Ok(id)
     }
 
     pub async fn enqueue(&self, kind: &str, payload: &str) -> Result<i64, Error> {
@@ -261,15 +266,51 @@ impl JobQueue {
             .await
     }
 
-    /// True if at least one job of this kind is pending or running.
-    pub async fn has_pending_or_running(&self, kind: &str) -> Result<bool, Error> {
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM job WHERE kind = ?1 AND status IN ('pending', 'running')",
+    /// Queue the next run of a recurring job, unless one is already pending.
+    ///
+    /// Handlers call this before the work, so a run that fails every attempt
+    /// still leaves its successor. The running job is not `pending`, so its
+    /// retries find that successor instead of adding another, and duplicate
+    /// chains merge back into one. The check and the insert are one statement,
+    /// so callers that overlap still queue one run.
+    pub async fn schedule_next(
+        &self,
+        kind: &str,
+        payload: &str,
+        every: Duration,
+    ) -> Result<(), Error> {
+        let next = crate::clock::to_iso(self.store.clock().now() + every);
+        let inserted: Option<i64> = sqlx::query_scalar(
+            "INSERT INTO job (kind, payload, run_after, created_at)
+             SELECT ?1, ?2, ?3, ?4
+              WHERE NOT EXISTS (SELECT 1 FROM job
+                     WHERE status = 'pending' AND kind = ?1 AND payload = ?2)
+             RETURNING id",
         )
         .bind(kind)
+        .bind(payload)
+        .bind(&next)
+        .bind(self.store.now_iso())
+        .fetch_optional(self.store.pool())
+        .await?;
+        if let Some(id) = inserted {
+            self.announce_queued(id, kind);
+        }
+        Ok(())
+    }
+
+    /// True if a job with this kind and exact payload is pending or running.
+    pub async fn has_pending_or_running(&self, kind: &str, payload: &str) -> Result<bool, Error> {
+        let found: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM job
+              WHERE status IN ('pending', 'running')
+                AND kind = ?1 AND payload = ?2)",
+        )
+        .bind(kind)
+        .bind(payload)
         .fetch_one(self.store.pool())
         .await?;
-        Ok(count > 0)
+        Ok(found)
     }
 
     async fn claim(&self, lease_duration: Duration) -> Result<Option<ClaimedJob>, Error> {
@@ -645,6 +686,39 @@ mod tests {
             usize::from(a.unwrap().is_some()) + usize::from(b.unwrap().is_some()),
             1
         );
+    }
+
+    /// Callers that overlap must not both see "nothing pending" and insert.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_schedule_next_calls_queue_one_run() {
+        let queue = queue().await;
+        let mut events = queue.event_sender().subscribe();
+        let mut calls = tokio::task::JoinSet::new();
+        for i in 0..40 {
+            let queue = queue.clone();
+            calls.spawn(async move {
+                let kind = format!("daily-{}", i / 2);
+                queue
+                    .schedule_next(&kind, "{}", Duration::from_secs(60))
+                    .await
+            });
+        }
+        while let Some(call) = calls.join_next().await {
+            call.unwrap().unwrap();
+        }
+
+        let duplicated: Vec<String> =
+            sqlx::query_scalar("SELECT kind FROM job GROUP BY kind HAVING count(*) > 1")
+                .fetch_all(queue.store().pool())
+                .await
+                .unwrap();
+        assert_eq!(duplicated, Vec::<String>::new());
+        let mut announced = std::collections::HashSet::new();
+        while let Ok(event) = events.try_recv() {
+            assert_eq!(event.event_kind, JobEventKind::Queued);
+            assert!(announced.insert(event.job_kind), "one event per queued run");
+        }
+        assert_eq!(announced.len(), 20);
     }
 
     #[tokio::test]

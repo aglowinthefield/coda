@@ -228,9 +228,7 @@ async fn main() -> Result<()> {
         routes::auth::ensure_password(&store, args.password.as_deref()).await?;
     }
 
-    let mb = MbReplica::connect(&mb_url)
-        .await
-        .context("connecting to the MusicBrainz replica")?;
+    let mb = MbReplica::connect_lazy(&mb_url).context("parsing CODA_MB_URL")?;
     let beets = BeetsLibrary::open(&beets_db)
         .await
         .context("opening the beets library")?;
