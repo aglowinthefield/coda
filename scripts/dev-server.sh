@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # coda-server for development: rebuilt and restarted on every Rust/SQL change.
-# Run from the main checkout or any worktree; see README §Development.
+# Run from the main checkout or any worktree; see docs/development.md.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
