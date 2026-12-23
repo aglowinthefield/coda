@@ -421,7 +421,8 @@ impl Importer for Command {
     fn check(&self) -> CheckFuture<'_> {
         Box::pin(async move {
             use std::os::unix::fs::PermissionsExt;
-            match std::fs::metadata(&self.program) {
+            // Async, so health's time limit still works on a stalled filesystem.
+            match tokio::fs::metadata(&self.program).await {
                 Ok(m) if m.is_file() && m.permissions().mode() & 0o111 != 0 => Check::Ok(format!(
                     "{} exists and is executable",
                     self.program.display()

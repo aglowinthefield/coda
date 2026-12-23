@@ -129,7 +129,7 @@ async fn check_all(state: &crate::AppState, limit: Duration) -> HealthOut {
         within(limit, mb),
         within(limit, beets),
         within(limit, slskd),
-        within(limit, importer_health(state)),
+        importer_health(state, limit),
     );
     HealthOut {
         mb,
@@ -148,7 +148,7 @@ const IMPORTER_CHECK_TTL: Duration = Duration::from_secs(30);
 static IMPORTER_CHECK: std::sync::Mutex<Option<(usize, Instant, bool, u64)>> =
     std::sync::Mutex::new(None);
 
-async fn importer_health(state: &crate::AppState) -> DepHealth {
+async fn importer_health(state: &crate::AppState, limit: Duration) -> DepHealth {
     let active = state.importer.get();
     let Some(importer) = &active.importer else {
         return match &active.error {
@@ -166,7 +166,9 @@ async fn importer_health(state: &crate::AppState) -> DepHealth {
         Some((at_id, at, up, ms)) if at_id == id && at.elapsed() < IMPORTER_CHECK_TTL => (up, ms),
         _ => {
             let t = Instant::now();
-            let up = !matches!(importer.check().await, Check::Failed(_));
+            // Limited here, not by the caller, so a hung importer is cached too.
+            let check = tokio::time::timeout(limit, importer.check()).await;
+            let up = matches!(check, Ok(c) if !matches!(c, Check::Failed(_)));
             let ms = t.elapsed().as_millis() as u64;
             *IMPORTER_CHECK.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((id, Instant::now(), up, ms));
@@ -204,5 +206,32 @@ mod tests {
         let beets = out["beets"]["error"].as_str().unwrap();
         assert!(beets.contains("no such table"), "{beets}");
         assert_eq!(out["importer"]["status"], "not_configured");
+    }
+
+    /// A hung importer is reported down and remembered, so open pages and
+    /// monitoring do not each wait for it again.
+    #[tokio::test]
+    async fn a_hung_importer_is_cached_as_down() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let state = crate::test_state().await;
+        let importer = crate::importer::build(&crate::importer::ImporterConfig {
+            kind: "wrtag".into(),
+            url: Some(format!("http://{}", listener.local_addr().unwrap())),
+            api_key: Some("test-key".to_string().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        state.importer.set(crate::importer_settings::Active {
+            importer: importer.map(std::sync::Arc::from),
+            ..Default::default()
+        });
+
+        let limit = Duration::from_millis(300);
+        let first = importer_health(&state, limit).await;
+        assert!(matches!(first.status, DepStatus::Down));
+        let t = Instant::now();
+        let second = importer_health(&state, limit).await;
+        assert!(matches!(second.status, DepStatus::Down));
+        assert!(t.elapsed() < limit / 2, "the second answer is cached");
     }
 }

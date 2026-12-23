@@ -13,7 +13,7 @@ coda-slskd = { path = "../coda-slskd" }
 
 anyhow.workspace = true
 sqlx.workspace = true
-tokio = { workspace = true, features = ["signal", "process", "io-util"] }
+tokio = { workspace = true, features = ["signal", "process", "io-util", "fs"] }
 # Importer HTTP calls (betanin, wrtag, webhook).
 reqwest = { workspace = true, features = ["json"] }
 tracing.workspace = true
