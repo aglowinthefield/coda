@@ -1,5 +1,7 @@
 //! Per-dependency health. Public, so monitoring can reach it.
 
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::extract::State;
 use serde::Serialize;
@@ -35,7 +37,7 @@ struct DepHealth {
 }
 
 impl DepHealth {
-    fn from_ping<E: std::fmt::Display>(result: Result<std::time::Duration, E>) -> Self {
+    fn from_ping<E: std::fmt::Display>(result: Result<Duration, E>) -> Self {
         match result {
             Ok(latency) => Self {
                 status: DepStatus::Ok,
@@ -75,6 +77,22 @@ struct HealthOut {
     importer: DepHealth,
 }
 
+/// How long one dependency may take to answer. One that accepts a connection and
+/// then hangs would otherwise hold back the whole response, and monitoring could
+/// not tell which dependency failed. Longer than the replica pool's 10 s acquire
+/// timeout, so that error is the one reported.
+const CHECK_LIMIT: Duration = Duration::from_secs(15);
+
+async fn within(limit: Duration, check: impl Future<Output = DepHealth>) -> DepHealth {
+    tokio::time::timeout(limit, check)
+        .await
+        .unwrap_or_else(|_| DepHealth {
+            status: DepStatus::Down,
+            latency_ms: None,
+            error: Some(format!("no answer in {} s", limit.as_secs())),
+        })
+}
+
 /// Report the health of each dependency independently. Always returns 200.
 ///
 /// Unauthenticated so monitoring tools can check it.
@@ -91,6 +109,10 @@ struct HealthOut {
     tag = "health"
 )]
 async fn health(State(state): State<Shared>) -> impl IntoResponse {
+    Json(check_all(&state, CHECK_LIMIT).await)
+}
+
+async fn check_all(state: &crate::AppState, limit: Duration) -> HealthOut {
     // This endpoint is public, so slskd and the importer report up or down
     // only: their error text names hosts and URLs, and the settings page's
     // Test button gives the detail to a signed-in user.
@@ -98,26 +120,32 @@ async fn health(State(state): State<Shared>) -> impl IntoResponse {
         let Some(client) = &state.slskd else {
             return DepHealth::not_configured();
         };
-        let t = std::time::Instant::now();
+        let t = Instant::now();
         DepHealth::from_ping(client.server_state().await.map(|_| t.elapsed())).redacted()
     };
-    let importer = importer_health(&state);
-    let ((mb, beets), slskd, importer) = tokio::join!(state.hydrator.ping(), slskd, importer);
-    Json(HealthOut {
-        mb: DepHealth::from_ping(mb),
-        beets: DepHealth::from_ping(beets),
+    let mb = async { DepHealth::from_ping(state.hydrator.ping_mb().await) };
+    let beets = async { DepHealth::from_ping(state.hydrator.ping_beets().await) };
+    let (mb, beets, slskd, importer) = tokio::join!(
+        within(limit, mb),
+        within(limit, beets),
+        within(limit, slskd),
+        within(limit, importer_health(state)),
+    );
+    HealthOut {
+        mb,
+        beets,
         slskd,
         importer,
-    })
+    }
 }
 
 /// How long one importer check answers for.  Health is polled by every open
 /// page and by monitoring, and each check is a request carrying the key.
-const IMPORTER_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const IMPORTER_CHECK_TTL: Duration = Duration::from_secs(30);
 
 /// The last importer check, and which importer it was for: a save swaps
 /// the `Active`, which makes the cached answer stale at once.
-static IMPORTER_CHECK: std::sync::Mutex<Option<(usize, std::time::Instant, bool, u64)>> =
+static IMPORTER_CHECK: std::sync::Mutex<Option<(usize, Instant, bool, u64)>> =
     std::sync::Mutex::new(None);
 
 async fn importer_health(state: &crate::AppState) -> DepHealth {
@@ -137,11 +165,11 @@ async fn importer_health(state: &crate::AppState) -> DepHealth {
     let (up, ms) = match cached {
         Some((at_id, at, up, ms)) if at_id == id && at.elapsed() < IMPORTER_CHECK_TTL => (up, ms),
         _ => {
-            let t = std::time::Instant::now();
+            let t = Instant::now();
             let up = !matches!(importer.check().await, Check::Failed(_));
             let ms = t.elapsed().as_millis() as u64;
             *IMPORTER_CHECK.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some((id, std::time::Instant::now(), up, ms));
+                Some((id, Instant::now(), up, ms));
             (up, ms)
         }
     };
@@ -149,5 +177,32 @@ async fn importer_health(state: &crate::AppState) -> DepHealth {
         status: if up { DepStatus::Ok } else { DepStatus::Down },
         latency_ms: up.then_some(ms),
         error: (!up).then(|| "unreachable or refused the key".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dependency that accepts the connection and never answers is reported
+    /// down by name, and the others still get their own answer.
+    #[tokio::test]
+    async fn a_hung_dependency_does_not_hold_back_the_others() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut state = std::sync::Arc::into_inner(crate::test_state().await).unwrap();
+        state.slskd = Some(coda_slskd::SlskdClient::new(url, "test-key"));
+
+        let checks = check_all(&state, Duration::from_secs(3));
+        let out = tokio::time::timeout(Duration::from_secs(10), checks)
+            .await
+            .expect("health answers although slskd hangs");
+        let out = serde_json::to_value(out).unwrap();
+        assert_eq!(out["slskd"]["status"], "down");
+        assert_eq!(out["slskd"]["error"], "no answer in 3 s");
+        // The test library has no tables, so beets answers with its own error.
+        let beets = out["beets"]["error"].as_str().unwrap();
+        assert!(beets.contains("no such table"), "{beets}");
+        assert_eq!(out["importer"]["status"], "not_configured");
     }
 }
