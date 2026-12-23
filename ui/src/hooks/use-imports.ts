@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api, type BulkTab, type DeletedFolders, type DuplicateAction, type ImportTab } from '@/api'
 
@@ -7,7 +7,9 @@ export function useImports(tab: ImportTab, page: number) {
   return useQuery({
     queryKey: ['imports', tab, page],
     queryFn: () => api.imports(tab, page),
-    placeholderData: keepPreviousData,
+    // Rows offer to delete folders, so none outlive a failure: show it at once,
+    // and don't fill a loading tab with another tab's rows.
+    retry: false,
     refetchInterval: 30_000,
     throwOnError: false,
   })

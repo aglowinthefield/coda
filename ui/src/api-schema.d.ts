@@ -2179,7 +2179,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description beets could not be read */
+            /** @description The downloads directory is not set or cannot be read, or beets could not be read */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -2226,7 +2226,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description slskd or beets is unavailable */
+            /** @description The downloads directory is not set or cannot be read, or slskd or beets is unavailable */
             503: {
                 headers: {
                     [name: string]: unknown;

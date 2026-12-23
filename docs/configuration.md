@@ -59,6 +59,8 @@ This setting lets anyone who holds a `readwrite` or administrator key delete fil
 
 coda puts each download in its own folder under `coda/` in slskd's downloads directory.
 
+Set `CODA_DOWNLOAD_DIR` to that directory at the path where coda can read it. If slskd runs in a container, use the path on coda's side of the mount, not slskd's own `/downloads`. The Imports page reads the folders there to tell an imported album from a skipped one. While the variable is unset or the directory cannot be read, the page shows an error instead of a list. Searching, downloading, and hand-off do not use it.
+
 ## Set up beets
 
 Point `CODA_BEETS_DB` at `library.db`. coda opens it read-only.
@@ -157,6 +159,7 @@ The [importer section](#choose-an-importer) covers the `CODA_IMPORTER*` variable
 | `CODA_BEETS_DB` | required | Path to beets' `library.db` |
 | `CODA_SLSKD_URL` | `http://localhost:5030` | slskd address |
 | `CODA_SLSKD_API_KEY` | none | slskd API key. Without it, searching and downloading are off. |
+| `CODA_DOWNLOAD_DIR` | none | slskd's downloads directory as coda sees it. Without it, the Imports page is off. |
 | `CODA_PASSWORD` | none | Sets the login password on the first start, at least 12 characters. Ignored once a password exists. |
 | `CODA_BIND` | `127.0.0.1:8770` | Address and port to listen on |
 | `CODA_DB` | `coda.db` | coda's own database, created on the first start |

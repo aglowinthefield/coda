@@ -740,7 +740,7 @@
             "description": "Not signed in"
           },
           "503": {
-            "description": "beets could not be read"
+            "description": "The downloads directory is not set or cannot be read, or beets could not be read"
           }
         },
         "security": [
@@ -790,7 +790,7 @@
             "description": "Acquisition is paused"
           },
           "503": {
-            "description": "slskd or beets is unavailable"
+            "description": "The downloads directory is not set or cannot be read, or slskd or beets is unavailable"
           }
         },
         "security": [

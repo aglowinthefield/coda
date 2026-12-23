@@ -100,6 +100,11 @@ struct Args {
     #[arg(long, env = "CODA_SLSKD_API_KEY")]
     slskd_api_key: Option<ApiKey>,
 
+    /// slskd's downloads directory as coda sees it. The Imports page reads
+    /// it; without it, that page answers 503.
+    #[arg(long, env = "CODA_DOWNLOAD_DIR")]
+    download_dir: Option<std::path::PathBuf>,
+
     /// Who takes a finished album folder: none | betanin | wrtag | command |
     /// webhook. `none` (the default) turns hand-off off: finished grabs wait
     /// as `downloaded` until an importer is configured (ADR 0007).
@@ -182,6 +187,12 @@ struct AppState {
     slskd: Option<coda_slskd::SlskdClient>,
     /// None when slskd is not configured: grabbing answers 503.
     grabber: Option<grab::Grabber<MbHydrator>>,
+    /// slskd's downloads directory as coda sees it; slskd may know it by
+    /// another path. None when CODA_DOWNLOAD_DIR is unset: the Imports page
+    /// answers 503. Folders are read here directly because slskd's recursive
+    /// listing leaves out the files of subfolders, and listing 1,168 folders
+    /// one call at a time takes about a minute.
+    download_dir: Option<std::path::PathBuf>,
     /// The live importer; the settings page swaps it.
     importer: importer_settings::ImporterSlot,
     /// `CODA_IMPORTER*` as coda started: the fallback for every field the
@@ -260,6 +271,9 @@ async fn main() -> Result<()> {
     if slskd.is_none() {
         tracing::warn!("CODA_SLSKD_API_KEY not set; searching is disabled");
     }
+    if args.download_dir.is_none() {
+        tracing::warn!("CODA_DOWNLOAD_DIR not set; the Imports page is disabled");
+    }
     let hydrator = MbHydrator::new(mb.clone(), beets.clone());
     let importer_env = importer_settings::EnvImporter {
         cfg: importer::ImporterConfig {
@@ -332,6 +346,7 @@ async fn main() -> Result<()> {
         jobs,
         slskd,
         grabber,
+        download_dir: args.download_dir,
         importer,
         importer_env,
         throttle: Arc::new(Mutex::new(HashMap::new())),
@@ -380,6 +395,7 @@ pub(crate) async fn test_state() -> Shared {
         jobs,
         slskd: None,
         grabber: None,
+        download_dir: None,
         importer: Default::default(),
         importer_env: Default::default(),
         throttle: Arc::new(Mutex::new(HashMap::new())),

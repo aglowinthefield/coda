@@ -99,10 +99,15 @@ The saved path map in `coda.db`, `/downloads:/slsk-downloads`, still applies: sl
 `/downloads/coda/<id>-<batch>`, and the container mounts that directory at `/slsk-downloads`.
 
 The Imports page lists every hand-off and what became of it, read from the download folders and
-beets on each load. Refused imports can be sent again as another release, and leftover folders
-(already in beets, or with no audio left) can be deleted through slskd, one at a time or all at
-once. A beets skip exits non-zero, so the grab also shows under Activity → Needs attention. A duplicate skip (`duplicate_action: skip`, keyed on albumartist and
-album) exits 0: the hand-off reads as accepted, the folder stays under
+beets on each load. It needs the downloads directory as coda sees it, set in `.env`:
+
+    CODA_DOWNLOAD_DIR=/media/slsk/downloads
+
+While that is unset or cannot be read, the page shows the reason instead of a list. Refused imports
+can be sent again as another release, and leftover folders (already in beets, or with no audio
+left) can be deleted through slskd, one at a time or all at once. A beets skip exits non-zero, so
+the grab also shows under Activity → Needs attention. A duplicate skip (`duplicate_action: skip`,
+keyed on albumartist and album) exits 0: the hand-off reads as accepted, the folder stays under
 `/media/slsk/downloads/coda/`, and the album's `owned` flag in coda is the check.
 `~/code/mochi/data/mochis/coda-beets/beets.log` has the detail.
 
