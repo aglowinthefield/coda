@@ -279,20 +279,8 @@ fn configured_downloads(state: &Shared) -> ApiResult<&FsPath> {
 /// every folder looks gone, and an album the importer skipped would read as
 /// Imported.
 fn check_readable(downloads: &FsPath) -> ApiResult<()> {
-    // The trailing `.` also needs search permission: a directory that can be
-    // listed but not entered hides its folders just the same.
-    std::fs::read_dir(downloads.join("."))
-        .map(drop)
-        .map_err(|e| {
-            ApiError(
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!(
-                    "coda cannot read CODA_DOWNLOAD_DIR ({}): {e}. Check that the \
-                     directory exists, is mounted, and is readable by coda.",
-                    downloads.display()
-                ),
-            )
-        })
+    coda_core::disk_space::check_readable(downloads)
+        .map_err(|e| ApiError(StatusCode::SERVICE_UNAVAILABLE, e.to_string()))
 }
 
 /// Every hand-off with its result: one coda.db query, one walk of the

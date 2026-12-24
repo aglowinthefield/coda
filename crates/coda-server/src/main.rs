@@ -101,7 +101,8 @@ struct Args {
     slskd_api_key: Option<ApiKey>,
 
     /// slskd's downloads directory as coda sees it. The Imports page reads
-    /// it; without it, that page answers 503.
+    /// it, and a download starts only if its filesystem has room. Without it,
+    /// that page answers 503 and downloads start however full the disk is.
     #[arg(long, env = "CODA_DOWNLOAD_DIR")]
     download_dir: Option<std::path::PathBuf>,
 
@@ -272,7 +273,10 @@ async fn main() -> Result<()> {
         tracing::warn!("CODA_SLSKD_API_KEY not set; searching is disabled");
     }
     if args.download_dir.is_none() {
-        tracing::warn!("CODA_DOWNLOAD_DIR not set; the Imports page is disabled");
+        tracing::warn!(
+            "CODA_DOWNLOAD_DIR not set; the Imports page is disabled, and downloads start \
+             without a free-space check"
+        );
     }
     let hydrator = MbHydrator::new(mb.clone(), beets.clone());
     let importer_env = importer_settings::EnvImporter {
@@ -302,6 +306,8 @@ async fn main() -> Result<()> {
         jobs: Some(jobs.clone()),
         events: event_tx.clone(),
         in_flight: grab::InFlight::default(),
+        download_dir: args.download_dir.clone(),
+        starting: Arc::default(),
     });
     let handler = jobs::CodaJobHandler {
         queue: jobs.clone(),

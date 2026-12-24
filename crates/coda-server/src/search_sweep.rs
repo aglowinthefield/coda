@@ -13,9 +13,9 @@ use std::time::Duration;
 use anyhow::Result;
 use coda_core::job::JobQueue;
 
-use crate::grab::Grabber;
+use crate::grab::{GrabOutcome, Grabber};
 use crate::hydrator::MbHydrator;
-use crate::search::{self, Priority, SearchJob};
+use crate::search::{self, Catalog, Priority, SearchJob};
 
 pub(crate) const JOB_KIND: &str = "search_sweep";
 pub(crate) const INTERVAL: Duration = Duration::from_mins(10);
@@ -31,7 +31,7 @@ pub(crate) async fn handle(
     grabber: Option<&Grabber<MbHydrator>>,
 ) {
     if let Some(g) = grabber {
-        match grab_deferred(queue, g).await {
+        match grab_deferred(g).await {
             Ok(0) => {}
             Ok(n) => tracing::info!(grabbed = n, "search sweep started deferred auto-grabs"),
             Err(e) => tracing::warn!(error = %e, "deferred auto-grabs failed"),
@@ -44,21 +44,37 @@ pub(crate) async fn handle(
     }
 }
 
-/// Auto-grabs the limits deferred: an item whose search found an `auto_grab`
-/// candidate while the simultaneous or daily cap was full stays in
+/// Auto-grabs the limits or a full disk deferred: an item whose search found
+/// an `auto_grab` candidate at such a time stays in
 /// `candidates`, and nothing else would pick it up again.  Also catches any
 /// item searched before the floor was lowered, once its stored verdict
 /// qualifies.
-async fn grab_deferred(queue: &JobQueue, grabber: &Grabber<MbHydrator>) -> Result<usize> {
+async fn grab_deferred<C: Catalog>(grabber: &Grabber<C>) -> Result<i64> {
     let room = grabber.auto_capacity().await?;
-    if room <= 0 {
+    if room <= 0 || grabber.store.is_acquisition_paused().await? {
         return Ok(0);
     }
-    let floor = queue.store().auto_grab_floor().await?;
+    let floor = grabber.store.auto_grab_floor().await?;
     let mut started = 0;
-    for id in queue.store().wanted_awaiting_auto_grab(floor, room).await? {
-        if grabber.auto_grab(id).await?.is_some() {
-            started += 1;
+    // The smallest size that did not fit.  A full disk can defer thousands of
+    // albums, so ask about the disk only for one smaller than that.
+    let mut too_big = i64::MAX;
+    for (id, size) in grabber.store.wanted_awaiting_auto_grab(floor).await? {
+        if started >= room {
+            break;
+        }
+        if size >= too_big {
+            continue;
+        }
+        if grabber.space_shortage(size).await?.is_some() {
+            too_big = size;
+            continue;
+        }
+        match grabber.auto_grab(id).await? {
+            // Takes no room: an album too big for the disk must not keep the
+            // smaller ones behind it waiting.
+            None | Some(GrabOutcome::Refused(_)) => {}
+            Some(_) => started += 1,
         }
     }
     Ok(started)
@@ -106,6 +122,52 @@ mod tests {
         }
         assert_eq!(tick(&state.jobs, true).await.unwrap(), 5);
         assert_eq!(tick(&state.jobs, true).await.unwrap(), 0, "backlog full");
+    }
+
+    /// Neither limit lets an album that cannot fit block the ones behind it,
+    /// and the limit still holds for those.
+    #[tokio::test]
+    async fn an_oversized_album_does_not_starve_smaller_ones() {
+        use crate::grab::tests::{add_album, sized, space_checked, state};
+        for limit in [1, 2] {
+            let fx = space_checked(vec![sized("big", 1 << 60)]).await;
+            let store = &fx.g.store;
+            store
+                .set_setting(coda_core::MAX_ACTIVE_GRABS_KEY, &limit.to_string())
+                .await
+                .unwrap();
+            store
+                .set_setting(coda_core::MAX_AUTO_GRABS_PER_DAY_KEY, "2")
+                .await
+                .unwrap();
+            let mut small = Vec::new();
+            for i in 0..3 {
+                small.push(add_album(store, &format!("{i:032x}"), &[sized("small", 1000)]).await);
+            }
+            assert_eq!(grab_deferred(&fx.g).await.unwrap(), limit);
+            assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+            for (i, id) in (0..).zip(small) {
+                let want = if i < limit { "grabbing" } else { "candidates" };
+                assert_eq!(state(&fx.g, id).await, want, "limit {limit}, album {i}");
+            }
+        }
+    }
+
+    /// slskd refusing every request leaves the slots free; the sweep must
+    /// still not send it one request per waiting album.
+    #[tokio::test]
+    async fn failed_grabs_use_up_the_room_of_a_sweep() {
+        use crate::grab::tests::{add_album, sized, space_checked};
+        let fx = space_checked(vec![sized("a", 1000)]).await;
+        let store = &fx.g.store;
+        store
+            .set_setting(coda_core::MAX_ACTIVE_GRABS_KEY, "1")
+            .await
+            .unwrap();
+        add_album(store, &format!("{:032x}", 1), &[sized("b", 1000)]).await;
+        *fx.mock.enqueue.lock().unwrap() = 403;
+        grab_deferred(&fx.g).await.unwrap();
+        assert_eq!(fx.mock.log().len(), 1, "{:?}", fx.mock.log());
     }
 
     #[tokio::test]

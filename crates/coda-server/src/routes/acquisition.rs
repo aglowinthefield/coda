@@ -19,6 +19,16 @@ pub(crate) fn router() -> OpenApiRouter<Shared> {
 #[derive(Serialize, utoipa::ToSchema)]
 struct AcquisitionOut {
     paused: bool,
+    /// False when `CODA_DOWNLOAD_DIR` is unset: downloads start however full
+    /// the disk is.
+    disk_space_checked: bool,
+}
+
+fn acquisition_out(state: &Shared, paused: bool) -> Json<AcquisitionOut> {
+    Json(AcquisitionOut {
+        paused,
+        disk_space_checked: state.download_dir.is_some(),
+    })
 }
 
 /// Report whether acquisition is currently paused.
@@ -34,7 +44,7 @@ struct AcquisitionOut {
 )]
 async fn get_acquisition(State(state): State<Shared>) -> ApiResult<Json<AcquisitionOut>> {
     let paused = state.store.is_acquisition_paused().await?;
-    Ok(Json(AcquisitionOut { paused }))
+    Ok(acquisition_out(&state, paused))
 }
 
 /// Pause all acquisition: no write calls to slskd until resumed.
@@ -54,7 +64,7 @@ async fn get_acquisition(State(state): State<Shared>) -> ApiResult<Json<Acquisit
 )]
 async fn pause_acquisition(State(state): State<Shared>) -> ApiResult<Json<AcquisitionOut>> {
     state.store.set_acquisition_paused(true).await?;
-    Ok(Json(AcquisitionOut { paused: true }))
+    Ok(acquisition_out(&state, true))
 }
 
 /// Resume acquisition after a pause.
@@ -70,5 +80,5 @@ async fn pause_acquisition(State(state): State<Shared>) -> ApiResult<Json<Acquis
 )]
 async fn resume_acquisition(State(state): State<Shared>) -> ApiResult<Json<AcquisitionOut>> {
     state.store.set_acquisition_paused(false).await?;
-    Ok(Json(AcquisitionOut { paused: false }))
+    Ok(acquisition_out(&state, false))
 }

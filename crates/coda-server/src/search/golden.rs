@@ -362,6 +362,7 @@ async fn golden_live_precision_at_1() {
             owned: false,
             subject: f.subject.clone(),
             pause_in: None,
+            owned_delay: std::time::Duration::ZERO,
         };
         let (s, id) = replay_searcher(mock, catalog, &f.rg_mbid).await;
         s.run(1, id, Priority::Background).await.unwrap();

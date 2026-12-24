@@ -3,7 +3,8 @@
 //!
 //! Order matters and is the crash-safety argument:
 //!
-//! 1. ownership is asked of beets again (check point 3; a betanin import may
+//! 1. the downloads filesystem must have room (`space_shortage`), and
+//!    ownership is asked of beets again (check point 3; a betanin import may
 //!    have landed since the search),
 //! 2. the wanted item moves `candidates -> grabbing` by compare-and-set, so a
 //!    user's pause between the click and the write is never undone,
@@ -23,12 +24,18 @@
 //! had moved on.  slskd keeps that batch, empty, forever.  Hence the
 //! in-flight set, the resubmit margin, and "409 on an empty batch is not
 //! enqueued".
+//!
+//! Space is checked before the row exists and never on a resubmit: a `pending`
+//! row may already be downloading.  A grab that does not fit writes nothing,
+//! so an album waiting for space stays in `candidates` for the search sweep.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
+use coda_core::disk_space::check_space;
 use coda_core::job::{JobEvent, JobEventKind, JobQueue};
 use coda_core::{ACTIVE_GRAB_STATES, Grab, Store, WantedState};
 use coda_slskd::{
@@ -126,7 +133,7 @@ pub(crate) enum GrabOutcome {
     },
     /// beets has the album now; the item became `owned` without a download.
     Owned(String),
-    /// Nothing was written: paused, wrong state, wrong verdict.
+    /// Nothing was written: paused, wrong state, wrong verdict, no disk space.
     Refused(String),
     NotFound,
 }
@@ -142,6 +149,11 @@ pub(crate) struct Grabber<C> {
     pub jobs: Option<JobQueue>,
     pub events: broadcast::Sender<JobEvent>,
     pub in_flight: InFlight,
+    /// `CODA_DOWNLOAD_DIR`, whose filesystem must have room for a grab.
+    pub download_dir: Option<PathBuf>,
+    /// Held from the checks that count grab rows to the insert of a new one,
+    /// so two grabs cannot both take the last space.  Shared by every clone.
+    pub starting: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl<C: Catalog> Grabber<C> {
@@ -196,6 +208,20 @@ impl<C: Catalog> Grabber<C> {
         Ok(out)
     }
 
+    /// Why `batch_bytes` more may not be downloaded now; `None` when it may, or
+    /// when `CODA_DOWNLOAD_DIR` is unset and nothing is checked.
+    pub(crate) async fn space_shortage(&self, batch_bytes: i64) -> anyhow::Result<Option<String>> {
+        let Some(dir) = self.download_dir.clone() else {
+            return Ok(None);
+        };
+        let floor = self.store.disk_floor_bytes().await?;
+        let reserved = self.store.reserved_download_bytes().await?;
+        let batch = u64::try_from(batch_bytes).unwrap_or(0);
+        let checked =
+            tokio::task::spawn_blocking(move || check_space(&dir, floor, batch, reserved)).await?;
+        Ok(checked.err().map(|e| e.to_string()))
+    }
+
     async fn grab_once(&self, candidate_id: i64, mode: GrabMode) -> anyhow::Result<GrabOutcome> {
         let Some(ctx) = self.store.get_candidate(candidate_id).await? else {
             return Ok(GrabOutcome::NotFound);
@@ -217,6 +243,7 @@ impl<C: Catalog> Grabber<C> {
         if self.gate.is_paused().await? {
             return refuse("acquisition is paused".into());
         }
+        let starting = self.starting.lock().await;
         if mode == GrabMode::Auto && self.auto_capacity().await? <= 0 {
             return refuse("auto-grab limit reached; waiting for a free slot".into());
         }
@@ -235,6 +262,20 @@ impl<C: Catalog> Grabber<C> {
             .find(|g| ACTIVE_GRAB_STATES.contains(&g.state.as_str()))
         {
             return refuse(format!("grab {} is still {}", g.id, g.state));
+        }
+        // Before the ownership check, which queries beets and MusicBrainz: on
+        // a full disk the search sweep gets here for every waiting album.
+        let files: Vec<SlskdFile> = serde_json::from_str(&c.files).context("candidate.files")?;
+        if let Some(short) = self
+            .space_shortage(
+                files
+                    .iter()
+                    .map(|f| f.size.max(0))
+                    .fold(0, i64::saturating_add),
+            )
+            .await?
+        {
+            return refuse(short);
         }
 
         // Check point 3: beets may have imported it since the search.
@@ -290,6 +331,7 @@ impl<C: Catalog> Grabber<C> {
                 &destination,
             )
             .await?;
+        drop(starting);
         self.emit(grab_id, "pending", None);
         self.submit(grab_id).await
     }
@@ -1048,17 +1090,9 @@ pub(crate) mod tests {
 
     /// A wanted item in `candidates` with the given stored candidates (in
     /// the order given) on one finished attempt.
-    pub(crate) async fn fixture(mock: MockTransfers, cands: Vec<NewCandidate>) -> Fx {
-        let dir = std::env::temp_dir().join(format!("coda-grab-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let clock = Arc::new(TestClock::fixed(
-            std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000),
-        ));
-        let store = Store::open_with_clock(dir.join("coda.db"), clock.clone())
-            .await
-            .unwrap();
+    pub(crate) async fn add_album(store: &Store, rg: &str, cands: &[NewCandidate]) -> i64 {
         store
-            .add_wanted(RG, WantedSource::Manual, None)
+            .add_wanted(rg, WantedSource::Manual, None)
             .await
             .unwrap();
         let wanted = store.list_wanted("wanted", 1).await.unwrap()[0].id;
@@ -1072,11 +1106,7 @@ pub(crate) mod tests {
             file_count: 0,
         };
         store
-            .finish_attempt(attempt, &store.now_iso(), &result, &cands)
-            .await
-            .unwrap();
-        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM candidate ORDER BY id")
-            .fetch_all(store.pool())
+            .finish_attempt(attempt, &store.now_iso(), &result, cands)
             .await
             .unwrap();
         for (from, to) in [
@@ -1088,6 +1118,24 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
         }
+        wanted
+    }
+
+    /// One such item, and a grabber whose slskd is the mock.
+    pub(crate) async fn fixture(mock: MockTransfers, cands: Vec<NewCandidate>) -> Fx {
+        let dir = std::env::temp_dir().join(format!("coda-grab-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(TestClock::fixed(
+            std::time::UNIX_EPOCH + Duration::from_secs(1_790_000_000),
+        ));
+        let store = Store::open_with_clock(dir.join("coda.db"), clock.clone())
+            .await
+            .unwrap();
+        let wanted = add_album(&store, RG, &cands).await;
+        let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM candidate ORDER BY id")
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
         let (url, mock) = serve_transfers(mock).await;
         let slskd = SlskdClient::new(url, "k");
         let g = Grabber {
@@ -1098,10 +1146,13 @@ pub(crate) mod tests {
                 owned: false,
                 subject: Some(subject()),
                 pause_in: None,
+                owned_delay: Duration::ZERO,
             },
             jobs: Some(JobQueue::new(store.clone())),
             events: JobQueue::new(store).event_sender(),
             in_flight: InFlight::default(),
+            download_dir: None,
+            starting: Arc::default(),
         };
         Fx {
             g,
@@ -1251,7 +1302,7 @@ pub(crate) mod tests {
         );
         assert!(
             store
-                .wanted_awaiting_auto_grab(0.99, 10)
+                .wanted_awaiting_auto_grab(0.99)
                 .await
                 .unwrap()
                 .is_empty()
@@ -1262,8 +1313,8 @@ pub(crate) mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.wanted_awaiting_auto_grab(0.95, 10).await.unwrap(),
-            [fx.wanted]
+            store.wanted_awaiting_auto_grab(0.95).await.unwrap(),
+            [(fx.wanted, 6000)]
         );
         let out = fx.g.grab(fx.cands[0], GrabMode::Auto).await.unwrap();
         assert!(
@@ -1301,8 +1352,8 @@ pub(crate) mod tests {
         assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
         // The deferred item is findable once there is room.
         assert_eq!(
-            store.wanted_awaiting_auto_grab(0.8, 10).await.unwrap(),
-            [fx.wanted]
+            store.wanted_awaiting_auto_grab(0.8).await.unwrap(),
+            [(fx.wanted, 6000)]
         );
 
         // A person is not rate-limited.
@@ -1722,5 +1773,191 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(outcome.as_deref(), Some("candidates"), "{offline}");
         }
+    }
+
+    // ------------------------------------------------------- disk space
+
+    /// A candidate of one file of `size` bytes.
+    pub(crate) fn sized(user: &str, size: u64) -> NewCandidate {
+        let files = json!([{"filename": format!("@@{user}\\A\\01.flac"), "size": size, "code": 1}]);
+        cand(user, 0.95, "auto_grab", files.to_string())
+    }
+
+    /// Fits on the disk once, but not twice.
+    fn most_of_the_disk() -> u64 {
+        coda_core::disk_space::available_bytes(&std::env::temp_dir()).unwrap() / 3 * 2
+    }
+
+    pub(crate) async fn set_disk_floor(store: &Store, bytes: u64) {
+        store
+            .set_setting(coda_core::disk_space::DISK_FLOOR_KEY, &bytes.to_string())
+            .await
+            .unwrap();
+    }
+
+    /// Auto-grab on, a readable download directory, and no floor under it.
+    pub(crate) async fn space_checked(cands: Vec<NewCandidate>) -> Fx {
+        let mut fx = fixture(MockTransfers::default(), cands).await;
+        fx.g.download_dir = Some(std::env::temp_dir());
+        set_disk_floor(&fx.g.store, 0).await;
+        fx.g.store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        fx
+    }
+
+    async fn assert_waits_for_space(fx: &Fx, out: &GrabOutcome) {
+        assert!(
+            matches!(out, GrabOutcome::Refused(r) if r.starts_with("not enough disk space for ")),
+            "{out:?}"
+        );
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    #[tokio::test]
+    async fn a_grab_that_does_not_fit_writes_nothing_and_blames_nobody() {
+        let mut fx = space_checked(three()).await;
+        set_disk_floor(&fx.g.store, 1 << 62).await;
+        // Were beets asked first, the item would become owned.
+        fx.g.catalog.owned = true;
+        let manual = fx.g.grab(fx.cands[2], GrabMode::Manual).await.unwrap();
+        assert_waits_for_space(&fx, &manual).await;
+        let auto = fx.g.auto_grab(fx.wanted).await.unwrap().unwrap();
+        assert_waits_for_space(&fx, &auto).await;
+        let grabs = fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap();
+        assert!(grabs.is_empty(), "{grabs:?}");
+        assert!(fx.mock.log().is_empty(), "{:?}", fx.mock.log());
+        assert_eq!(
+            verdicts(&fx.g).await,
+            ["auto_grab", "auto_grab", "below_floor"]
+        );
+        assert_eq!(fx.g.store.auto_grabs_since("").await.unwrap(), 0);
+
+        fx.g.catalog.owned = false;
+        set_disk_floor(&fx.g.store, 0).await;
+        let out = fx.g.auto_grab(fx.wanted).await.unwrap().unwrap();
+        assert!(matches!(out, GrabOutcome::Enqueued { .. }), "{out:?}");
+    }
+
+    #[tokio::test]
+    async fn next_candidate_that_does_not_fit_leaves_the_item_in_candidates() {
+        let fx = space_checked(vec![sized("alice", 1000), sized("bob", 1 << 60)]).await;
+        *fx.mock.offline.lock().unwrap() = vec!["alice".into()];
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert_waits_for_space(&fx, &out).await;
+        assert_eq!(verdicts(&fx.g).await, ["superseded", "auto_grab"]);
+        assert_eq!(
+            fx.g.store.grabs_for_wanted(fx.wanted).await.unwrap().len(),
+            1
+        );
+    }
+
+    /// A later search that found nothing must not hide the item from the
+    /// sweep, or nothing would ever try it again.
+    #[tokio::test]
+    async fn an_item_waiting_for_space_is_swept_after_an_empty_search() {
+        let fx = space_checked(vec![sized("alice", 1000), sized("bob", 1 << 60)]).await;
+        let store = &fx.g.store;
+        let empty = store
+            .add_attempt(fx.wanted, "2099-01-01T00:00:00Z")
+            .await
+            .unwrap();
+        let result = coda_core::AttemptResult {
+            outcome: "no_results".into(),
+            reason: None,
+            queries: vec![],
+            slskd_search_ids: vec![],
+            response_count: 0,
+            file_count: 0,
+        };
+        store
+            .finish_attempt(empty, "2099-01-01T00:01:00Z", &result, &[])
+            .await
+            .unwrap();
+        *fx.mock.offline.lock().unwrap() = vec!["alice".into()];
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert_waits_for_space(&fx, &out).await;
+        assert_eq!(
+            store.wanted_awaiting_auto_grab(0.8).await.unwrap(),
+            [(fx.wanted, 1 << 60)]
+        );
+    }
+
+    /// slskd may be downloading the batch, so its space stays taken and its
+    /// resubmit goes out however full the disk is.
+    #[tokio::test]
+    async fn a_lost_answer_still_reserves_its_space() {
+        let fx = space_checked(vec![sized("alice", most_of_the_disk())]).await;
+        let other = sized("bob", most_of_the_disk());
+        let other = add_album(&fx.g.store, &Uuid::new_v4().to_string(), &[other]).await;
+        *fx.mock.drop_enqueue.lock().unwrap() = true;
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        let GrabOutcome::Pending { grab_id, .. } = out else {
+            panic!("{out:?}")
+        };
+        let out = fx.g.auto_grab(other).await.unwrap().unwrap();
+        assert!(
+            matches!(&out, GrabOutcome::Refused(r) if r.starts_with("not enough disk space")),
+            "{out:?}"
+        );
+        set_disk_floor(&fx.g.store, 1 << 62).await;
+        assert_eq!(
+            fx.g.submit(grab_id).await.unwrap(),
+            GrabOutcome::Enqueued { grab_id }
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_grabs_cannot_both_take_the_last_space() {
+        let mut fx = space_checked(vec![sized("alice", most_of_the_disk())]).await;
+        let other = sized("bob", most_of_the_disk());
+        let other = add_album(&fx.g.store, &Uuid::new_v4().to_string(), &[other]).await;
+        // Between the space check and the insert: time for the other to look.
+        fx.g.catalog.owned_delay = Duration::from_millis(100);
+        let clone = fx.g.clone();
+        let (a, b) = tokio::join!(fx.g.auto_grab(fx.wanted), clone.auto_grab(other));
+        let outs = [a.unwrap().unwrap(), b.unwrap().unwrap()];
+        let count = |f: fn(&GrabOutcome) -> bool| outs.iter().filter(|o| f(o)).count();
+        assert_eq!(
+            (
+                count(|o| matches!(o, GrabOutcome::Enqueued { .. })),
+                count(|o| matches!(o, GrabOutcome::Refused(_)))
+            ),
+            (1, 1),
+            "{outs:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_download_dir_stops_grabs_and_an_unset_one_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut fx = space_checked(three()).await;
+        let dir = std::env::temp_dir().join(format!("coda-space-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("file");
+        std::fs::write(&file, b"x").unwrap();
+        let closed = dir.join("closed");
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for (path, why) in [
+            (dir.join("missing"), "No such file or directory"),
+            (file, "Not a directory"),
+            (closed, "Permission denied"),
+        ] {
+            fx.g.download_dir = Some(path.clone());
+            let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+            let named = format!("CODA_DOWNLOAD_DIR ({}): {why}", path.display());
+            assert!(
+                matches!(&out, GrabOutcome::Refused(r) if r.contains(&named)),
+                "{out:?}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        set_disk_floor(&fx.g.store, 1 << 62).await;
+        fx.g.download_dir = None;
+        let out = fx.g.grab(fx.cands[0], GrabMode::Manual).await.unwrap();
+        assert!(matches!(out, GrabOutcome::Enqueued { .. }), "{out:?}");
     }
 }
