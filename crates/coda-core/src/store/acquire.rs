@@ -75,6 +75,26 @@ impl Store {
         .await?)
     }
 
+    /// Full size of every download that may still write to the disk.
+    ///
+    /// - `pending` counts even when its POST got no answer: slskd may have the
+    ///   batch.
+    /// - Bytes already transferred are not subtracted, because slskd may have
+    ///   put them on another filesystem.  They count twice until the download
+    ///   finishes, which only delays the next grab.
+    /// - Peers choose the sizes, so a negative one counts as 0: it must not
+    ///   cancel out another download's space.
+    pub async fn reserved_download_bytes(&self) -> Result<u64, Error> {
+        let bytes: i64 = sqlx::query_scalar(
+            "SELECT CAST(TOTAL(MAX(0, json_extract(f.value, '$.size'))) AS INTEGER)
+             FROM grab g JOIN candidate c ON c.id = g.candidate_id, json_each(c.files) f
+             WHERE g.state IN ('pending', 'enqueued', 'downloading')",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(u64::try_from(bytes).unwrap_or(0))
+    }
+
     /// Auto-grabs started at or after `since` (ISO).  Read from the state
     /// history, whose reason names who chose the candidate, so it needs no
     /// column of its own.
@@ -88,32 +108,31 @@ impl Store {
         .await?)
     }
 
-    /// Items in `candidates` whose latest attempt holds an untried candidate
-    /// auto-grab may take at `floor` ([`NewCandidate::auto_grab_eligible`]):
+    /// Items in `candidates` whose latest attempt with candidates (the one
+    /// [`Self::untried_candidates`] reads) holds an untried one auto-grab may take at `floor` ([`NewCandidate::auto_grab_eligible`]):
     /// grabs that a cap deferred, and items searched before the floor was
-    /// lowered.
-    pub async fn wanted_awaiting_auto_grab(
-        &self,
-        floor: f64,
-        limit: i64,
-    ) -> Result<Vec<i64>, Error> {
-        Ok(sqlx::query_scalar(
-            "SELECT w.id FROM wanted w
-             WHERE w.state = 'candidates'
-               AND EXISTS (
-                   SELECT 1 FROM candidate c
+    /// lowered.  Each comes with the size in bytes of the candidate it would
+    /// take, the best one.
+    pub async fn wanted_awaiting_auto_grab(&self, floor: f64) -> Result<Vec<(i64, i64)>, Error> {
+        Ok(sqlx::query_as(
+            "SELECT w.id, (SELECT CAST(TOTAL(MAX(0, json_extract(f.value, '$.size'))) AS INTEGER)
+                           FROM json_each(best.files) f)
+             FROM wanted w JOIN candidate best ON best.id = (
+                   SELECT c.id FROM candidate c
                    WHERE c.attempt_id = (SELECT a.id FROM attempt a
                                          WHERE a.wanted_id = w.id AND a.finished_at IS NOT NULL
+                                           AND EXISTS (SELECT 1 FROM candidate x
+                                                       WHERE x.attempt_id = a.id)
                                          ORDER BY a.started_at DESC, a.id DESC LIMIT 1)
                      AND c.verdict IN ('auto_grab', 'below_floor') AND c.score >= ?1
                      AND NOT EXISTS (SELECT 1 FROM json_each(c.reasons) r
-                                     WHERE json_extract(r.value, '$.code') = ?3)
-                     AND NOT EXISTS (SELECT 1 FROM grab g WHERE g.candidate_id = c.id))
-             ORDER BY w.priority DESC, w.id
-             LIMIT ?2",
+                                     WHERE json_extract(r.value, '$.code') = ?2)
+                     AND NOT EXISTS (SELECT 1 FROM grab g WHERE g.candidate_id = c.id)
+                   ORDER BY c.score DESC, c.id LIMIT 1)
+             WHERE w.state = 'candidates'
+             ORDER BY w.priority DESC, w.id",
         )
         .bind(floor)
-        .bind(limit)
         .bind(NO_DURATION_EVIDENCE)
         .fetch_all(&self.pool)
         .await?)
@@ -717,5 +736,56 @@ mod tests {
         store.set_cursor("x", "1").await.unwrap();
         store.set_cursor("x", "2").await.unwrap();
         assert_eq!(store.get_cursor("x").await.unwrap().as_deref(), Some("2"));
+    }
+
+    #[tokio::test]
+    async fn unfinished_downloads_reserve_their_full_size() {
+        let store = test_store().await;
+        let (wanted, ids) = seed(&store).await;
+        // The second size is more than SUM can add up; peers choose them.
+        for (id, files) in [
+            (
+                ids[0],
+                r#"[{"size":600},{"size":400},{"size":-900}]"#.to_string(),
+            ),
+            (
+                ids[1],
+                format!(r#"[{{"size":{0}}},{{"size":{0}}}]"#, i64::MAX),
+            ),
+        ] {
+            sqlx::query("UPDATE candidate SET files = ?2 WHERE id = ?1")
+                .bind(id)
+                .bind(files)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+        let reserved = async || store.reserved_download_bytes().await.unwrap();
+        assert_eq!(reserved().await, 0);
+        let id = store
+            .insert_pending_grab(wanted, ids[0], "batch-1", "coda/1-a")
+            .await
+            .unwrap();
+        assert_eq!(reserved().await, 1000);
+        store
+            .set_grab_state_if(id, "pending", "enqueued", None)
+            .await
+            .unwrap();
+        assert_eq!(reserved().await, 1000);
+        store
+            .record_grab_progress(id, 250, 1000, None)
+            .await
+            .unwrap();
+        assert_eq!(reserved().await, 1000, "downloading");
+        store
+            .set_grab_state_if(id, "downloading", "downloaded", None)
+            .await
+            .unwrap();
+        assert_eq!(reserved().await, 0, "all of it is on the disk");
+        store
+            .insert_pending_grab(wanted, ids[1], "batch-2", "coda/1-b")
+            .await
+            .unwrap();
+        assert_eq!(reserved().await, i64::MAX as u64);
     }
 }

@@ -666,6 +666,8 @@ pub(crate) mod tests {
         /// check runs between the job's read and its first write, the
         /// subject lookup after the attempt is open.
         pub pause_in: Option<(PauseIn, Store, i64)>,
+        /// How long the ownership check takes.
+        pub owned_delay: Duration,
     }
 
     #[derive(Clone, Copy, PartialEq)]
@@ -690,6 +692,7 @@ pub(crate) mod tests {
     impl Catalog for StubCatalog {
         async fn owned(&self, _: Uuid) -> anyhow::Result<Option<OwnedBy>> {
             self.maybe_pause(PauseIn::Owned).await;
+            tokio::time::sleep(self.owned_delay).await;
             Ok(self.owned.then_some(OwnedBy::ReleaseGroup))
         }
         async fn match_subject(&self, _: Uuid) -> anyhow::Result<Option<MatchSubject>> {
@@ -845,6 +848,7 @@ pub(crate) mod tests {
             owned: false,
             subject: Some(subject()),
             pause_in: None,
+            owned_delay: Duration::ZERO,
         }
     }
 
@@ -1105,6 +1109,8 @@ pub(crate) mod tests {
             jobs: None,
             events: s.events.clone(),
             in_flight: crate::grab::InFlight::default(),
+            download_dir: None,
+            starting: std::sync::Arc::default(),
         }
     }
 
@@ -1135,6 +1141,7 @@ pub(crate) mod tests {
             owned: true,
             subject: Some(subject()),
             pause_in: None,
+            owned_delay: Duration::ZERO,
         };
         let (s, id, mock) = fixture(MockSlskd::default(), catalog).await;
         s.run(1, id, Priority::Interactive).await.unwrap();
@@ -1169,6 +1176,7 @@ pub(crate) mod tests {
             owned: false,
             subject: None,
             pause_in: None,
+            owned_delay: Duration::ZERO,
         };
         let (s, id, mock) = fixture(MockSlskd::default(), catalog).await;
         s.run(1, id, Priority::Background).await.unwrap();

@@ -43,7 +43,7 @@ struct GrabResultOut {
         (status = 200, description = "Grab attempted", body = GrabResultOut),
         (status = 401, description = "Not signed in"),
         (status = 404, description = "No such candidate"),
-        (status = 409, description = "Paused, already grabbing, or the candidate was superseded"),
+        (status = 409, description = "Paused, already grabbing, no disk space, or the candidate was superseded"),
         (status = 503, description = "slskd is not configured")
     ),
     security(("cookieAuth" = [])),

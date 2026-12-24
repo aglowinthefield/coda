@@ -39,6 +39,9 @@ struct ActivityItemOut {
 struct ActivityOut {
     /// Acquisition is paused: nothing is enqueued or handed off.
     paused: bool,
+    /// Why some automatic downloads are waiting for disk space; null when all
+    /// of them fit.
+    waiting_for_space: Option<String>,
     /// pending, enqueued or downloading, newest first.
     downloading: Vec<ActivityItemOut>,
     /// Downloaded but not taken by an importer. Newest first.
@@ -86,6 +89,7 @@ async fn get_activity(
 
     let mut out = ActivityOut {
         paused: state.store.is_acquisition_paused().await?,
+        waiting_for_space: waiting_for_space(&state).await?,
         downloading: Vec::new(),
         attention: Vec::new(),
         recent: Vec::new(),
@@ -125,6 +129,21 @@ async fn get_activity(
     Ok(Json(out))
 }
 
+/// Asked about the largest album auto-grab is ready to take: if that one fits,
+/// so does each of the others.
+async fn waiting_for_space(state: &Shared) -> ApiResult<Option<String>> {
+    let checked = |g: &&crate::grab::Grabber<_>| g.download_dir.is_some();
+    let Some(grabber) = state.grabber.as_ref().filter(checked) else {
+        return Ok(None);
+    };
+    let floor = state.store.auto_grab_floor().await?;
+    let ready = state.store.wanted_awaiting_auto_grab(floor).await?;
+    match ready.iter().map(|&(_, bytes)| bytes).max() {
+        Some(bytes) => Ok(grabber.space_shortage(bytes).await?),
+        None => Ok(None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use axum::body::Body;
@@ -146,7 +165,7 @@ mod tests {
             .map(|u| NewCandidate {
                 username: (*u).into(),
                 remote_folder: format!("@@{u}\\Music\\Album"),
-                files: r#"[{"filename":"01.flac"}]"#.into(),
+                files: r#"[{"filename":"01.flac","size":5,"code":1}]"#.into(),
                 score: 0.8,
                 score_breakdown: "{}".into(),
                 reasons: "[]".into(),
@@ -274,5 +293,77 @@ mod tests {
         let (_, body) = call("GET", "/api/activity".into()).await;
         assert_eq!(ids(&body, "attention"), vec![a2]);
         assert!(!ids(&body, "recent").contains(&b1));
+    }
+
+    /// The shortage is computed on each read, in the response of a refused
+    /// manual grab and on Activity, and Settings can tell an unchecked disk.
+    #[tokio::test]
+    async fn disk_shortage_and_unchecked_disk_are_reported() {
+        let mut state = crate::test_state().await;
+        let store = state.store.clone();
+        let (_, cands) = wanted(&store, "0d1b9a5e-0000-4000-8000-00000000000a", &["alice"]).await;
+        sqlx::query("UPDATE wanted SET state = 'candidates'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.5")
+            .await
+            .unwrap();
+        // Nothing listens there: a grab that got past the check would fail.
+        let slskd = coda_slskd::SlskdClient::new("http://127.0.0.1:1", "test-key");
+        let dir = Some(std::env::temp_dir());
+        let grabber = crate::grab::Grabber {
+            store: store.clone(),
+            gate: coda_slskd::WriteGate::new(store.pool().clone(), slskd.clone()),
+            slskd,
+            catalog: state.hydrator.clone(),
+            jobs: None,
+            events: state.event_tx.clone(),
+            in_flight: Default::default(),
+            download_dir: dir.clone(),
+            starting: Default::default(),
+        };
+        let call = async |state: &crate::Shared, method: &str, uri: &str| {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let app = crate::routes::build_app(state.clone(), false);
+            let res = app.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await;
+            let body: Value = serde_json::from_slice(&bytes.unwrap()).unwrap();
+            (status, body)
+        };
+        let acquisition = "/api/acquisition";
+        let (_, body) = call(&state, "GET", acquisition).await;
+        assert_eq!(body["disk_space_checked"], false);
+        {
+            let s = std::sync::Arc::get_mut(&mut state).unwrap();
+            s.grabber = Some(grabber);
+            s.download_dir = dir;
+        }
+        let (_, body) = call(&state, "GET", acquisition).await;
+        assert_eq!(body["disk_space_checked"], true);
+
+        let floor = coda_core::disk_space::DISK_FLOOR_KEY;
+        store
+            .set_setting(floor, &(1u64 << 62).to_string())
+            .await
+            .unwrap();
+        let (_, body) = call(&state, "GET", "/api/activity").await;
+        let short = body["waiting_for_space"].as_str().unwrap();
+        assert!(short.starts_with("not enough disk space for "), "{short}");
+        let uri = format!("/api/candidates/{}/grab", cands[0]);
+        let (status, body) = call(&state, "POST", &uri).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let error = body["error"].as_str().unwrap();
+        assert!(error.starts_with("not enough disk space for "), "{error}");
+
+        store.set_setting(floor, "0").await.unwrap();
+        let (_, body) = call(&state, "GET", "/api/activity").await;
+        assert_eq!(body["waiting_for_space"], Value::Null);
     }
 }

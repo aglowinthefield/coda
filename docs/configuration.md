@@ -59,7 +59,16 @@ This setting lets anyone who holds a `readwrite` or administrator key delete fil
 
 coda puts each download in its own folder under `coda/` in slskd's downloads directory.
 
-Set `CODA_DOWNLOAD_DIR` to that directory at the path where coda can read it. If slskd runs in a container, use the path on coda's side of the mount, not slskd's own `/downloads`. The Imports page reads the folders there to tell an imported album from a skipped one. While the variable is unset or the directory cannot be read, the page shows an error instead of a list. Searching, downloading, and hand-off do not use it.
+Set `CODA_DOWNLOAD_DIR` to that directory at the path where coda can read it. If slskd runs in a container, use the path on coda's side of the mount, not slskd's own `/downloads`. The Imports page reads the folders there to tell an imported album from a skipped one. While the variable is unset or the directory cannot be read, the page shows an error instead of a list.
+
+coda also checks the free space of that directory's filesystem before each download. A download starts only if 50 GiB would stay free after it and every download already started. Otherwise nothing is sent:
+
+- A download you start by hand is refused with the reason.
+- An album waiting for automatic download stays in **Candidates**. coda tries again every 10 minutes and downloads smaller albums that fit in the meantime. The Activity page shows the reason.
+
+If the directory cannot be read, no download starts. If the variable is unset, nothing is checked, and the Settings page and the start-up log say so. If slskd keeps incomplete files on another filesystem, that one is not checked. If the directory is a mount point and nothing is mounted there, coda measures the filesystem underneath.
+
+To change the 50 GiB, set the `grab.disk_floor_bytes` key in the `setting` table of `coda.db` to a number of bytes.
 
 ## Set up beets
 
@@ -159,7 +168,7 @@ The [importer section](#choose-an-importer) covers the `CODA_IMPORTER*` variable
 | `CODA_BEETS_DB` | required | Path to beets' `library.db` |
 | `CODA_SLSKD_URL` | `http://localhost:5030` | slskd address |
 | `CODA_SLSKD_API_KEY` | none | slskd API key. Without it, searching and downloading are off. |
-| `CODA_DOWNLOAD_DIR` | none | slskd's downloads directory as coda sees it. Without it, the Imports page is off. |
+| `CODA_DOWNLOAD_DIR` | none | slskd's downloads directory as coda sees it. Without it, the Imports page is off and free space is not checked. |
 | `CODA_PASSWORD` | none | Sets the login password on the first start, at least 12 characters. Ignored once a password exists. |
 | `CODA_BIND` | `127.0.0.1:8770` | Address and port to listen on |
 | `CODA_DB` | `coda.db` | coda's own database, created on the first start |

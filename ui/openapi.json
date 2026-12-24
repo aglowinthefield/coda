@@ -482,7 +482,7 @@
             "description": "No such candidate"
           },
           "409": {
-            "description": "Paused, already grabbing, or the candidate was superseded"
+            "description": "Paused, already grabbing, no disk space, or the candidate was superseded"
           },
           "503": {
             "description": "slskd is not configured"
@@ -1623,9 +1623,14 @@
         "type": "object",
         "description": "Whether acquisition is paused.",
         "required": [
-          "paused"
+          "paused",
+          "disk_space_checked"
         ],
         "properties": {
+          "disk_space_checked": {
+            "type": "boolean",
+            "description": "False when `CODA_DOWNLOAD_DIR` is unset: downloads start however full\nthe disk is."
+          },
           "paused": {
             "type": "boolean"
           }
@@ -1719,6 +1724,13 @@
               "$ref": "#/components/schemas/ActivityItemOut"
             },
             "description": "Handed off, cancelled, stalled or failed, most recently finished\nfirst."
+          },
+          "waiting_for_space": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why some automatic downloads are waiting for disk space; null when all\nof them fit."
           }
         }
       },

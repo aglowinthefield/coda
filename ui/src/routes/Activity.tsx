@@ -99,6 +99,11 @@ export function Activity() {
           Acquisition is paused: nothing new is sent to slskd or handed to the importer.
         </p>
       )}
+      {data?.waiting_for_space && (
+        <p className="mb-4 rounded-lg border border-state-unavailable/30 bg-state-unavailable/10 px-4 py-2 text-sm">
+          Some automatic downloads are waiting: {data.waiting_for_space}
+        </p>
+      )}
       <Section title="Downloading" empty="Nothing is downloading." items={data?.downloading} />
       <Section title="Needs attention" empty="Nothing is waiting on you." items={data?.attention}>
         <p className="text-sm text-muted-foreground">Downloaded but not yet taken by the importer.</p>

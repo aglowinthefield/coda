@@ -1156,6 +1156,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stall_with_a_full_disk_leaves_the_item_in_candidates() {
+        let mut fx = fixture(MockTransfers::default(), one_album()).await;
+        let store = fx.g.store.clone();
+        store
+            .set_setting(coda_core::AUTO_GRAB_FLOOR_KEY, "0.8")
+            .await
+            .unwrap();
+        let grab = grabbed(&fx).await;
+        fx.mock
+            .set_batch(&grab.batch_id, |t| t["placeInQueue"] = Value::Null);
+        fx.g.download_dir = Some(std::env::temp_dir());
+        crate::grab::tests::set_disk_floor(&store, 1 << 62).await;
+        fx.clock.advance(STALL_AFTER + Duration::from_secs(1));
+        monitor(&fx, None).tick().await.unwrap();
+        let grabs = store.grabs_for_wanted(fx.wanted).await.unwrap();
+        assert_eq!(grabs.len(), 1);
+        assert_eq!(grabs[0].state, "stalled");
+        assert_eq!(state(&fx.g, fx.wanted).await, "candidates");
+    }
+
+    #[tokio::test]
     async fn queued_and_advancing_is_not_a_stall_but_a_stuck_queue_is() {
         let fx = fixture(MockTransfers::default(), one_album()).await;
         let grab = grabbed(&fx).await;

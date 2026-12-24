@@ -599,6 +599,11 @@ export interface components {
     schemas: {
         /** @description Whether acquisition is paused. */
         AcquisitionOut: {
+            /**
+             * @description False when `CODA_DOWNLOAD_DIR` is unset: downloads start however full
+             *     the disk is.
+             */
+            disk_space_checked: boolean;
             paused: boolean;
         };
         /** @description One grab with the album it is for and where it comes from. */
@@ -632,6 +637,11 @@ export interface components {
              *     first.
              */
             recent: components["schemas"]["ActivityItemOut"][];
+            /**
+             * @description Why some automatic downloads are waiting for disk space; null when all
+             *     of them fit.
+             */
+            waiting_for_space?: string | null;
         };
         /** @description POST body for adding a release group to the wanted list. */
         AddWantedBody: {
@@ -1968,7 +1978,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Paused, already grabbing, or the candidate was superseded */
+            /** @description Paused, already grabbing, no disk space, or the candidate was superseded */
             409: {
                 headers: {
                     [name: string]: unknown;

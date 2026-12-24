@@ -348,6 +348,12 @@ function AcquisitionCard() {
             onCheckedChange={(v) => pause.mutate(v)}
           />
         </div>
+        {acquisition.data?.disk_space_checked === false && (
+          <p className="text-sm text-destructive">
+            Free disk space is not checked, so downloads start however full the disk is. To turn the check on, set{' '}
+            <code>CODA_DOWNLOAD_DIR</code> in .env and restart coda.
+          </p>
+        )}
         <div className="flex flex-col gap-2">
           <Label htmlFor="auto-grab-floor">Auto-grab score</Label>
           <div className="flex items-center gap-2">

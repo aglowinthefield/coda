@@ -27,7 +27,7 @@ impl Store {
     /// Whether auto-grab is currently paused, and why.
     ///
     /// Returns `None` when auto-grab is running normally, `Some(reason)` when
-    /// it has been paused (typically by the disk-space guard).
+    /// it has been paused.
     pub async fn auto_paused_reason(&self) -> Result<Option<String>, Error> {
         let v: Option<String> = sqlx::query_scalar("SELECT value FROM setting WHERE key = ?1")
             .bind(disk_space::AUTO_PAUSED_KEY)
