@@ -391,11 +391,16 @@ impl Importer for Webhook {
     }
 }
 
+/// The command's exit code for "not now": sysexits' EX_TEMPFAIL.
+const EXIT_TRY_LATER: i32 = 75;
+
 /// Run an executable with the folder as its one argument and the context as
 /// `CODA_*` variables: `wrtag move`, a beets import script, anything.  Exit
-/// 0 is accepted; anything else, or the timeout, is a failure with stderr as
-/// the reason.  Not retried: a script that failed once will likely fail the
-/// same way, and it may have half-run.
+/// 0 is accepted.  `EXIT_TRY_LATER` is retried: nothing judged the album.
+/// Anything else, or the timeout, is a failure with stderr as the reason, and
+/// not retried: a script that failed once will likely fail the same way, and
+/// it may have half-run.  That includes a spawn error, which tokio can also
+/// return after the program has started.
 struct Command {
     program: PathBuf,
     timeout: Duration,
@@ -493,6 +498,11 @@ impl Importer for Command {
                     detail: tail(&out),
                     external_id: None,
                 },
+                Ok((Ok(status), _, err)) if status.code() == Some(EXIT_TRY_LATER) => {
+                    ImportOutcome::Retry {
+                        reason: format!("{status}: {}", tail(&err)),
+                    }
+                }
                 Ok((Ok(status), _, err)) => ImportOutcome::Failed {
                     reason: format!("{status}: {}", tail(&err)),
                 },
@@ -820,6 +830,51 @@ pub(crate) mod tests {
                 assert!(reason.contains('3'), "{reason}");
             }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// The shipped script against a stand-in `docker`: an outage is retried,
+    /// and only an answer from beets is final.  `RUN` runs the script's inner
+    /// shell here, with a stand-in `beet`.
+    #[tokio::test]
+    async fn beets_script_retries_outages_and_keeps_refusals() {
+        const RUN: &str = r#"shift 2; exec "$@""#;
+        let real = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/beets-import.sh");
+        for (docker, beet, want) in [
+            ("echo 'no space left on device'; exit 128", "", "retry"),
+            ("echo 'container is not running' >&2; exit 1", "", "retry"),
+            (
+                RUN,
+                "echo 'MusicBrainz not reachable in release lookup'; exit 1",
+                "retry",
+            ),
+            // A container without beets: PATH there has only the shell's tools.
+            (
+                r#"shift 2; mkdir -p "$(dirname "$0")/bin"; for t in mktemp rm; do ln -sf "$(command -v $t)" "$(dirname "$0")/bin/$t"; done; sh=$(command -v "$1"); shift; PATH="$(dirname "$0")/bin" exec "$sh" "$@""#,
+                "echo unused",
+                "retry",
+            ),
+            (RUN, "echo Skipping.; exit 1", "failed"),
+            (RUN, "echo imported", "accepted"),
+        ] {
+            let (dir, path) = script(&format!(
+                r#"PATH="$(dirname "$0"):$PATH" exec sh '{real}' "$@""#
+            ));
+            for (name, body) in [("docker", docker), ("beet", beet)] {
+                let p = dir.0.join(name);
+                std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let out = command(path, Duration::from_secs(10))
+                .import(&request("/d/x/y"))
+                .await;
+            let got = match &out {
+                ImportOutcome::Accepted { .. } => "accepted",
+                ImportOutcome::Failed { .. } => "failed",
+                ImportOutcome::Retry { .. } => "retry",
+            };
+            assert_eq!(got, want, "docker {docker:?}, beet {beet:?}: {out:?}");
         }
     }
 

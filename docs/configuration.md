@@ -121,7 +121,7 @@ CODA_IMPORTER_COMMAND=/usr/local/bin/import-album
 CODA_IMPORTER_TIMEOUT_SECS=600
 ```
 
-Exit code 0 means the importer took the folder. After any other exit code, or a timeout, coda records the failure with the end of standard error as the reason.
+Exit code 0 means the importer took the folder. Exit code 75 means "try again later", for an outage that says nothing about the album: coda runs the command again on its next pass. After any other exit code, or a timeout, coda records the failure with the end of standard error as the reason.
 
 beets exits 0 when it skips an album in quiet mode. If your command wraps `beet import`, make it exit non-zero when nothing was imported, or coda records a success.
 

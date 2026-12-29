@@ -35,8 +35,9 @@ What makes hand-off correct does not depend on the importer:
      `path=<absolute dir>` and `mbid=<release id>` when the scorer matched a
      release; the API key is the basic-auth password, as wrtagweb expects.
    - `command`: runs an executable with the folder as its argument and the
-     context in `CODA_*` variables. Exit 0 is accepted, anything else fails
-     with the stderr tail; it is killed after a timeout. This covers
+     context in `CODA_*` variables. Exit 0 is accepted, 75 (EX_TEMPFAIL) is
+     retried, anything else fails with the stderr tail; it is killed after a
+     timeout. This covers
      `wrtag move`, a `beet import` script, or anything else.
    - `webhook`: a JSON POST of the context.
    - `none` (the default): hand-off is off. Finished grabs wait as
