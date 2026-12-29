@@ -12,6 +12,7 @@ import {
   type ImportResult,
   type ImportTab,
 } from '@/api'
+import { AnsiText } from '@/components/ansi-text'
 import { MessageRow, SkeletonRows, TableFrame } from '@/components/data-table-frame'
 import { PageHeader } from '@/components/page-header'
 import { Pager } from '@/components/pager'
@@ -508,7 +509,7 @@ function DetailPane({ item }: { item: ImportItem }) {
         <div>
           <div className="mb-1 text-xs text-muted-foreground">{item.importer ?? 'The importer'} said</div>
           <pre className="max-h-48 overflow-auto rounded-md bg-muted px-2.5 py-2 font-mono text-xs whitespace-pre-wrap">
-            {item.detail}
+            <AnsiText>{item.detail}</AnsiText>
           </pre>
         </div>
       )}
