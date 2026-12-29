@@ -111,6 +111,10 @@ keyed on albumartist and album) exits 0: the hand-off reads as accepted, the fol
 `/media/slsk/downloads/coda/`, and the album's `owned` flag in coda is the check.
 `~/code/mochi/data/mochis/coda-beets/beets.log` has the detail.
 
+An outage is not a refusal. When the container is down, `docker exec` fails or beets cannot reach
+MusicBrainz, the script exits 75, the row stays Waiting, and coda tries again on every pass. A pass stops after
+three outages in a row, so a long queue does not hold up download monitoring.
+
 Each import runs inside the monitor's pass, so a slow one (replaygain, cover art) delays the
 next pass by up to `CODA_IMPORTER_TIMEOUT_SECS`, 600 s by default.
 

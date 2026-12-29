@@ -33,6 +33,9 @@ use crate::importer::{ImportOutcome, ImportRequest, PathMap, map_path};
 use crate::importer_settings::ImporterSlot;
 use crate::search::Catalog;
 
+/// Hand-offs in a row the importer may be unavailable for before a pass ends.
+const MAX_OUTAGES_PER_PASS: u32 = 3;
+
 pub(crate) const POLL: Duration = Duration::from_secs(15);
 /// Plan §Stage 5: no byte progress for 30 minutes is a stall, unless every
 /// transfer is queued and the queue is moving.
@@ -542,7 +545,15 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
                 tracing::warn!(grab_id = grab.id, %dir, "folder already handed off by another grab");
             }
         }
+        // An outage fails every row, up to 30 s each while beets retries
+        // MusicBrainz, and transfers are not watched during a pass.  Three in
+        // a row rather than one, so an album that alone trips the importer
+        // does not block those behind it.
+        let mut outages = 0;
         for h in self.store().unanswered_handoffs().await? {
+            if outages == MAX_OUTAGES_PER_PASS {
+                break;
+            }
             let Some(grab) = self.store().get_grab(h.grab_id).await? else {
                 continue;
             };
@@ -557,7 +568,12 @@ impl<C: Catalog + Clone + Send + Sync + 'static> Monitor<C> {
                 }
             };
             self.store().dispatch_handoff(h.id, importer.name()).await?;
-            match importer.import(&req).await {
+            let answer = importer.import(&req).await;
+            outages = match answer {
+                ImportOutcome::Retry { .. } => outages + 1,
+                _ => 0,
+            };
+            match answer {
                 ImportOutcome::Accepted {
                     detail,
                     external_id,
@@ -1015,6 +1031,30 @@ mod tests {
             .unwrap();
         assert_eq!(n, 1);
         assert_eq!(state(&fx.g, fx.wanted).await, "handed_off");
+    }
+
+    #[tokio::test]
+    async fn an_outage_ends_the_pass_instead_of_trying_the_whole_queue() {
+        let fx = fixture(MockTransfers::default(), one_album()).await;
+        let grab = grabbed(&fx).await;
+        for i in 0..6 {
+            fx.g.store
+                .claim_handoff(grab.id, &format!("/downloads/coda/{i}"), "fake")
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let down = || ImportOutcome::Retry {
+            reason: "down".into(),
+        };
+        let imp = Arc::new(FakeImporter::default());
+        *imp.answers.lock().unwrap() = (0..3).map(|_| down()).collect();
+        let m = monitor(&fx, Some(imp.clone()));
+        m.hand_off().await.unwrap();
+        assert_eq!(imp.calls.lock().unwrap().len(), 3);
+        // Back up: the next pass takes all six.
+        m.hand_off().await.unwrap();
+        assert_eq!(imp.calls.lock().unwrap().len(), 9);
     }
 
     #[tokio::test]
