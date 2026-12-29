@@ -415,6 +415,14 @@ fn tail(bytes: &[u8]) -> String {
     let start = (start..=s.len())
         .find(|&i| s.is_char_boundary(i))
         .unwrap_or(s.len());
+    // A cut inside a colour code would leave its end behind as text ("34m/slsk").
+    let start = s[..start]
+        .rfind('\x1b')
+        .and_then(|esc| {
+            let end = s[esc..].find(|c: char| c.is_ascii_alphabetic())?;
+            Some(start.max(esc + end + 1))
+        })
+        .unwrap_or(start);
     s[start..].to_string()
 }
 
@@ -521,6 +529,21 @@ pub(crate) mod tests {
     use axum::routing::{get, post};
 
     use super::*;
+
+    #[test]
+    fn tail_never_starts_inside_a_colour_code() {
+        let code = "\x1b[34m";
+        // Move the cut across every byte of the code, and just past it.
+        for kept in 0..=code.len() {
+            let text = "x".repeat(OUTPUT_TAIL - kept);
+            let expected = if kept == code.len() {
+                format!("{code}{text}")
+            } else {
+                text.clone()
+            };
+            assert_eq!(tail(format!("before{code}{text}").as_bytes()), expected);
+        }
+    }
 
     pub(crate) fn request(path: &str) -> ImportRequest {
         ImportRequest {

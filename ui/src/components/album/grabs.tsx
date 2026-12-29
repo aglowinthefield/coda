@@ -1,5 +1,6 @@
 import { LoaderCircleIcon, RotateCcwIcon } from 'lucide-react'
 import type { Grab, Handoff } from '@/api'
+import { AnsiText } from '@/components/ansi-text'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Progress } from '@/components/ui/progress'
@@ -36,7 +37,7 @@ function HandoffLine({ handoff }: { handoff: Handoff }) {
       <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
         <LoaderCircleIcon className="size-3.5 animate-spin" />
         Waiting for {by}
-        {handoff.detail && `: ${handoff.detail}`}
+        {handoff.detail && <AnsiText>{`: ${handoff.detail}`}</AnsiText>}
       </p>
     )
   }
@@ -51,7 +52,7 @@ function HandoffLine({ handoff }: { handoff: Handoff }) {
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
       <span className="text-destructive">
-        {by} refused it{handoff.detail && `: ${handoff.detail}`}
+        {by} refused it{handoff.detail && <AnsiText>{`: ${handoff.detail}`}</AnsiText>}
       </span>
       <Button variant="outline" size="sm" disabled={retry.isPending} onClick={() => retry.mutate(handoff.id)}>
         <RotateCcwIcon />
